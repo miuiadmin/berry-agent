@@ -67,6 +67,7 @@ import {
   detectHourCycle,
   formatClockHM,
   formatElapsedRecap,
+  formatFinishGateGapSummary,
   isStandardMessage,
   runRecapLine,
   type AgentMessage,
@@ -9957,6 +9958,18 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           // 用量值取紧凑形（07 篇 L278 token 计数一律紧凑形——回执维持在场、头符不动）
           this.statusLine.setStatus(`✓ 用量 ${formatTokensCompact(this.usageTotal.totalTokens)}`);
           this.appendClosingLine('completed', event.durationMs);
+          // ①A finish gate 缺口摘要（04 §10 消费位）：仅在报告携带 error 或 warn 级缺口时
+          // 经 wrapText 按视口宽度折行并附 persist:true 落瞬态告警行（保逐元素一行契约与抗重绘丢失；
+          // 零 warn、禁用骨架及纯 info 提示均零渲染不扰动常规轮）
+          const finishGapLine = formatFinishGateGapSummary(event.finishGate);
+          if (finishGapLine !== null) {
+            const attentionSgr = buildSgr(statusStyle('attention', this.theme));
+            const wrapped = wrapText(finishGapLine, Math.max(20, this.io.size().columns));
+            this.appendTransientLines(
+              wrapped.map((line) => `${attentionSgr}${line}${SGR_RESET}`),
+              { persist: true },
+            );
+          }
         }
         this.runSeedAt = null; // 种子消费即清（防无后继 fresh start 的残值复用）
         this.refreshFooter(); // 低频锚：累计段随 run 落账拉现值（注⑪⑥a——尾注与仪表同帧收敛）

@@ -10,6 +10,7 @@ export * from './errors.js';
 // 的 backend 形〔UiBackend<never>〕与 onEnvelope 活体流词汇经此两件可达；
 // agent/channels 两侧公开面 re-export 维持不变〔批 11b ApprovalAsk 同款先例〕）
 export * from './agent-events.js';
+export * from './finish-gate.js';
 export * from './ui.js';
 /**
  * api.ts 分桶收面（03 篇 §8.3 internal 行 + §8.4 公开根分桶——API 治理批 2）：

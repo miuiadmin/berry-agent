@@ -646,6 +646,8 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
     // stack 创建（下方）先于 core 件装载，闭包捕获变量绑定零时序倒挂。
     // 换代重装载 = 末位胜出（新链覆写，旧链随件 dispose 停钟）
     let credentialsChain: RefreshChainHandle | undefined;
+    // Job 注册表晚绑定引用（供 finish gate 只读核对消费——stack 先于 jobs 构造，调用必在装配完成后）
+    let jobsRef: ReturnType<typeof createJobRegistry> | undefined;
     // worktree 服务装配根单真身（04 §7 补钉① + 03 §10.7 六役定形注）：
     // ConversationStack.worktree（会话内三工具挂载 + fence grantedRoots
     // live 并入）与 core 件 issue 编排授予共享同一实例——授予记账单源
@@ -760,6 +762,29 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       // goal 轮间沉淀取值器（批 #99——04 §3.7）：depositFor 同步返缓存/回退
       // （指纹缓存单发在 goal 件内——同指纹零 LLM），goal 未装载 = null 零注入
       goalDeposit: (sessionId) => scope.tryGet<GoalFace>('goal')?.service.depositFor(sessionId) ?? null,
+      // finish gate 只读观察源接线（04 §10——①A 批）：晚绑定读取 Job 注册表本会话仍在运行及全量任务，
+      // 活跃 goal 未完成项由 driver 复用上方 goalScopeFor 自动推导；零新模块 DAG 边。
+      // 挂账：listUndeliveredJobs 需消费 JobEntry.deliveredAt（归属后续 ③A 子代理交付确认批，当前
+      // JobEntry 尚无该戳），v1 缺省空数组、零 warn 噪声，随 ③A 落码批同步接入。
+      finishGate: {
+        listInFlightJobs: (sessionId) =>
+          (jobsRef?.running() ?? [])
+            .filter((entry) => entry.owner === sessionId)
+            .map((entry) => ({
+              id: entry.id,
+              kind: entry.kind,
+              name: entry.name,
+              status: entry.status,
+            })),
+        listJobs: (sessionId) =>
+          (jobsRef?.list() ?? [])
+            .filter((entry) => entry.owner === sessionId)
+            .map((entry) => ({
+              id: entry.id,
+              name: entry.name,
+              status: entry.status,
+            })),
+      },
       // 预算预警取值器（批 H——04 §5 三档软着陆 + 2026-09-13 修复批 run 级
       // 后台性判据）：origin 会话级两判（'trigger' headless root / 'delegation'
       // 子代理）+ backgroundLane run 级声明位（tick 用户行/goal 挂钟行/run
@@ -941,6 +966,7 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       emit: (event) => dispatch.emit('job_settled', event),
       warn: (message) => logger.warn(message),
     });
+    jobsRef = jobs;
     jobs.registerKind('trigger');
     provideJobsService(scope, jobs);
     const readOpens = (pluginId: string) => readTriggerOpensLive(dataDir, pluginId);

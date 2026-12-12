@@ -48,6 +48,7 @@
  * 语义）；非族单发事件，族序律不涉；纯活体型不落 durable（E-1 同红线）。
  */
 
+import type { FinishGateReport } from './finish-gate.js';
 import type { StopReason, Usage } from './llm.js';
 import type { AgentMessage } from './messages.js';
 import type { AgentToolResult } from './tools.js';
@@ -83,6 +84,8 @@ export type AgentEvent =
       usage?: Usage;
       /** run 累计货币额（预留位——driver 结算账供源未落〔A-3 半兑现态〕、现零生产零消费；供源兑现另立题待消费端真进场再落） */
       cost?: { total: number; currency?: string };
+      /** 完成判定后的只读 finish gate 核对报告（仅 completed 终态可选带出；非 completed 终态不出现；不落持久日志） */
+      finishGate?: FinishGateReport;
     }
   | { type: 'turn_start'; turn: number }
   | { type: 'turn_end'; turn: number; stopReason: StopReason }

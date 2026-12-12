@@ -19,6 +19,8 @@ import type {
   ApprovalAskRequest,
   AssistantMessage,
   ErrorBucket,
+  FinishGateInFlightJob,
+  FinishGateUndeliveredJob,
   ImageRefContent,
   Message,
   RunStatus,
@@ -27,6 +29,7 @@ import type {
   ToolDefinition,
   UserMessage,
 } from '../contracts/index.js';
+import type { FinishGateObservedJob, FinishGateOpenGoalItem } from './finish-gate.js';
 import type {
   ApprovalOutcome,
   ApprovalPolicyMode,
@@ -362,6 +365,33 @@ export interface ConversationDriverOptions {
    * 缺席回落 driver.warnFace。
    */
   readonly onFollowUpWarn?: (message: string) => void;
+  /**
+   * finish gate 完成核对装配项（04 §10 finish gate 报告 v1 + §2 终态接缝——①A 批）：
+   * - 仅在 completed 终态落定后运行（只读、零模型调用、绝不改判终态）；
+   * - 非 completed 终态（aborted / failed）不运行且 agent_end 不带 finishGate 字段；
+   * - enabled 为 false 时仍出骨架报告（checks=[]、无 warn）；
+   * - injectInstruction 为 true 时经 preModelRequest 提醒槽注入收口指令到消息尾瞬态层；
+   * - 缺席（裸驱动测试构造形）不挂载、agent_end 保持零侵入。
+   */
+  readonly finishGate?: DriverFinishGateOptions;
+}
+
+/** 驱动层 finish gate 只读观察源与开关选项（04 §10——零新模块 DAG 边，宿主经闭包供源） */
+export interface DriverFinishGateOptions {
+  /** 会话级启用开关（默认 true；false 时仍出空检查骨架报告） */
+  readonly enabled?: boolean | (() => boolean);
+  /** 是否在请求尾瞬态注入收口指令（默认 false；关闭或注入失败时缺失收口词仅记 info 不产 warn） */
+  readonly injectInstruction?: boolean | (() => boolean);
+  /** 本会话仍在运行的后台任务只读查询 */
+  readonly listInFlightJobs?: () => readonly FinishGateInFlightJob[];
+  /** 本会话已结算尚未交付的子代理只读查询（v1 缺省空数组，不产 warn） */
+  readonly listUndeliveredJobs?: () => readonly FinishGateUndeliveredJob[];
+  /** 本会话全部已知任务只读查询（含终态，供 job:<name> 锚核验） */
+  readonly listJobs?: () => readonly FinishGateObservedJob[];
+  /** 本会话活跃 goal 未完成项只读覆盖（缺省自动复用 goalScopeFor + foldTodoTable 推导） */
+  readonly listOpenGoalItems?: () => readonly FinishGateOpenGoalItem[];
+  /** 工作区根路径读取器（供 file:<path> 锚存在性与非空探测） */
+  readonly workspaceRoot?: () => string;
 }
 
 /** 分组排队预览快照（R58——07 §4.1 L253 排队面板两组形：steer 组 + 候跑组） */

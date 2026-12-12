@@ -14,6 +14,7 @@ export type {
   AuthRefreshUnavailableReason,
   ContextTransformInput,
   ConversationDriverOptions,
+  DriverFinishGateOptions,
   ExecToolService,
   ExecSessionDeps,
   GroupedQueuePreview,
@@ -32,6 +33,8 @@ export {
   SESSION_LIFECYCLE_EVENT,
 } from './types.js';
 export { reseedTimeline } from './reseed.js';
+export type { FinishGateEvaluateInput, FinishGateObservedJob, FinishGateOpenGoalItem } from './finish-gate.js';
+export { FINISH_GATE_CLOSURE_INSTRUCTION, createDisabledFinishGateReport, evaluateFinishGate } from './finish-gate.js';
 export { ConversationDriver } from './driver.js';
 export type { SubmitResult } from './driver.js';
 // 操控面码注册（02 §5.3 SESSION_ 族操控五码——e-4 落码批；import 发生才注册）

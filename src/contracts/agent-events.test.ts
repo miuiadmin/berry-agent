@@ -14,6 +14,13 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { AgentEvent } from './agent-events.js';
+import {
+  CLOSURE_WORD_STATUSES,
+  FINISH_CHECK_NAMES,
+  FINISH_EVIDENCE_KINDS,
+  formatFinishGateGapSummary,
+  type FinishGateReport,
+} from './finish-gate.js';
 import { CORE_EVENT_TYPE_NAMES } from './events.js';
 
 /**
@@ -201,5 +208,110 @@ describe('AgentEvent 活体词汇（04 §2 2026-12-09 上下文压缩进度呈�
     expect([...CORE_EVENT_TYPE_NAMES], '活体词 compaction_progress 不得泄入 durable 注册表').not.toContain(
       'compaction_progress',
     );
+  });
+});
+
+describe('AgentEvent 载荷扩（①A finish gate——agent_end.finishGate）', () => {
+  it('三套闭集常量精准锁：五检查 / 三收口态 / 四证据锚型（防死值与第五型混入）', () => {
+    expect(FINISH_CHECK_NAMES).toEqual([
+      'inflight-jobs',
+      'undelivered-settled',
+      'claims-observation',
+      'closure-words',
+      'goal-open',
+    ]);
+    expect(CLOSURE_WORD_STATUSES).toEqual(['confirmed', 'ruled_out', 'open_proof_gap']);
+    expect(FINISH_EVIDENCE_KINDS).toEqual(['tool', 'file', 'cmd', 'job']);
+  });
+
+  it('agent_end.finishGate 可选带出：禁用骨架形（checks 为空、无 warn、无 error）与异常诊断形均合法', () => {
+    const disabledReport: FinishGateReport = {
+      enabled: false,
+      instructionInjected: false,
+      checks: [],
+      inFlightJobs: [],
+      undelivered: [],
+      closure: [],
+      gaps: [],
+    };
+    const endDisabled: AgentEvent = { type: 'agent_end', status: 'completed', finishGate: disabledReport };
+    expect(endDisabled).toMatchObject({
+      type: 'agent_end',
+      status: 'completed',
+      finishGate: { enabled: false, checks: [] },
+    });
+    expect(Object.hasOwn(disabledReport, 'error')).toBe(false);
+
+    const erroredReport: FinishGateReport = {
+      enabled: true,
+      instructionInjected: true,
+      checks: [],
+      inFlightJobs: [],
+      undelivered: [],
+      closure: [],
+      gaps: [],
+      error: '观测源超时',
+    };
+    const endErrored: AgentEvent = { type: 'agent_end', status: 'completed', finishGate: erroredReport };
+    expect(endErrored).toMatchObject({ status: 'completed', finishGate: { error: '观测源超时' } });
+  });
+
+  it('formatFinishGateGapSummary：仅对 error 与 warn 级缺口出单行摘要，禁用态与纯 info 返 null', () => {
+    expect(formatFinishGateGapSummary(undefined)).toBeNull();
+    expect(
+      formatFinishGateGapSummary({
+        enabled: false,
+        instructionInjected: false,
+        checks: [],
+        inFlightJobs: [],
+        undelivered: [],
+        closure: [],
+        gaps: [{ check: 'closure-words', severity: 'warn', message: '禁用态不展示' }],
+      }),
+    ).toBeNull();
+    expect(
+      formatFinishGateGapSummary({
+        enabled: true,
+        instructionInjected: false,
+        checks: [{ name: 'closure-words', status: 'info' }],
+        inFlightJobs: [],
+        undelivered: [],
+        closure: [],
+        gaps: [{ check: 'closure-words', severity: 'info', message: '仅提示' }],
+      }),
+    ).toBeNull();
+    expect(
+      formatFinishGateGapSummary({
+        enabled: true,
+        instructionInjected: true,
+        checks: [],
+        inFlightJobs: [],
+        undelivered: [],
+        closure: [],
+        gaps: [
+          { check: 'inflight-jobs', severity: 'warn', message: '仍有 1 个后台任务正在运行' },
+          { check: 'goal-open', severity: 'warn', message: '活跃目标尚有 2 项未完成' },
+          { check: 'closure-words', severity: 'warn', message: '缺少收口词行' },
+        ],
+      }),
+    ).toBe('⚠ 收口核对发现 3 项缺口：仍有 1 个后台任务正在运行；活跃目标尚有 2 项未完成（另有 1 项）');
+    expect(
+      formatFinishGateGapSummary({
+        enabled: true,
+        instructionInjected: false,
+        checks: [],
+        inFlightJobs: [],
+        undelivered: [],
+        closure: [],
+        gaps: [],
+        error: '读表失败\n次行详情',
+      }),
+    ).toBe('⚠ 收口核对执行异常（已保留完成状态）：读表失败 次行详情');
+  });
+
+  it('durable 零新词红线：finishGate 活体载荷扩不新增 durable 核心事件词', () => {
+    for (const word of ['finish_gate', 'finish/gate', 'agent_end']) {
+      expect([...CORE_EVENT_TYPE_NAMES]).not.toContain(word);
+    }
   });
 });
