@@ -135,6 +135,31 @@ export const HOST_PLUGIN_ERROR_CODES: readonly ErrorCodeInfo[] = [
     description:
       '触发器名词法违例拒：name 非域名两段式或域前缀 ≠ 本插件 id（core: 件去前缀取 name 段——防跨插件冒名，03 §2.7 registerSection 行同法；2026-09-07 触发器面 C 批锚定，执法随 C-2 注册面接线）',
   },
+  // ③B 计划准入态四码（02 §5.3 PLAN_ 族；语义真源 03 §10.5 ③B 批注③④⑤⑧与 04 §9 ⑧）
+  {
+    code: 'PLAN_MODE_WRITE_BLOCKED',
+    module: 'host',
+    description:
+      '计划准入态写门硬拒：会话处于 Pending / Active / ExitPending 任一非 Inactive 态时，除计划专用工具白名单外的一切 write / exec 及未申报 effect 工具均在守门序 (2) 后、(3) 前被硬拒（YOLO 与各审批档不豁免）；回执自带 canonical 计划文件路径与改道／ExitPlanMode 指引（04 §9 ⑧ / 03 §10.5 ③B 批注③）',
+  },
+  {
+    code: 'PLAN_FILE_MISSING',
+    module: 'host',
+    description:
+      '计划准入态 Active 故障态：会话处于 Active 态但 canonical 计划文件缺失——写门维持锁定，计划工具、ExitPlanMode 与一切写/执行工具均拒，唯一出口为人工执行 /plan off（绝不静默翻 Inactive 自动开写门；03 §10.5 ③B 批注③④⑧）',
+  },
+  {
+    code: 'PLAN_SNAPSHOT_TOO_LARGE',
+    module: 'host',
+    description:
+      '退出冻结快照超帽拒：计划文件超出 min(planSnapshotMaxTokens, floor(0.20 × effectiveWindow)) token 上限或 512 KiB 硬上限，直接拒 ExitPlanMode 且不截断（保批准字节 = 注入字节完整性；03 §10.5 ③B 批注⑤）',
+  },
+  {
+    code: 'PLAN_SNAPSHOT_MISSING',
+    module: 'host',
+    description:
+      '冻结计划快照 blob 缺失：ExitPending 态或批准半组对账核验 plan-blobs/<sha256> 缺失／损坏——fail-closed 停在 ExitPending（问卷与注入全拒、/plan off 仍可退；批准组内 mode 已落 Inactive 时不可回滚、仅报错不补投；03 §10.5 ③B 批注⑥⑧ / 05 §4）',
+  },
 ];
 
 registerErrorCodes(HOST_PLUGIN_ERROR_CODES);

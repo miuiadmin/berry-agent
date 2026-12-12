@@ -124,7 +124,9 @@ export function createCapture(store: CheckpointStore, opts: CaptureOptions = {})
   const now = opts.now ?? Date.now;
   const newId = opts.newId ?? randomUUID;
   const readFile = opts.readFile ?? readWorkspaceFile;
-  const walk = opts.walk ?? walkWorkspaceFiles;
+  // 数据目录显式排除（05 §5.3 ③B 批）：不依赖「数据目录在工作区之外」的空间假设
+  const excludePrefixes = store.dataDir !== undefined ? [store.dataDir] : [];
+  const walk = opts.walk ?? ((root: string) => walkWorkspaceFiles(root, undefined, undefined, excludePrefixes));
   const volume = opts.volume ?? createVolumeJudge();
   const baseCache = getBaseCache(store);
   const inflight = getInflightMap(store);

@@ -450,6 +450,38 @@ const CORE_EVENT_TYPES: readonly EventTypeMeta[] = [
     description:
       '后台任务终态账（仅写入拥有者会话日志，永不进入模型上下文；first-wins 封口，status 取 completed/failed/killed 及恢复合成专用值 lost，运行期任何结算路径禁写 lost；载荷含 jobId、status、at 与可选 detail、retry、childSessionId）',
   },
+  {
+    type: 'plan/mode',
+    category: 'log-only',
+    owner: 'conversation',
+    tier: 'stable',
+    description:
+      '计划准入态 fold 真源（③B 批，05 §1.1 / 03 §10.5：载荷 {state: inactive|pending|active|exit-pending} 四值闭集，append 即切换、重放即恢复、无旁路文件真源；canonical 计划文件路径按当前 sessionId 派生、不进载荷；永不进模型上下文）',
+  },
+  {
+    type: 'plan/approved',
+    category: 'log-only',
+    owner: 'conversation',
+    tier: 'stable',
+    description:
+      '计划批准事实与注入依据（③B 批，05 §1.1 / 03 §10.5：载荷 {sha256}；用户批准后按该哈希自不可变快照 blob 读出正文并以 source=approved-plan-injection 注入实现轮，保证批准字节与注入字节严格一致；永不进模型上下文）',
+  },
+  {
+    type: 'plan/reviewed',
+    category: 'log-only',
+    owner: 'conversation',
+    tier: 'stable',
+    description:
+      '计划退出审阅问卷结果留账（③B 批，05 §1.1 / 03 §10.5：载荷 {outcome: approve|keep|unknown} 三值闭集；approve 与 plan/approved 同组连续落账，keep/unknown 迁回 active；永不进模型上下文）',
+  },
+  {
+    type: 'plan/frozen-snapshot',
+    category: 'log-only',
+    owner: 'conversation',
+    tier: 'stable',
+    description:
+      '退出冻结快照元数据记录（③B 批，05 §1.1 / 03 §10.5：载荷 {sha256, bytes}；冻结正文落盘于内容寻址 blob 域 <dataDir>/sessions/<sessionId>/plan-blobs/<sha256>、不进事件账；超帽直接拒 ExitPlanMode 且不截断；永不进模型上下文）',
+  },
 ];
 
 /** 核心词类型名清单（核心词保护判据——registerEventType 拒收） */

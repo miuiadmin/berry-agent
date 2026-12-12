@@ -22,9 +22,10 @@
  * 实现与 skills/discovery.ts 同语义独立成文（07 §2 词面独立律——三副本
  * 各自实现，判据漂移由回归测试锁）。
  */
+import { realpathSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import type { Dirent, Stats } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import ignore from 'ignore';
 import { BaseError } from '../../src/contracts/index.js';
 import { encodeStamp } from './stamp.js';
@@ -153,13 +154,68 @@ export interface WalkByteCaps {
   readonly total: number;
 }
 
-/** 遍历执法上下文（帽与账——fileCap 计数帽 + 字节双帽与累计账，遍历全程单账） */
+/** 遍历执法上下文（帽与账——fileCap 计数帽 + 字节双帽与累计账 + 显式排除路径前缀，遍历全程单账） */
 interface WalkBudget {
   readonly fileCap: number;
   readonly singleFileByteCap: number;
   readonly totalByteCap: number;
+  /** 显式排除的规范化绝对路径前缀（05 §5.3 ③B 批：`<dataDir>` 不在捕获面） */
+  readonly excludePrefixes: readonly string[];
   /** 已入册字节累计（总量帽账） */
   totalBytes: number;
+}
+
+/**
+ * 归一化路径（同步解开系统/挂载符号链别称，如 macOS `/tmp → /private/tmp`、`/var → /private/var`）：
+ * 路径在场取 `realpathSync`；尚未创建时沿祖先上探最近存在目录取 `realpathSync` 再拼回相对尾段。
+ */
+export function normalizePathWithRealpath(target: string): string {
+  const abs = resolve(target);
+  try {
+    return realpathSync(abs);
+  } catch {
+    const tail: string[] = [];
+    let cur = abs;
+    for (;;) {
+      const parent = dirname(cur);
+      if (parent === cur) return abs;
+      tail.unshift(basename(cur));
+      cur = parent;
+      try {
+        return join(realpathSync(cur), ...tail);
+      } catch {
+        // 继续上探最近存在祖先
+      }
+    }
+  }
+}
+
+/** 展开排除前缀集合：同时保留字面 `resolve` 与 `realpath` 双形（去重），避免符号链别称击穿排除 */
+export function expandExcludePrefixes(prefixes: readonly string[]): readonly string[] {
+  const out = new Set<string>();
+  for (const prefix of prefixes) {
+    out.add(resolve(prefix));
+    out.add(normalizePathWithRealpath(prefix));
+  }
+  return [...out];
+}
+
+/** 规范化路径是否命中已展开的排除前缀（目录自身或其子树；调用方已保证 fullPath 为规范化路径） */
+function matchesExpandedPrefix(normalizedPath: string, expandedPrefixes: readonly string[]): boolean {
+  for (const prefix of expandedPrefixes) {
+    const withSep = prefix.endsWith(sep) ? prefix : `${prefix}${sep}`;
+    if (normalizedPath === prefix || normalizedPath.startsWith(withSep)) return true;
+  }
+  return false;
+}
+
+/** 任意输入路径是否命中已展开的排除前缀（同时比对 resolve 与 realpath 双形） */
+export function isExcludedByPrefix(fullPath: string, expandedPrefixes: readonly string[]): boolean {
+  if (expandedPrefixes.length === 0) return false;
+  const resolved = resolve(fullPath);
+  if (matchesExpandedPrefix(resolved, expandedPrefixes)) return true;
+  const real = normalizePathWithRealpath(resolved);
+  return real !== resolved && matchesExpandedPrefix(real, expandedPrefixes);
 }
 
 /**
@@ -174,6 +230,8 @@ interface WalkBudget {
  * fail-closed（防误指巨型目录炸快照）；单文件/总量字节超帽（65 轮件D
  * ——缺省 types.ts 两常量）同码 fail-closed 拒快照（响亮回执非静默截断
  * ——字节帽 stat 先行，执法先于任何整读）。
+ * `excludePrefixes`（05 §5.3 ③B 批）：按绝对路径前缀显式排除（典型 = `<dataDir>`，
+ * 使 workspace=$HOME 等数据目录落于工作区内的部署形同样零捕获；含符号链别称归一与根自身早退）。
  */
 export async function walkWorkspaceFiles(
   root: string,
@@ -182,21 +240,31 @@ export async function walkWorkspaceFiles(
     singleFile: CHECKPOINT_SINGLE_FILE_BYTE_CAP,
     total: CHECKPOINT_SNAPSHOT_TOTAL_BYTE_CAP,
   },
+  excludePrefixes: readonly string[] = [],
 ): Promise<WalkedFile[]> {
   const files: WalkedFile[] = [];
+  // absPath 契约保留 resolve(root) 原基；realRoot 并行向下透传（零逐文件 syscall）供符号链别称排除比对
   const absRoot = resolve(root);
-  await walkDir(absRoot, absRoot, ignore(), files, {
+  const realRoot = normalizePathWithRealpath(absRoot);
+  const normalizedExcludes = expandExcludePrefixes(excludePrefixes);
+  // 工作区自身位于排除前缀内（如 workspace === dataDir 或其子目录）直接空返，零捕获
+  if (matchesExpandedPrefix(absRoot, normalizedExcludes) || matchesExpandedPrefix(realRoot, normalizedExcludes)) {
+    return files;
+  }
+  await walkDir(absRoot, realRoot, absRoot, ignore(), files, {
     fileCap,
     singleFileByteCap: byteCaps.singleFile,
     totalByteCap: byteCaps.total,
+    excludePrefixes: normalizedExcludes,
     totalBytes: 0,
   });
   return files;
 }
 
-/** 实际递归（点目录入册、依赖目录剪枝、符号链不跟随、gitignore 逐目录挂规则） */
+/** 实际递归（点目录入册、依赖目录剪枝、符号链不跟随、gitignore 逐目录挂规则、显式排除前缀剪枝） */
 async function walkDir(
   dir: string,
+  realDir: string,
   root: string,
   matcher: IgnoreMatcher,
   files: WalkedFile[],
@@ -219,10 +287,18 @@ async function walkDir(
     // 符号链不跟随（目录/文件两形同判——Dirent 谓词对符号链恒 false）
     if (entry.isSymbolicLink()) continue;
     const fullPath = join(dir, entry.name);
+    const realFullPath = join(realDir, entry.name);
+    // 并行比对 resolve 路径与 realpath 路径（因递归不跟随符号链，realFullPath 恒规范化且零额外 syscall）
+    if (
+      matchesExpandedPrefix(fullPath, budget.excludePrefixes) ||
+      matchesExpandedPrefix(realFullPath, budget.excludePrefixes)
+    ) {
+      continue; // 显式排除前缀（如 <dataDir>）
+    }
     if (entry.isDirectory()) {
       if (PRUNE_DIRS.has(entry.name)) continue; // 依赖目录与 git 元数据剪枝
       if (ignoredPath(matcher, root, fullPath, true)) continue;
-      await walkDir(fullPath, root, matcher, files, budget);
+      await walkDir(fullPath, realFullPath, root, matcher, files, budget);
       continue;
     }
     if (!entry.isFile()) continue; // FIFO/socket/device 等——非常规文件不入快照域

@@ -76,7 +76,7 @@ import {
 import type { Provider } from '../llm/index.js';
 import type { SandboxMode } from '../safety/index.js';
 import { isSeededPrefix, runImportGates, SessionSpawnLimiter, type ParsedImport } from '../session/index.js';
-import { appendForkLineageNotice } from '../conversation/index.js';
+import { appendForkLineageNotice, safeFoldPlanMode } from '../conversation/index.js';
 
 import type { SessionsCommand, TuiFlags } from './cli.js';
 import { assembleHostStack } from './assembly.js';
@@ -560,6 +560,12 @@ async function runImport(options: SessionsEntryOptions, file: string): Promise<n
     // 封零字段重写——事件无 sessionId 字段，归属由 events 表 session_id 列
     // 承载天然落新 id；origin='import' 血缘自记）
     const log = persistence.createSeededSession(parsed.events, { origin: 'import' });
+    // 导入计划态收敛（05 §5.1 / 03 §10.5 ③B 批注⑧）：导入文件末态非 Inactive 时，
+    // 在种子后追加 plan/mode{state:'inactive'} 校正事件并刷盘（不导入 plan.md 与 blob）
+    if (safeFoldPlanMode(parsed.events) !== 'inactive') {
+      log.append('plan/mode', { state: 'inactive' });
+      await persistence.flush();
+    }
     // ⑥ 回执：导入计数 + 新会话 id + 指路续接（runFork 回执同形）
     out(`已导入 ${parsed.events.length} 事件 → 新会话 ${log.sessionId}`);
     out(`  续接：berry sessions resume ${log.sessionId}`);

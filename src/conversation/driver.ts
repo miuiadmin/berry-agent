@@ -101,6 +101,7 @@ import { assertModelVisibleTimeline, degradationMask } from './model-visible.js'
 import { foldTodoTable, todoSnapshotMessage } from './todo.js';
 import { evaluateFinishGate, FINISH_GATE_CLOSURE_INSTRUCTION } from './finish-gate.js';
 import { notifyRunSettled } from './agent-service.js';
+import { APPROVED_PLAN_INJECTION_SOURCE } from './plan-mode.js';
 
 /**
  * submit 的返回面：run 结算（RunResult 终态三值）或通道收执两形——
@@ -242,6 +243,27 @@ export class ConversationDriver {
    * （两路互斥——重提旗在即「用户中断而非重提」判据的反面）。
    */
   private resubmitPending = false;
+  /**
+   * turn 工具批闭合后延后任务队列（③B 计划准入态批准前溢出压缩等须在 tool/call→tool/result
+   * 配对闭合后才可写日志的收口任务——在 prepareNextTurn 与 enterRun 闭合后排空，返回 true 时
+   * 刹停本轮续发下一 LLM 请求，防溢出拒批后空发必然超窗请求；若 run 非 completed 收场则调 onDiscard
+   * 显式落告警，绝不静默蒸发批准操作）。
+   */
+  private pendingPostTurnTasks: Array<{
+    readonly run: () => Promise<boolean | void> | boolean | void;
+    readonly onDiscard?: (reason: 'aborted' | 'failed') => void;
+  }> = [];
+  /** 延后任务请求优雅刹停本 run（由 consumeInRun / onPreModelRequest 同读，仅在 runTurns 收口复位） */
+  private stopAfterPostTurnTask = false;
+  /**
+   * 计划批准后待注入实现轮的系统优先槽（独立于普通用户 `PendingMessageQueue`）：
+   *  - 在飞 run 期由 `deliverApprovedPlan` 入列，在 `consumeInRun` / `continueConsumption` / idle `routeMessage`
+   *    首位无条件优先出队（不被先到用户 steer 消息按 `one-at-a-time` 挤出实现轮）；
+   *  - 彻底隔离于用户草稿队列面（`peekWaiting` / `peekWaitingGrouped` / `popWaitingAllText` /
+   *    `popWaitingLast` / `interruptForRestore` / `interruptAndResubmit` 均不可触碰或销毁）；
+   *  - 若在飞 run 提前中止/失败或拆解，在安全闭合边界按 `inject` 语义幂等落 durable 保底。
+   */
+  private pendingApprovedPlans: UserMessage[] = [];
 
   constructor(options: ConversationDriverOptions) {
     this.options = options;
@@ -306,6 +328,7 @@ export class ConversationDriver {
       convertToLlm: options.convertToLlm,
       transformContext: this.onTransformContext,
       preModelRequest: this.onPreModelRequest,
+      prepareNextTurn: this.onPrepareNextTurn,
       getSteeringMessages: this.consumeInRun,
       getFollowUpMessages: this.consumeInRun,
       onEvent: this.onLiveEvent,
@@ -423,20 +446,23 @@ export class ConversationDriver {
     // idle：搁浅的候跑命令件先行出队（R65——上一轮出队遇 stop 留队的命令件在
     // 下次输入时兑现；命令件永不进模型取件集，故不随 consumeBatch 带入）
     this.flushStrandedCommands();
-    // idle：搁浅件消费（超帽唤醒件在 consumeBatch 内拒收过滤）+ 新输入
+    // idle：搁浅件消费（超帽唤醒件在 consumeBatch 内拒收过滤）+ 待投已批准计划优先前置 + 新输入
+    const pendingPlans = this.drainApprovedPlans();
     const consumed = this.consumeBatch();
     const newWake = backgroundWake === true;
     if (newWake && this.wakeStreak >= MAX_CONSECUTIVE_WAKES) {
-      // 新唤醒件拒收：无搁浅余件 → 拒收回执；有搁浅前台件 → 照常起前台 run
+      // 新唤醒件拒收：无搁浅余件且无待投计划 → 拒收回执；有搁浅前台件或待投计划 → 照常起前台 run
       this.warnWakeRefused();
-      if (consumed.items.length === 0) return Promise.resolve({ status: 'wake-refused', reason: 'wake-budget' });
+      if (pendingPlans.length === 0 && consumed.items.length === 0) {
+        return Promise.resolve({ status: 'wake-refused', reason: 'wake-budget' });
+      }
       return this.kick(
-        consumed.items.map((item) => item.message),
+        [...pendingPlans, ...consumed.items.map((item) => item.message)],
         false,
         false, // 搁浅前台件起跑——前台车道
       );
     }
-    const seeds = [...consumed.items.map((item) => item.message), message];
+    const seeds = [...pendingPlans, ...consumed.items.map((item) => item.message), message];
     // 车道随起跑 submit 声明位（搁浅件批次级近似——04 §5 修复批定形注）
     return this.kick(seeds, newWake || consumed.wakeTriggered, backgroundLane);
   }
@@ -869,13 +895,111 @@ export class ConversationDriver {
   }
 
   /**
+   * 已批准计划正文注入实现轮（③B 批，03 §10.5 ③B 批注⑥ / 05 §3.1/§3.5）：
+   *  - 同 `dedupeKey`（`plan-approved:<批准seq>`）幂等扫描（覆盖 durable 日志与在途优先槽）；
+   *  - 三通道分流：
+   *    - 停摆期走 **inject** 直落 durable；
+   *    - 在飞 run 期（典型：ExitPlanMode 工具返回前）入独立系统优先槽 `pendingApprovedPlans`，
+   *      于工具批 `tool/result` 闭合后的下一 turn 顶无条件优先出队（不被先到用户 steer 按
+   *      `one-at-a-time` 挤出实现轮，且彻底隔离于 TUI `Esc`/`Ctrl+C`/`Alt+↑` 队列弹出面）；
+   *    - 空闲期（典型：重启重放批准问卷获批）走 **followUp** 作为种子起跑实现轮。
+   */
+  deliverApprovedPlan(input: { readonly content: string; readonly dedupeKey: string }): Promise<SubmitResult> {
+    for (const event of this.session.events()) {
+      if (event.type !== 'user/message') continue;
+      if ((event.data as { dedupeKey?: string }).dedupeKey === input.dedupeKey) {
+        return Promise.resolve({ status: 'injected', seq: event.seq });
+      }
+    }
+    if (this.pendingApprovedPlans.some((msg) => msg.dedupeKey === input.dedupeKey)) {
+      return this.currentRun ?? Promise.resolve({ status: 'injected', seq: -1 });
+    }
+    const message: UserMessage = {
+      role: 'user',
+      content: input.content,
+      timestamp: Date.now(),
+      source: APPROVED_PLAN_INJECTION_SOURCE,
+      dedupeKey: input.dedupeKey,
+    };
+    if (this.dismantledValue) {
+      return Promise.resolve({ status: 'injected', seq: this.wiring.appendInjectedUser(message) });
+    }
+    if (this.currentRun !== undefined) {
+      // 若 runTurns 已进入 finally 清空 activeController（距 inner.then 清零 currentRun 仅差一微任务），
+      // 挂到 currentRun 结算后重路由（避免写入即将收口完的优先槽后滞留内存——m-R3-2）
+      if (this.activeController === undefined) {
+        return this.currentRun.then(
+          () => this.deliverApprovedPlan(input),
+          () => this.deliverApprovedPlan(input),
+        );
+      }
+      this.pendingApprovedPlans.push(message);
+      return this.currentRun;
+    }
+    return this.routeMessage(message, undefined, false);
+  }
+
+  /** 按 FIFO 取出全部待投批准计划消息（幂等滤除已落 durable 的同 dedupeKey 条目） */
+  private drainApprovedPlans(): UserMessage[] {
+    if (this.pendingApprovedPlans.length === 0) return [];
+    const queued = this.pendingApprovedPlans;
+    this.pendingApprovedPlans = [];
+    const existingKeys = new Set<string>();
+    for (const event of this.session.events()) {
+      if (event.type !== 'user/message') continue;
+      const key = (event.data as { dedupeKey?: unknown } | null)?.dedupeKey;
+      if (typeof key === 'string') existingKeys.add(key);
+    }
+    return queued.filter((msg) => msg.dedupeKey === undefined || !existingKeys.has(msg.dedupeKey));
+  }
+
+  /** 将尚未消费的待投批准计划按 inject 语义保底落 durable 并同步活数组（run 中止/失败/拆解防丢失） */
+  private persistPendingApprovedPlans(): void {
+    const remaining = this.drainApprovedPlans();
+    if (remaining.length === 0) return;
+    for (const msg of remaining) {
+      this.wiring.appendInjectedUser(msg);
+    }
+    this.syncTimelineFromLog();
+  }
+
+  /**
+   * 将内存 timeline 活数组从 `SessionLog` 投影重播种对齐，并置位 `rebuildPending`
+   * （供压缩/启动对账补写等直接更新 durable 日志后的同步位调用，保总拍恒等价）。
+   */
+  syncTimelineFromLog(): void {
+    this.context.messages = this.reseededTimeline();
+    this.wiring.markRebuildPending();
+  }
+
+  /**
+   * 登记一个「当前 turn 工具批闭合后执行」的收口任务（供在飞工具如 `ExitPlanMode` 在
+   * `tool/result` 落账后安全执行溢出压缩与时间线重播种，严守落账静默期与工具配对紧邻律）。
+   * 返回 `false` 表示当前无活跃 runTurns（含 finally 收尾微任务窗——调用方改走空闲闭合路径，m-R3-2）。
+   * 若在飞 run 未及闭合即以 `aborted` / `failed` 收场，调 `onDiscard` 显式回告、不静默蒸发。
+   */
+  scheduleAfterToolBatch(
+    task: () => Promise<boolean | void> | boolean | void,
+    onDiscard?: (reason: 'aborted' | 'failed') => void,
+  ): boolean {
+    if (this.activeController === undefined) return false;
+    this.pendingPostTurnTasks.push({ run: task, ...(onDiscard !== undefined ? { onDiscard } : {}) });
+    return true;
+  }
+
+  /**
    * 拆解收尾（02 §2.3 取消模型——停摆旗标置位）：打断在飞 run（per-run 控制器
    * 协作面）+ 清待发队列（内存态不承诺跨进程——durable 真相只有已进 timeline
-   * 的消息）+ 置位停摆。此后一切投递转 inject（04 §4 第三通道）。
+   * 的消息；待投已批准计划先按 inject 语义落 durable 保底）+ 置位停摆。此后一切
+   * 投递转 inject（04 §4 第三通道）。
    */
   dismantle(): void {
     this.dismantledValue = true;
     this.abort();
+    // 仅在无在飞 run 时当场保底落账（有在飞 run 时由 runTurns finally 于闭合边界落账，防插进未闭工具批）
+    if (this.currentRun === undefined) {
+      this.persistPendingApprovedPlans();
+    }
     this.queue.clear();
   }
 
@@ -1099,6 +1223,10 @@ export class ConversationDriver {
    */
   private pendingReminders: string[] = [];
   private readonly onPreModelRequest = async (): Promise<'stop' | void> => {
+    if (this.stopAfterPostTurnTask) {
+      // 不在此处复位：保留给 runTurns 退出 enterRun 后同读，彻底阻断 continueConsumption 续跑击穿（MF-R2-2）
+      return 'stop';
+    }
     const input: PreStepInput = { sessionId: this.session.sessionId, reminders: [] };
     const out = await this.options.dispatch.waterfall<PreStepInput>(AGENT_PRE_STEP_EVENT, input);
     if (out.stop !== undefined) {
@@ -1121,6 +1249,27 @@ export class ConversationDriver {
     // 位后的下一请求兑现。供应商缺席（无 extraTools 腿装配形）零动作。
     this.refreshToolFace();
   };
+
+  /**
+   * turn 间准备窗（loop.ts `prepareNextTurn`——本位已闭合 `tool/call→tool/result` 配对且先于下一轮
+   * steering 消费）：排空在飞工具登记的 post-turn 收口任务（典型：ExitPlanMode 批准前溢出护栏压缩）。
+   */
+  private readonly onPrepareNextTurn = async (): Promise<void> => {
+    await this.drainPostTurnTasks();
+  };
+
+  /** 顺序排空 post-turn 任务队列（单任务异常隔离告警，任一任务返 true 即置位优雅刹停） */
+  private async drainPostTurnTasks(): Promise<void> {
+    while (this.pendingPostTurnTasks.length > 0) {
+      const entry = this.pendingPostTurnTasks.shift()!;
+      try {
+        const shouldStop = await entry.run();
+        if (shouldStop === true) this.stopAfterPostTurnTask = true;
+      } catch (err) {
+        this.warnFace(`turn 尾延后任务异常（已隔离）：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
 
   /**
    * 工具面请求边界对账（pi-3 件 A）：调装配根供应商（open-tools
@@ -1343,12 +1492,17 @@ export class ConversationDriver {
    * 复位 streak——复位只认前台 idle 起跑，用户在场才复位预算）。
    */
   private readonly consumeInRun = (): AgentMessage[] => {
+    // 延后任务在途或已置位优雅刹停时禁止消费在队 steer/followUp，防非 toolUse turn 尾
+    // getFollowUpMessages 抢在 prepareNextTurn/drainPostTurnTasks 前吃掉用户消息（MF-R2-2 / MF-R3-1）
+    if (this.stopAfterPostTurnTask || this.pendingPostTurnTasks.length > 0) return [];
+    // 优先无条件合批取出全部待投已批准计划，再接常规用户 steer（绝不被先到 steer 按 one-at-a-time 挤出实现轮）
+    const plans = this.drainApprovedPlans();
     const { items, wakeTriggered } = this.consumeBatch({ skipWaiting: true });
     if (wakeTriggered) {
       this.wakeStreak += 1;
       this.applyToolFace(true);
     }
-    return items.map((item) => item.message);
+    return plans.length === 0 ? items.map((item) => item.message) : [...plans, ...items.map((item) => item.message)];
   };
 
   /**
@@ -1440,10 +1594,35 @@ export class ConversationDriver {
       //   不占帽——在飞 run 持自己的位）。
       if (this.currentRun !== undefined) {
         for (const seed of waitingEntry.seeds) {
-          this.enqueueSteer(
-            seed,
-            wakeTriggered ? { backgroundWake: true } : undefined, // 批次级折叠位统一透传（唤醒预算宁多记不漏记）
-          );
+          // 已批准计划种子保持走独立系统优先槽，绝不回灌普通用户队列（m-R3-1）
+          if (isStandardMessage(seed) && seed.role === 'user' && seed.source === APPROVED_PLAN_INJECTION_SOURCE) {
+            if (this.activeController === undefined) {
+              // runTurns 已进 finally，直接按 inject 幂等保底落账并同步活数组
+              const already =
+                seed.dedupeKey !== undefined &&
+                this.session
+                  .events()
+                  .some(
+                    (e) =>
+                      e.type === 'user/message' &&
+                      (e.data as { dedupeKey?: unknown } | null)?.dedupeKey === seed.dedupeKey,
+                  );
+              if (!already) {
+                this.wiring.appendInjectedUser(seed);
+                this.syncTimelineFromLog();
+              }
+            } else if (
+              seed.dedupeKey === undefined ||
+              !this.pendingApprovedPlans.some((existing) => existing.dedupeKey === seed.dedupeKey)
+            ) {
+              this.pendingApprovedPlans.push(seed);
+            }
+          } else {
+            this.enqueueSteer(
+              seed,
+              wakeTriggered ? { backgroundWake: true } : undefined, // 批次级折叠位统一透传（唤醒预算宁多记不漏记）
+            );
+          }
         }
         const ride = this.currentRun;
         release();
@@ -1642,6 +1821,8 @@ export class ConversationDriver {
     this.runFinishInstructionInjected = false;
     this.pendingFinishInstruction = false;
     this.pendingReminders = [];
+    this.pendingPostTurnTasks = [];
+    this.stopAfterPostTurnTask = false;
     try {
       // 入口重播种：对齐投影（上次失败收场可能已遮蔽尾部——镜像先重建再起跑）
       this.context.messages = this.reseededTimeline();
@@ -1924,6 +2105,15 @@ export class ConversationDriver {
         // aborted 不续（用户叫停语义——取消模型 11d 正式收口）。空消费防御：
         // 搁浅件全被预算拒收时不续跑（startRun([]) 会触发无新消息的 LLM 调用）
         if (result.status !== 'completed') break;
+        // 兜底排空：若 runLoop 在 prepareNextTurn 前因 terminate/shouldStopAfterTurn/stop 提前收场，
+        // 仍在此闭合边界排空延后任务（如 ExitPlanMode 批准溢出压缩 + steer 入列）
+        if (this.pendingPostTurnTasks.length > 0) {
+          await this.drainPostTurnTasks();
+        }
+        if (this.stopAfterPostTurnTask) {
+          this.stopAfterPostTurnTask = false;
+          break;
+        }
         const drained = this.continueConsumption();
         if (drained.length === 0) break;
         result = await this.enterRun(drained, controller.signal);
@@ -1964,6 +2154,26 @@ export class ConversationDriver {
       this.runFinishInstructionInjected = false;
       this.pendingFinishInstruction = false;
       this.pendingReminders = [];
+      // 非 completed 收场留下的未排空延后任务：显式触发 onDiscard 留痕，绝不静默蒸发批准操作
+      if (this.pendingPostTurnTasks.length > 0) {
+        const discardReason: 'aborted' | 'failed' = settled?.status === 'aborted' ? 'aborted' : 'failed';
+        const dropped = this.pendingPostTurnTasks;
+        this.pendingPostTurnTasks = [];
+        for (const entry of dropped) {
+          try {
+            entry.onDiscard?.(discardReason);
+          } catch (err) {
+            this.warnFace(`turn 尾延后任务丢弃回调异常（已隔离）：${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+      }
+      this.stopAfterPostTurnTask = false;
+      // 若在飞 run 在消费前中止/失败/崩退导致已批准计划仍滞留优先槽，于此处闭合边界按 inject 语义幂等保底落 durable
+      try {
+        this.persistPendingApprovedPlans();
+      } catch (err) {
+        this.warnFace(`待投已批准计划保底落账失败：${err instanceof Error ? err.message : String(err)}`);
+      }
       // run 终态 = 结算边界（04 §3）：审批对收口（04 §9 turn 界闭合——未决
       // ask 统一 unavailable；run 打断的在身 ask 已由 signal 链先收 cancel）
       this.options.settleApprovals?.();
@@ -2069,10 +2279,11 @@ export class ConversationDriver {
    * streak+1；前台批复原全量（不复位 streak——复位只认前台 idle 起跑）。
    */
   private continueConsumption(): AgentMessage[] {
+    const plans = this.drainApprovedPlans();
     const { items, wakeTriggered } = this.consumeBatch({ skipWaiting: true });
     if (wakeTriggered) this.wakeStreak += 1;
     this.applyToolFace(wakeTriggered);
-    return items.map((item) => item.message);
+    return plans.length === 0 ? items.map((item) => item.message) : [...plans, ...items.map((item) => item.message)];
   }
 
   /**

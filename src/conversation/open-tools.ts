@@ -36,6 +36,7 @@ import type {
   ApprovalPolicyResolver,
   ApprovalService,
   CarveOutEntry,
+  SafetyGateOptions,
   SandboxMode,
   ToolPolicyEntry,
 } from '../safety/index.js';
@@ -124,6 +125,8 @@ export interface OpenToolsOptions {
    * （授予面消费在 safety 层，工具挂载消费在 tools 层——两腿可分立注入）。
    */
   readonly grantedRoots?: () => string[];
+  /** 计划准入态写门评估回调（③B 批，04 §9 ⑧——透传给 installSafetyGate，位于 (2) 后、(3) 前） */
+  readonly planWriteGate?: SafetyGateOptions['planWriteGate'];
 }
 
 /** open 域装配产物 */
@@ -225,6 +228,7 @@ export function assembleOpenTools(opts: OpenToolsOptions): OpenToolsAssembly {
     ...(opts.grantedRoots !== undefined ? { grantedRoots: opts.grantedRoots } : {}),
     ...(opts.toolPolicy !== undefined ? { toolPolicy: opts.toolPolicy } : {}),
     ...(opts.entries !== undefined ? { entries: opts.entries } : {}),
+    ...(opts.planWriteGate !== undefined ? { planWriteGate: opts.planWriteGate } : {}),
   });
 
   // ④ 管道 + 注册表（gate/decision durable 落账——守门不可绕不变式的载体；

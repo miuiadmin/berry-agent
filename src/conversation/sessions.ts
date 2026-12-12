@@ -40,6 +40,7 @@ import type { SessionLog } from '../session/index.js';
 import type { AgentEventSink } from '../agent/index.js';
 import type { ConversationDriver } from './driver.js';
 import { forkDefaultTitleOf } from './fork-lineage.js';
+import { safeFoldPlanMode } from './plan-mode.js';
 
 /**
  * 会话编排钩子词汇（03 主表在册——本面自举注册的事件名单源）：
@@ -528,12 +529,19 @@ export class SessionManager {
       ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
       ...(title !== undefined ? { title } : {}),
     });
+    // fork 计划态收敛（05 §5.0 / 03 §10.5 ③B 批注⑧）：源会话处于非 Inactive 计划态时，
+    // 在子会话种子后追加 plan/mode{state:'inactive'} 校正事件并刷盘落定（防未落盘即崩溃致重启锁死故障态；
+    // 不复制 plan.md 与 plan-blobs/）
+    if (safeFoldPlanMode(seed) !== 'inactive') {
+      forkedLog.append('plan/mode', { state: 'inactive' });
+      await this.persistence.flush();
+    }
     const opened = this.adopt(forkedLog, 'fork', false);
     return {
       status: 'forked',
       ...opened,
       lineage: { parentId: sourceSessionId, seedLength: seed.length, origin: 'fork' },
-      firstAppendSeq: seed.length,
+      firstAppendSeq: forkedLog.events().length,
     };
   }
 

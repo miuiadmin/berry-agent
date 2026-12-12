@@ -201,7 +201,32 @@ export interface HostSettings {
    * 本面只存取与形校验（非 boolean 忽略点名警告——承 `animations` 键律）。非敏感件。
    */
   readonly fullscreenTranscript?: boolean;
+  /**
+   * 计划准入态入口策略（③B 批，04 §9 ⑥ / 03 §10.5 ⑨）：`'manual' | 'agent' | 'off'`，
+   * 缺省 `'manual'`；v1 生效值只认 `'manual'` 与 `'off'`（读侧遇 `'agent'` 按 `'manual'`
+   * 生效并落一次 warn——模型自进挂账）。非敏感件，`scope: 'kernel'`。
+   */
+  readonly planModeEntry?: PlanModeEntry;
+  /**
+   * 退出冻结计划快照的 token 上限声明（③B 批，04 §9 ⑥ / 03 §10.5 ⑤⑨）：正整数、
+   * 缺省 `12_000`、下限 `2_000`；生效帽 = `min(planSnapshotMaxTokens, floor(0.20 × effectiveWindow))`。
+   * 坏值忽略点名回缺省。非敏感件，`scope: 'kernel'`。
+   */
+  readonly planSnapshotMaxTokens?: number;
 }
+
+/** 计划准入态入口策略声明闭集（04 §9 ⑥ ③B 批） */
+export type PlanModeEntry = 'manual' | 'agent' | 'off';
+
+/** 计划准入态入口策略合法值（读侧校验单源） */
+export const PLAN_MODE_ENTRY_VALUES: readonly PlanModeEntry[] = ['manual', 'agent', 'off'];
+
+/** 计划准入态入口策略缺省值（v1 仅 manual / off 生效） */
+export const DEFAULT_PLAN_MODE_ENTRY: 'manual' | 'off' = 'manual';
+
+/** 计划快照 token 上限缺省值与硬下限（04 §9 ⑥ / 03 §10.5 ⑤） */
+export const DEFAULT_PLAN_SNAPSHOT_MAX_TOKENS = 12_000;
+export const MIN_PLAN_SNAPSHOT_MAX_TOKENS = 2_000;
 
 /** 读侧选项 */
 export interface ReadHostSettingsOptions {
@@ -474,6 +499,8 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     sessionPickerView,
     requestUserInput,
     fullscreenTranscript,
+    planModeEntry,
+    planSnapshotMaxTokens,
     ...rest
   } = record;
   const unknownKeys = Object.keys(rest);
@@ -495,6 +522,8 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
     sessionPickerView?: UiSessionPickerDensity;
     requestUserInput?: boolean;
     fullscreenTranscript?: boolean;
+    planModeEntry?: PlanModeEntry;
+    planSnapshotMaxTokens?: number;
   } = {};
   if (sandboxMode !== undefined) {
     if (typeof sandboxMode === 'string' && SANDBOX_MODES.includes(sandboxMode)) {
@@ -718,6 +747,32 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
       warn('配置键 fullscreenTranscript 须为布尔值（true|false）——忽略该键');
     }
   }
+  // planModeEntry 值域校验（③B 批，04 §9 ⑥ / 03 §10.5 ⑨）：v1 生效值仅认 manual 与 off，
+  // 读侧遇 agent 按 manual 生效并点名告警（模型自进挂账）
+  if (planModeEntry !== undefined) {
+    if (typeof planModeEntry === 'string' && (PLAN_MODE_ENTRY_VALUES as readonly string[]).includes(planModeEntry)) {
+      if (planModeEntry === 'agent') {
+        warn('配置键 planModeEntry="agent" 当前版本尚未开放模型自进计划模式——已按 manual 生效');
+        settings.planModeEntry = 'manual';
+      } else {
+        settings.planModeEntry = planModeEntry as PlanModeEntry;
+      }
+    } else {
+      warn(`配置键 planModeEntry 值域外（${PLAN_MODE_ENTRY_VALUES.join('|')}）——忽略该键`);
+    }
+  }
+  // planSnapshotMaxTokens 校验（③B 批，04 §9 ⑥）：正整数且 ≥ 2_000，坏值忽略回缺省 12_000
+  if (planSnapshotMaxTokens !== undefined) {
+    if (
+      typeof planSnapshotMaxTokens === 'number' &&
+      Number.isInteger(planSnapshotMaxTokens) &&
+      planSnapshotMaxTokens >= MIN_PLAN_SNAPSHOT_MAX_TOKENS
+    ) {
+      settings.planSnapshotMaxTokens = planSnapshotMaxTokens;
+    } else {
+      warn(`配置键 planSnapshotMaxTokens 须为不小于 ${MIN_PLAN_SNAPSHOT_MAX_TOKENS} 的正整数——忽略该键`);
+    }
+  }
   return { settings, healthy: true };
 }
 
@@ -906,6 +961,8 @@ export function writeHostSettings(
   if (patch.sessionPickerView !== undefined) next.sessionPickerView = patch.sessionPickerView; // R174 第十键同律
   if (patch.requestUserInput !== undefined) next.requestUserInput = patch.requestUserInput; // R141 多问题提问工具开关
   if (patch.fullscreenTranscript !== undefined) next.fullscreenTranscript = patch.fullscreenTranscript; // B10 全屏转录开关
+  if (patch.planModeEntry !== undefined) next.planModeEntry = patch.planModeEntry; // ③B 计划准入态入口策略
+  if (patch.planSnapshotMaxTokens !== undefined) next.planSnapshotMaxTokens = patch.planSnapshotMaxTokens; // ③B 计划快照 token 上限
   mkdirSync(dataDir, { recursive: true });
   const tmp = `${path}.tmp`;
   // 敏感产物落盘 0600 纵深档（05 §6.6——2026-10-18 59 轮 L3 批扩列）：mode 落

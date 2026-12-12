@@ -64,6 +64,8 @@ export interface CheckpointStoreIo {
 export interface CheckpointStore {
   /** 仓根绝对路径（诊断面） */
   readonly baseDir: string;
+  /** 宿主数据目录根（05 §5.3 ③B 批：checkpoint 捕获与回退按路径前缀显式排除 `<dataDir>`） */
+  readonly dataDir?: string;
   /** 写 blob（在场即跳过——内容寻址同内容零重写；tmp+rename 原子） */
   writeBlob(hash: string, content: Buffer): Promise<void>;
   /** 读 blob（缺席或哈希不符 = STORE_CORRUPT fail-loud） */
@@ -289,6 +291,7 @@ export function openCheckpointStore(
 
   return {
     baseDir,
+    dataDir,
 
     async writeBlob(hash, content) {
       if (!BLOB_HASH_RE.test(hash)) throw corrupt(`blob 哈希格式异常：${hash}`);

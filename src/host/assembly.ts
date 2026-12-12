@@ -106,6 +106,7 @@ import type { PluginReloader } from './plugin-reload.js';
 import { PLUGINS_CMD_USAGE, runPluginsCommand } from './plugins-command.js';
 import { lastResponseMarkdownOf, runSessionExportCommand, SESSION_EXPORT_USAGE } from './session-export.js';
 import { COMPACT_USAGE, runCompactCommand } from './compact-cmd.js';
+import { PLAN_USAGE, runPlanCommand } from './plan-cmd.js';
 import { runPluginConfigForm } from './plugins-config.js';
 import { DOORS_USAGE, parseDoorsArgv, runDoorsCommand } from './doors-cmd.js';
 import { createDefaultSpawnRunner, createPluginLifecycleTools } from './plugin-tools.js';
@@ -711,6 +712,13 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       // 形与上/下行同族（缺席 = 零变化）
       ...(settingsLoad?.settings.defaultModel !== undefined
         ? { durableDefaultModel: settingsLoad.settings.defaultModel }
+        : {}),
+      // ③B 计划准入态 settings 穿线（04 §9 ⑥：planModeEntry / planSnapshotMaxTokens）
+      ...(settingsLoad?.settings.planModeEntry !== undefined
+        ? { planModeEntry: settingsLoad.settings.planModeEntry }
+        : {}),
+      ...(settingsLoad?.settings.planSnapshotMaxTokens !== undefined
+        ? { planSnapshotMaxTokens: settingsLoad.settings.planSnapshotMaxTokens }
         : {}),
       ...(options.env !== undefined ? { env: options.env } : {}),
       ...(options.sandboxMode !== undefined ? { sandboxMode: options.sandboxMode } : {}),
@@ -2396,6 +2404,42 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       // 任务门位（R27——/compact ↔ Compact 取 false；handler 层 busy 自排队让位）
       { availableDuringTask: false },
     );
+
+    // `/plan` 通道命令面注册（③B 批，07 §4.1 命令面登记 / 03 §10.5 ③B 批注④）：
+    // 条件注册——仅在有数据目录且计划控制器就绪时注册；`/plan off` 与 `/plan status` 不吃问答后端门控
+    if (stack.plan !== undefined) {
+      const planCtrl = stack.plan;
+      stack.channels.commands.register(
+        'plan',
+        async (args) => {
+          runPlanCommand(args.raw, {
+            dataDir: planCtrl.dataDir,
+            getEntryMode: () => planCtrl.entryMode(),
+            resolveFocusedLog: () => {
+              const sid = args.sessionId ?? stack.channels.focusedId ?? undefined;
+              return sid !== undefined ? stack.driverOf(sid)?.session : undefined;
+            },
+            notify: (message, level) => {
+              void stack.channels.notify('plan', message, level !== undefined ? { level } : undefined);
+            },
+            cancelReview: (sessionId) => {
+              planCtrl.cancelInFlightReview(sessionId);
+            },
+            replayExitPendingReview: (log) => {
+              if (!planCtrl.hasInFlightReview(log.sessionId)) {
+                void planCtrl.replayExitPendingReview(log).catch((err) => {
+                  logger.warn(
+                    `重开计划审阅问卷失败（session=${log.sessionId}）：${err instanceof Error ? err.message : String(err)}`,
+                  );
+                });
+              }
+            },
+          });
+        },
+        PLAN_USAGE,
+        { availableDuringTask: true },
+      );
+    }
 
     // ready 瞬时相位只发 end（start/end 成对落在耗时阶段——收尾行无起跑行）
     emitBootStage('ready', 'end');

@@ -57,9 +57,23 @@ describe('事件词汇注册表', () => {
       'session/review',
       'job/start',
       'job/end',
+      'plan/mode',
+      'plan/approved',
+      'plan/reviewed',
+      'plan/frozen-snapshot',
     ];
     expect([...CORE_EVENT_TYPE_NAMES].sort()).toEqual([...expected].sort());
     for (const type of expected) expect(isKnownEventType(type)).toBe(true);
+  });
+
+  it('③B 计划准入态四词（plan/mode、plan/approved、plan/reviewed、plan/frozen-snapshot）：category=log-only、owner=conversation、核心词不标 ignorable', () => {
+    for (const type of ['plan/mode', 'plan/approved', 'plan/reviewed', 'plan/frozen-snapshot']) {
+      const meta = getEventTypeMeta(type);
+      expect(meta?.category).toBe('log-only');
+      expect(meta?.owner).toBe('conversation');
+      expect(meta?.tier).toBe('stable');
+      expect(meta?.ignorable).toBeUndefined();
+    }
   });
 
   it('①B Job 账本两词（job/start、job/end）：category=log-only、owner=subagent、核心词不标 ignorable', () => {
@@ -213,6 +227,12 @@ describe('source 归因闭集判别（05 §3.1）', () => {
     });
     // compaction 是摘要载体：不以用户话语位展开
     expect(parseEventSource('compaction')).toEqual({ kind: 'compaction', raw: 'compaction', treatedAsUser: false });
+    // ③B 计划批准注入：模型面按用户消息展开，但归因闭集独立可辨（不入真用户白名单）
+    expect(parseEventSource('approved-plan-injection')).toEqual({
+      kind: 'approved-plan-injection',
+      raw: 'approved-plan-injection',
+      treatedAsUser: true,
+    });
   });
 
   it('channel: 前缀任意后缀按通道行展开——投影同视 user', () => {
