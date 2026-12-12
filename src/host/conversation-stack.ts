@@ -365,6 +365,15 @@ export interface ConversationStackOptions {
    * 缺席 = 零行为（测试替身形）。
    */
   readonly onSessionClosed?: (sessionId: string) => void;
+  /**
+   * 会话恢复重放穿线位（05 §4 Job 账本对账入口——①B 批）：透传至
+   * SessionManager.onSessionResumed（仅 open 既有会话时惰性触发，幂等复开不重放）。
+   */
+  readonly onSessionResumed?: (session: {
+    readonly sessionId: string;
+    readonly log: SessionLog;
+    readonly driver: ConversationDriver;
+  }) => void;
 }
 
 /** 启动会话回执（07 §5 启动会话策略的产物面） */
@@ -2311,6 +2320,7 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       unregisterExternalEventSink(sessionId);
       options.onSessionClosed?.(sessionId);
     },
+    ...(options.onSessionResumed !== undefined ? { onSessionResumed: options.onSessionResumed } : {}),
     // —— 删除编排三 seam（05 §2.5 会话删除编排定形注②——编排真身 =
     // manager.deleteSession，装配位在此接线；缺席形不设位保持测试替身零行为）——
     // ① channels 收口步：unregisterSession（提问队列收口 + widget 清空——

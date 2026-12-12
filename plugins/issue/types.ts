@@ -171,9 +171,10 @@ export const ISSUE_WORKTREE_NAME_RE = /^issue-\d+(-r\d+)?$/;
 export interface IssueJobsFace {
   /** 登记种类型（start() 调——漏登记则 register 先红 JOB_KIND_UNKNOWN） */
   registerKind(kind: JobKind): void;
-  /** 注册在飞 Job（返回 settle 子面——first-wins 终态封口） */
+  /** 注册在飞 Job（返回 settle 子面——first-wins 终态封口；可选 attachOwnerSession 在 headless 会话就绪后绑定账本） */
   register(input: { kind: JobKind; name: string; owner: string }): {
     settle(terminal: Omit<JobTerminal, 'at'>): boolean;
+    attachOwnerSession?(sessionId: string): void;
   };
   /** 在飞清单（dedupe 在飞互斥判定源——进程内语义） */
   running(): readonly { readonly name: string }[];

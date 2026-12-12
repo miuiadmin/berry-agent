@@ -23,8 +23,15 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
-import { BaseError, parseCommandArgs, parseEventSource } from '../contracts/index.js';
-import type { JobEntry, SessionEvent } from '../contracts/index.js';
+import {
+  BaseError,
+  JOB_LEDGER_END_EVENT,
+  JOB_LEDGER_START_EVENT,
+  parseCommandArgs,
+  parseEventSource,
+} from '../contracts/index.js';
+import type { JobEndEventData, JobEntry, SessionEvent } from '../contracts/index.js';
+import type { SessionLog } from '../session/index.js';
 import type { UiRewindActions, UiRewindEntry } from '../contracts/index.js';
 import { EventDispatch, LogLevelState, Scope, canonicalWorkspaceRoot, createLogger } from '../context/index.js';
 import type { Logger, Scope as ScopeType } from '../context/index.js';
@@ -51,7 +58,9 @@ import {
   createJobRegistry,
   createSubagentService,
   provideJobsService,
+  reconcileJobLedger,
 } from '../../plugins/subagent/index.js';
+import type { JobLedgerAdapter } from '../../plugins/subagent/index.js';
 import { createDirProvider, formatSkillInvocation, normalizeSkillPath } from '../../plugins/skills/index.js';
 import type { SkillsRegistry } from '../../plugins/skills/index.js';
 import { createSsrfGuardedFetch, pinnedFetch } from '../../plugins/web/index.js';
@@ -829,6 +838,49 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
         stack.channels.unregisterSession(sessionId);
         void jobs.closeOwner(sessionId);
       },
+      // 会话恢复重放 Job 账本对账入口（05 §4 / 04 §10 六分支——①B 批）：
+      // 恢复恒惰性（仅 open 既有会话时触发，幂等复开不重放，不做进程启动全量扫）。
+      onSessionResumed: ({ sessionId, log, driver }) => {
+        reconcileJobLedger({
+          ownerLog: log,
+          isRunningInMemory: (jobId) =>
+            (jobsRef?.running() ?? []).some((entry) => entry.id === jobId && entry.owner === sessionId),
+          loadChildEvents: (childSessionId) => {
+            const liveChild = stack.driverOf(childSessionId);
+            if (liveChild !== undefined) return liveChild.session.events();
+            // 未开子会话走 persist 公开 queryEvents 只读翻页至尾（零副作用、不建驱动不触发 open 递归）
+            const collected: SessionEvent[] = [];
+            let cursor: string | null | undefined = undefined;
+            while (true) {
+              const res = runtimeNow.persistence.queryEvents({
+                sessionId: childSessionId,
+                limit: 1000,
+                ...(cursor !== undefined && cursor !== null ? { cursor } : {}),
+              });
+              collected.push(...res.events);
+              if (res.nextCursor === null || res.events.length === 0) break;
+              cursor = res.nextCursor;
+            }
+            return collected.length > 0 ? collected : undefined;
+          },
+          deliverSettled: ({ dedupeKey, content }) => {
+            // 恢复补投经三通道投递（steer / followUp / inject 同键），携同键 dedupeKey 防重
+            const run = driver.submit(content, {
+              source: 'subagent-settled',
+              dedupeKey,
+              backgroundWake: true,
+              backgroundLane: true,
+            });
+            void run.catch((err: unknown) => {
+              logger.warn(
+                `恢复补投子代理结算通知运行异常（session=${sessionId}, key=${dedupeKey}）：${err instanceof Error ? err.message : String(err)}`,
+              );
+            });
+            return run;
+          },
+          warn: (message) => logger.warn(message),
+        });
+      },
       // 跨树观测门检接线（e2-4——03 §4.6 第五枚 sessions.observe-cross 工具
       // 腿；开门制扩展批 2026-09-09 授予面接线）：模型道门检输入 = doors 段
       // 单独（活体读——受理时点现读现判，撤位即收回；插件道订阅走 plugin-context
@@ -961,9 +1013,66 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
     if (!dispatch.isRegistered('job_settled')) {
       dispatch.registerEventNames(['job_settled']);
     }
+    // Job 账本活体日志引用缓存（key = `${owner}:${jobId}`）：保证 retire/dispose 收口窗口内
+    // closeOwner 写 job/end{killed} 仍命中同一活体 SessionLog（单调 seq 计数器不双造），用毕即删
+    const ledgerOwnerLogs = new Map<string, SessionLog>();
+    const jobLedger: JobLedgerAdapter = {
+      hasLedger: (kind, owner) => {
+        // trigger 归插件 id 无会话日志载体；subagent 必属父会话；
+        // issue 除预占位合成键 issue-job:*（待 headless 会话就绪后经 attachOwnerSession 延后绑定）外
+        // 一律要求真实会话载体（已关闭/不存在的真实 sessionId 经 appendStart fail-closed 抛 JOB_LEDGER_UNAVAILABLE）
+        if (kind === 'trigger') return false;
+        if (kind === 'subagent') return true;
+        if (kind === 'issue') return !owner.startsWith('issue-job:');
+        return false;
+      },
+      appendStart: ({ kind, name, owner, startedAt }) => {
+        if (stack.manager.isDisposed) {
+          throw new BaseError('JOB_LEDGER_UNAVAILABLE', `会话管理器已关闭，拒绝起跑无账后台任务（owner ${owner}）`);
+        }
+        const driver = stack.driverOf(owner);
+        if (driver === undefined || driver.dismantled) {
+          throw new BaseError(
+            'JOB_LEDGER_UNAVAILABLE',
+            `拥有者会话 ${owner} 不可用或已停摆，无法写入 job/start 起跑账（拒绝起跑无账后台任务）`,
+          );
+        }
+        const log = driver.session;
+        // SessionLog 单线程同步 append 保持 seq === events().length 不变式，零 await 穿插
+        const jobId = `job-${log.events().length}`;
+        log.append(JOB_LEDGER_START_EVENT, { jobId, kind, name, owner, startedAt });
+        ledgerOwnerLogs.set(`${owner}:${jobId}`, log);
+        return jobId;
+      },
+      drainOwner: async (owner, timeoutMs) => {
+        // persistence.drainSessionNow 为 better-sqlite3 同步事务排干：直接执行并按真实耗时/异常分流，
+        // 精确区分 'ok' / 'timeout' / 'failed'（不把同步抛错误报为超时）
+        const startedAt = Date.now();
+        try {
+          runtimeNow.persistence.drainSessionNow(owner);
+          return Date.now() - startedAt >= timeoutMs ? 'timeout' : 'ok';
+        } catch (err) {
+          logger.warn(
+            `后台任务账本排干失败（owner ${owner}，降级继续）：${err instanceof Error ? err.message : String(err)}`,
+          );
+          return 'failed';
+        }
+      },
+      appendEnd: (owner, data: JobEndEventData) => {
+        const key = `${owner}:${data.jobId}`;
+        const log = stack.driverOf(owner)?.session ?? ledgerOwnerLogs.get(key);
+        ledgerOwnerLogs.delete(key);
+        if (log === undefined) {
+          logger.warn(`后台任务 ${data.jobId} 无法定位 owner ${owner} 活体日志，job/end 由重启核对补形`);
+          return;
+        }
+        log.append(JOB_LEDGER_END_EVENT, data);
+      },
+    };
     const jobs = createJobRegistry({
       parallelLimits: { trigger: TRIGGER_JOB_PARALLEL_LIMIT, issue: ISSUE_PARALLEL_LIMIT_DEFAULT },
       emit: (event) => dispatch.emit('job_settled', event),
+      ledger: jobLedger,
       warn: (message) => logger.warn(message),
     });
     jobsRef = jobs;
@@ -999,12 +1108,48 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
       // SUBAGENTS > 缺省 8；坏形 fail-loud 启动当场红）
       env,
       notify: {
-        notifySettled: ({ parentSessionId, content }) => {
-          // 车道随起跑方声明位单源（04 §5 机器注入轮枚举扩——第四役）：结算
-          // 通知轮是机器注入轮，submit 恒置 backgroundLane——桥接 llm/usage
-          // 记账进后台日池（修前恒 foreground，日池对结算通知轮 token 失明）
+        notifySettled: ({ parentSessionId, dedupeKey, content }) => {
+          // 车道随起跑方声明位单源（04 §5 机器注入轮枚举扩——第四役）+ ①B 首投携同键 dedupeKey：
+          // 写前定向扫同键幂等保护（同键同内容跳过，同键异内容按 SDK_MESSAGE_CONFLICT 拒写记 warn 不覆盖既存）
+          const parentDriver = stack.driverOf(parentSessionId);
+          if (parentDriver === undefined) {
+            logger.warn(`子代理结算通知无处投递（父会话 ${parentSessionId} 无活体驱动）——注册表条目仍终态`);
+            return Promise.resolve();
+          }
+          if (dedupeKey !== undefined) {
+            for (const ev of parentDriver.session.events()) {
+              if (ev.type !== 'user/message') continue;
+              const data = ev.data as { dedupeKey?: unknown; content?: unknown } | undefined;
+              if (data?.dedupeKey === dedupeKey) {
+                // 统一提取纯文本（string 或 text 块数组与 ledger.ts extractUserText 同口径，不误报冲突）
+                const existing =
+                  typeof data.content === 'string'
+                    ? data.content
+                    : Array.isArray(data.content)
+                      ? data.content
+                          .filter(
+                            (b): b is { type: 'text'; text: string } =>
+                              typeof b === 'object' &&
+                              b !== null &&
+                              (b as { type?: unknown }).type === 'text' &&
+                              typeof (b as { text?: unknown }).text === 'string',
+                          )
+                          .map((b) => b.text)
+                          .join('')
+                      : '';
+                if (existing !== content) {
+                  // 现行错误码表冲突码为 SDK_MESSAGE_CONFLICT（对应 05 §3.5 / 08 目标名 PROTOCOL_MESSAGE_CONFLICT）
+                  logger.warn(
+                    `[SDK_MESSAGE_CONFLICT] 子代理结算通知同键异内容（parent=${parentSessionId}, dedupeKey=${dedupeKey}）——拒写不覆盖既存消息`,
+                  );
+                }
+                return Promise.resolve({ status: 'injected', seq: ev.seq });
+              }
+            }
+          }
           const run = stack.submitText(parentSessionId, content, {
             source: 'subagent-settled',
+            ...(dedupeKey !== undefined ? { dedupeKey } : {}),
             backgroundWake: true,
             backgroundLane: true,
           });

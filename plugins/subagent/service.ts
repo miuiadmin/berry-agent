@@ -21,6 +21,7 @@
  */
 import {
   BaseError,
+  jobSettledDedupeKey,
   SUBAGENT_DEPTH_MAX,
   type ProgrammaticSubagentDef,
   type SubagentProvider,
@@ -183,10 +184,19 @@ function normalizeResult(result: SubagentResult): SubagentResult {
   return { ...result, ...(diagnostic !== undefined ? { diagnostic } : {}) };
 }
 
-/** provider 异常 → 黑盒 error 结果（结果不重试——重试是父的策略不是子代理机制） */
+/** provider 异常 → 黑盒 error 结果（结果不重试；BaseError 保留错误码前缀——02 §5.3 第 4 条律） */
 function errorResult(err: unknown): SubagentResult {
-  const message = err instanceof Error ? err.message : String(err);
+  const message =
+    err instanceof BaseError ? `[${err.code}] ${err.message}` : err instanceof Error ? err.message : String(err);
   return { output: '', stopReason: 'error', diagnostic: message };
+}
+
+/** 从 SubagentResult.structured 提取子会话 id（供 job/end.childSessionId 跨重启对账锚） */
+function childSessionIdOf(result: SubagentResult): string | undefined {
+  const account = result.structured;
+  if (account === null || typeof account !== 'object') return undefined;
+  const id = (account as { childSessionId?: unknown }).childSessionId;
+  return typeof id === 'string' && id !== '' ? id : undefined;
 }
 
 /** stopReason → Job 终态映射（stop→completed / error→failed / aborted→killed） */
@@ -404,14 +414,18 @@ export function createSubagentService(options: SubagentServiceOptions): Subagent
           // 不发事件——durable 零新词红线，面板刷新靠帧首拉取）；其余事件
           // 零动作直过（sink 是窄消费面非事件总线镜像）
           onChildEvent: (event) => {
-            if (event.type === 'retry_wait_start') options.registry.bumpRetry(handle.entry.id);
+            if (event.type === 'retry_wait_start') options.registry.bumpRetry(handle.entry.id, input.parentSessionId);
           },
         };
-        // 后台收场编舞（fire-and-forget——回执只携 Job 身份）：register 先行
-        // （m5 定形——Job 条目先落 running〔帽满排队期状态面可见〕、run() 回执
-        // jobId 不因帽满延后、取位等待在条目落账后的执行段）→ 取位 → provider
-        // 黑盒跑完 → 通知先落（无条件先于归属释放）→ 结算钩子 → Job 条目后销
+        // 后台收场编舞（fire-and-forget——回执只携 Job 身份）：
+        // 拍① register 同步落 job/start → 起跑排干屏障（有账本载体才等，无载体零微任务保持 fast-path）→
+        //     取扇出槽 → provider 黑盒跑完 → 释放扇出槽 →
+        // 拍② 结算四步序（04 §10 ①B 批）：写 job/end（first-wins）→ 排干 → 通知（携 dedupeKey）+ onSettled → 内存 finalize
         void (async () => {
+          const startDrain = handle.waitStartDrain?.();
+          if (startDrain !== undefined) {
+            await startDrain;
+          }
           // 同步 fast-path 优先（与 one-shot 同形——满帽才入异步 FIFO 等待）
           if (!tryAcquireSlot(input.parentSessionId)) {
             await waitSlot(input.parentSessionId);
@@ -424,10 +438,29 @@ export function createSubagentService(options: SubagentServiceOptions): Subagent
           } finally {
             releaseSlot(input.parentSessionId);
           }
+          const terminal = terminalOf(result);
+          const childSessionId = childSessionIdOf(result);
+          const endOpts = childSessionId !== undefined ? { childSessionId } : undefined;
+          // 拍② Step 1：写 job/end（first-wins 锁定终态——若已被 closeOwner 抢先收口则静默弃，
+          // 不再重投通知，且已终态时不再重复调 settle 产生二次 first-wins warn）
+          const wonEnd = handle.recordEnd !== undefined ? handle.recordEnd(terminal, endOpts) : true;
+          if (!wonEnd) {
+            if (handle.entry.terminal === undefined) {
+              handle.settle(terminal, endOpts);
+            }
+            return;
+          }
+          // 拍② Step 2：排干 job/end 落盘（使「通知在场」蕴含「终态在场」）
+          if (handle.drainEnd !== undefined) {
+            await handle.drainEnd();
+          }
+          // 拍② Step 3：结算通知（首投与补投恒携同键 dedupeKey = subagent-settled:<jobId>）+ 结算钩子
           if (options.notify !== undefined) {
             try {
               await options.notify.notifySettled({
                 parentSessionId: input.parentSessionId,
+                jobId: handle.entry.id,
+                dedupeKey: jobSettledDedupeKey(handle.entry.id),
                 content: subagentSettledContent({ jobName, result }),
               });
             } catch (err) {
@@ -439,7 +472,8 @@ export function createSubagentService(options: SubagentServiceOptions): Subagent
           } catch (err) {
             warn(`结算钩子异常（不吞结算）：${err instanceof Error ? err.message : String(err)}`);
           }
-          handle.settle(terminalOf(result));
+          // 拍② Step 4：内存 finalize（归属释放置末——维持「通知无条件先于归属释放」）
+          handle.settle(terminal, endOpts);
         })();
         return { mode: 'background', jobName, jobId: handle.entry.id };
       }

@@ -434,6 +434,22 @@ const CORE_EVENT_TYPES: readonly EventTypeMeta[] = [
     description:
       'MCP-server 形插件装载 provenance 审计（沙箱立题批次 3·R2 落码笔 2026-10-18——05 §1.1 ⑤C 升格行的发射位兑现〔词先锚定随批次 2 规范笔；真源 00-立题-沙箱纵切与强隔离正道-20261016 §R2〕）：载荷 {pluginId, command（server 声明块 spawn 命令——字段集与 03 §10.1 config servers 单源）, confine?（full|partial 执法档实录骨架——v1 恒缺席：恰一笔写点定死在装载成功尾，而 confine 执行在受理后异步 spawn 序〔fire-and-forget 发现〕，写点时点执法档结构性未知、如实缺席优于猜测回填；confine 拒路径不落本词〔经既有降级漏斗呈现〕，改 spawn 后补写须先改 05 §1.1 写点条款——文档先行）}；写点 = 装载序对此形插件装载成功尾恰一笔（非 diff 幂等——装载 provenance 行为流，每次装载 = 一次事实，marketplace/sources「成功尾恰一笔」同族；spawn 异步成败不阻装载账）；失败路径零落账（清单坏形拒载在合成序即拒、MCP_CONNECT_FAILED 连接失败均不记——拒路径零审计律）；试件行零落盘（--plugin-file 不变式 1——opens/lifecycle/grants 同律滤除）；写入者 = host 装配根装载序（audit 流单写者律、核心词身份双闸）；载体 = audit_events',
   },
+  {
+    type: 'job/start',
+    category: 'log-only',
+    owner: 'subagent',
+    tier: 'stable',
+    description:
+      '后台任务起跑账（仅写入拥有者会话日志，永不进入模型上下文；载荷含 jobId、kind、name、owner、startedAt，jobId 取本条事件序号形 job-<seq>；无会话日志载体的触发器任务不落本词）',
+  },
+  {
+    type: 'job/end',
+    category: 'log-only',
+    owner: 'subagent',
+    tier: 'stable',
+    description:
+      '后台任务终态账（仅写入拥有者会话日志，永不进入模型上下文；first-wins 封口，status 取 completed/failed/killed 及恢复合成专用值 lost，运行期任何结算路径禁写 lost；载荷含 jobId、status、at 与可选 detail、retry、childSessionId）',
+  },
 ];
 
 /** 核心词类型名清单（核心词保护判据——registerEventType 拒收） */

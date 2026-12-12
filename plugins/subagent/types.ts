@@ -67,12 +67,18 @@ export interface DelegationInput {
  */
 export interface SubagentNotifyFace {
   /**
-   * 结算通知（04 §10 两种收场）：background 终态向父会话注入 UserMessage
+   * 结算通知（04 §10 两种收场 / ①B 账本对账）：background 终态向父会话注入 UserMessage
    * （source='subagent-settled'）——父 run 在飞走 steer、不在飞走 followUp
-   * 起跑。content 由 subagent 侧单源构建（notify.ts builder）；实现方
-   * （组合根桥 driver.submit）按 source + backgroundWake 落三通道。
+   * 起跑。content 由 subagent 侧单源构建（notify.ts builder）；首投与恢复补投恒携同键
+   * dedupeKey = subagent-settled:<jobId>；实现方（组合根桥 driver.submit）按
+   * source + dedupeKey + backgroundWake 落三通道。
    */
-  notifySettled(input: { parentSessionId: string; content: string }): Promise<unknown>;
+  notifySettled(input: {
+    parentSessionId: string;
+    content: string;
+    jobId?: string;
+    dedupeKey?: string;
+  }): Promise<unknown>;
   /**
    * 审批挂起通知（04 §10）：background 子代理触发审批对时同时注入
    * source='subagent-approval-pending'——恰一条幂等由实现方执法（driver

@@ -524,6 +524,9 @@ export function createIssueService(deps: IssueServiceDeps): IssueService {
         },
       });
       sessionId = started.sessionId;
+      // 拿到真实 headless sessionId 后立即绑定 Job 账本载体（①B 批：落 job/start 入 headless 会话日志，
+      // 后续 settle / closeOwner 同会话落 job/end；与预占位合成键 owner 解耦，不破同步帽预检）
+      handle.attachOwnerSession?.(started.sessionId);
       // 拿到 sessionId 才能授予（create 时会话不存在的补授位——04 §7 补钉①编排路径）
       await deps.worktree.grant({ sessionId: started.sessionId, path: created.path });
 

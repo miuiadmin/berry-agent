@@ -331,15 +331,15 @@ export interface JobTerminal {
   readonly detail?: string;
 }
 
-/** Job 注册表条目（进程内状态——04 §10 终态不镜像落库明文豁免） */
+/** Job 注册表条目（进程内投影视图——有会话日志载体时以 job/start 与 job/end 为持久真源） */
 export interface JobEntry {
-  /** 唯一 id（注册表自铸 `job-<n>` 序列） */
+  /** 唯一 id（有会话日志载体时取 job/start 的 seq 形 `job-<seq>`，同 owner 日志跨重启唯一；无载体触发器任务为进程内自铸 `job-<n>`） */
   readonly id: string;
   /** 显示名（子代理诊断名/进程命令行等） */
   readonly name: string;
   /** 种类（registerKind 登记词汇） */
   readonly kind: JobKind;
-  /** 归属围栏（会话关闭按 owner 收口其在飞 Job 落 killed） */
+  /** 归属围栏（会话关闭按 owner 收口仍在运行任务落 killed） */
   readonly owner: string;
   /** 当前状态（终态后不可变——first-wins） */
   readonly status: JobStatus;
@@ -348,11 +348,63 @@ export interface JobEntry {
   /** 终态载荷（未终态 = undefined） */
   readonly terminal?: JobTerminal;
   /**
-   * 重试计数（07 §4.1 V-0 注①供数面——07 篇 TUI 视觉重设计批）：子会话
-   * retry_wait_start 事件经供数链回写（registry.bumpRetry 递增）；零重试
-   * 缺席形不落键（JobPanel 行形据此「无段不显 ×0」）。
+   * 重试计数（子会话 retry_wait_start 经供数链回写递增；零重试不落键）。
    */
   readonly retry?: number;
+}
+
+/** 后台任务起跑持久事件类型名 */
+export const JOB_LEDGER_START_EVENT = 'job/start';
+
+/** 后台任务终态持久事件类型名 */
+export const JOB_LEDGER_END_EVENT = 'job/end';
+
+/** 后台子代理结算通知去重键前缀（首投与恢复补投同键） */
+export const JOB_SETTLED_DEDUPE_PREFIX = 'subagent-settled:';
+
+/** 构造后台子代理结算通知的幂等去重键（首投与恢复补投同源） */
+export function jobSettledDedupeKey(jobId: string): string {
+  return `${JOB_SETTLED_DEDUPE_PREFIX}${jobId}`;
+}
+
+/**
+ * 后台任务账本终态四值闭集：
+ * - completed / failed / killed：运行期状态机三值；
+ * - lost：重启恢复核对专用合成值（无任何交付证据），运行期严禁写入。
+ */
+export const JOB_END_STATUSES = ['completed', 'failed', 'killed', 'lost'] as const;
+
+/** 后台任务账本终态状态联合 */
+export type JobEndStatus = (typeof JOB_END_STATUSES)[number];
+
+/** 持久事件 job/start 载荷闭集 */
+export interface JobStartEventData {
+  /** 任务唯一标识（本条事件在 owner 会话日志中的序号形 `job-<seq>`） */
+  readonly jobId: string;
+  /** 任务种类（已登记的 JobKind） */
+  readonly kind: JobKind;
+  /** 显示名 */
+  readonly name: string;
+  /** 归属会话 id */
+  readonly owner: string;
+  /** 起跑时刻（epoch ms） */
+  readonly startedAt: number;
+}
+
+/** 持久事件 job/end 载荷闭集 */
+export interface JobEndEventData {
+  /** 任务唯一标识（匹配同会话 job/start.jobId） */
+  readonly jobId: string;
+  /** 终态状态（completed/failed/killed 或恢复合成专用值 lost） */
+  readonly status: JobEndStatus;
+  /** 终态落定或恢复核对时刻（epoch ms） */
+  readonly at: number;
+  /** 失败或中止归因说明（有错误码时保留码前缀） */
+  readonly detail?: string;
+  /** 结算时点重试计数实录（零重试缺席） */
+  readonly retry?: number;
+  /** 子会话标识（跨重启核对锚，无子会话时缺席） */
+  readonly childSessionId?: string;
 }
 
 /** job_settled 活体事件载荷（04 §10——总线词，内存直推不落库） */
