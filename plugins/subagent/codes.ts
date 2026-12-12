@@ -59,4 +59,10 @@ registerErrorCodes([
     description:
       'registerKind def 值域违例拒——parallelLimits 须非负有限数（JS 直调形运行期校验 fail-loud；02 §5.3 六役 CL-C ③ 补登笔）',
   },
+  {
+    code: 'JOB_LEDGER_UNAVAILABLE',
+    module: 'subagent',
+    description:
+      '后台任务账本落账不可用拒起跑——job/start 起跑账在受理位同步 append 失败（owner 会话日志载体不可用：会话收口在途或管理器已 dispose）时 fail-closed 拒起跑；排干超时属慢不抛本码',
+  },
 ]);

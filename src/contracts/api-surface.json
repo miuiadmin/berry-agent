@@ -578,11 +578,65 @@
       "sig": "6f2504db0b9b1220"
     },
     {
+      "symbol": "JOB_END_STATUSES",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "后台任务账本终态四值闭集： - completed / failed / killed：运行期状态机三值； - lost：重启恢复核对专用合成值（无任何交付证据），运行期严禁写入",
+      "kind": "const",
+      "sig": "55c85c708d29d7bf"
+    },
+    {
+      "symbol": "JOB_LEDGER_END_EVENT",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "后台任务终态持久事件类型名",
+      "kind": "const",
+      "sig": "bb7552f67604cffc"
+    },
+    {
+      "symbol": "JOB_LEDGER_START_EVENT",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "后台任务起跑持久事件类型名",
+      "kind": "const",
+      "sig": "8cede68626bb65b5"
+    },
+    {
+      "symbol": "JOB_SETTLED_DEDUPE_PREFIX",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "后台子代理结算通知去重键前缀（首投与恢复补投同键）",
+      "kind": "const",
+      "sig": "ab9e2acf651b7658"
+    },
+    {
+      "symbol": "JobEndEventData",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "持久事件 job/end 载荷闭集",
+      "kind": "interface",
+      "sig": "dbd5f6b274a44d8c"
+    },
+    {
+      "symbol": "JobEndStatus",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "后台任务账本终态状态联合",
+      "kind": "type",
+      "sig": "03eb697bbc467f96"
+    },
+    {
       "symbol": "JobEntry",
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "Job 注册表条目（进程内状态——04 §10 终态不镜像落库明文豁免）",
+      "desc": "Job 注册表条目（进程内投影视图——有会话日志载体时以 job/start 与 job/end 为持久真源）",
       "kind": "interface",
       "sig": "555e2ad5a51227a5"
     },
@@ -603,6 +657,15 @@
       "desc": "job_settled 活体事件载荷（04 §10——总线词，内存直推不落库）",
       "kind": "interface",
       "sig": "bfcf18fa39640d72"
+    },
+    {
+      "symbol": "JobStartEventData",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "持久事件 job/start 载荷闭集",
+      "kind": "interface",
+      "sig": "595cf75eb14ff0c0"
     },
     {
       "symbol": "JobStatus",
@@ -1645,6 +1708,15 @@
       "sig": "1e5d019d447f8711"
     },
     {
+      "symbol": "jobSettledDedupeKey",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "构造后台子代理结算通知的幂等去重键（首投与恢复补投同源）",
+      "kind": "function",
+      "sig": "d74d5e349672f972"
+    },
+    {
       "symbol": "joinSegments",
       "module": "berry-agent",
       "tier": "stable",
@@ -2126,7 +2198,7 @@
       "module": "services",
       "tier": "stable",
       "since": "1.0",
-      "desc": "单条目查（在飞与保留均查——结算对账面）",
+      "desc": "单条目查（在飞与保留均查——结算对账面，按绑定插件归属隔离防跨会话同号越界）",
       "sig": "cebf415e145ba577"
     },
     {
@@ -2400,6 +2472,20 @@
       "tier": "stable",
       "since": "1.0",
       "desc": "钩子监听者受理账（T9 案一批 2026-09-09——context_transform 瀑布等钩子注册全隐身的 durable 归因：「谁在改我的上下文」有账）：载荷 {pluginId, hook}（无 rank——03 §2.4 ctx.on 两参签名恒定、注册序由受理时序承载）；写点 = ctx.on 受理壳成功尾逐笔（waterfall/notify 两腿返回位；含 §2.1 回调窗延伸内的受理；拒路径零审计〔PLUGIN_HOOK_UNKNOWN/PLUGIN_WINDOW_CLOSED——被拒的注册不是行为〕）；/reload 换代新受理新账（受理制非 boot diff——钩子注册无 fold 语义系行为流，每代如实记）；载体 = audit_events"
+    },
+    {
+      "symbol": "job/end",
+      "module": "session-events",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "后台任务终态账（仅写入拥有者会话日志，永不进入模型上下文；first-wins 封口，status 取 completed/failed/killed 及恢复合成专用值 lost，运行期任何结算路径禁写 lost；载荷含 jobId、status、at 与可选 detail、retry、childSessionId）"
+    },
+    {
+      "symbol": "job/start",
+      "module": "session-events",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "后台任务起跑账（仅写入拥有者会话日志，永不进入模型上下文；载荷含 jobId、kind、name、owner、startedAt，jobId 取本条事件序号形 job-<seq>；无会话日志载体的触发器任务不落本词）"
     },
     {
       "symbol": "kv/written",

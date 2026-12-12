@@ -189,6 +189,18 @@ export interface SessionManagerOptions {
    */
   readonly onSessionClosed?: (sessionId: string) => void;
   /**
+   * 会话恢复重放观察位（05 §4 Job 账本对账入口——①B 批）：open 走 loadSession
+   * 既有会话时（resume 形，幂等复开不触发）在 closer 合成与驱动入册（adopt）之后
+   * 发射，携恢复后的活体日志与驱动实例。消费位 = 装配根注入 Job 账本对账（先扫交付证据、
+   * 再判 lost；恢复恒惰性——不做进程启动全量扫）。观察者异常吞隔离不回卷
+   * 打开序（对账失败不得令会话打不开）。缺席 = 零行为（测试替身形）。
+   */
+  readonly onSessionResumed?: (session: {
+    readonly sessionId: string;
+    readonly log: SessionLog;
+    readonly driver: ConversationDriver;
+  }) => void;
+  /**
    * 删除编排 seam①（05 §2.5 定形注②——channels 收口步）：编排第②步发射
    * （busy 守卫之后、登记拆除之前——守卫先于收口不可倒）。装配位接
    * channels.unregisterSession（提问队列收口 + widget 清空）。缺席 = 零动作
@@ -231,6 +243,8 @@ export class SessionManager {
   private readonly onRetired?: (sessionId: string) => void;
   /** 会话关闭收口位（构造面注入——六役 CL-C ④；缺省零行为） */
   private readonly onSessionClosed?: (sessionId: string) => void;
+  /** 会话恢复重放观察位（构造面注入——05 §4 Job 账本对账入口；缺省零行为） */
+  private readonly onSessionResumed?: SessionManagerOptions['onSessionResumed'];
   /** 删除编排 seam①（channels 收口——05 §2.5 定形注②；缺省零动作） */
   private readonly onSessionChannelsClosed?: (sessionId: string) => void;
   /** 删除编排 seam②（授予回收——05 §2.5 定形注②；缺省零动作） */
@@ -258,6 +272,7 @@ export class SessionManager {
     this.createDriver = options.createDriver;
     this.onRetired = options.onRetired;
     this.onSessionClosed = options.onSessionClosed;
+    this.onSessionResumed = options.onSessionResumed;
     this.onSessionChannelsClosed = options.onSessionChannelsClosed;
     this.onSessionGrantsReleased = options.onSessionGrantsReleased;
     this.onFocusCleared = options.onFocusCleared;
@@ -393,7 +408,16 @@ export class SessionManager {
     for (const draft of recoverClosers(loaded.log.events())) {
       loaded.log.appendSynthetic(draft);
     }
-    return this.adopt(loaded.log, loaded.row.origin, true);
+    const opened = this.adopt(loaded.log, loaded.row.origin, true);
+    // Job 账本恢复对账（05 §4 对账入口——①B 批）：closer 合成与 adopt 入册之后发射
+    // （使分支 ② 补投结算通知可直接经 driver 三通道投递，分支 ③/④ 补形 job/end 落活体日志；
+    // 恢复恒惰性：仅 open 既有会话时触发，幂等复开不重放；异常吞隔离不阻断打开序）。
+    try {
+      this.onSessionResumed?.({ sessionId, log: loaded.log, driver: opened.driver });
+    } catch {
+      /* 对账观察异常不回卷打开序 */
+    }
+    return opened;
   }
 
   /**
@@ -556,6 +580,11 @@ export class SessionManager {
     return this.records.get(sessionId)?.driver;
   }
 
+  /** 管理器是否已 dispose 封印（停机 drain 窗判据——①B Job 账本起跑前 fail-closed 消费位） */
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
   /** 任一已开驱动在飞（宿主 busy 判据读面——scheduler GateFacts agentBusy 源，批 20c） */
   anyRunning(): boolean {
     for (const { driver } of this.records.values()) {
@@ -611,21 +640,18 @@ export class SessionManager {
     if (record === undefined) return false;
     record.driver.dismantle();
     this.records.delete(sessionId);
-    // 收口观察 seam：主流程（dismantle + 摘登记）已成——观察者异常吞隔离
-    // 不回卷收口序（观察位当前 = 冻结缓存摘除〔Map.delete 不抛〕，防御位
-    // 留给未来观察者）
-    try {
-      this.onRetired?.(sessionId);
-    } catch {
-      /* 观察者异常不回卷收口序（发射序末位） */
-    }
-    // 会话关闭收口 seam（六役 CL-C ④——04 §10 closeOwner 段）：retire 路与
-    // dispose 路两路同发（宿主位两路同源）；独立 try 位——前位观察者炸不夺
-    // 本位发射（Job 归属围栏收口是资源清理面非纯观察）
+    // 会话关闭收口 seam 先于 onRetired 发射（①B 批：先触发 jobs.closeOwner 同步落
+    // job/end{killed} 入活体日志，再由 onRetired 排干队列 + 出册清死键——零死键零丢 end）；
+    // 独立 try 位——异常吞隔离不回卷收口序
     try {
       this.onSessionClosed?.(sessionId);
     } catch {
       /* 收口观察异常不回卷收口序 */
+    }
+    try {
+      this.onRetired?.(sessionId);
+    } catch {
+      /* 观察者异常不回卷收口序（发射序末位） */
     }
     return true;
   }

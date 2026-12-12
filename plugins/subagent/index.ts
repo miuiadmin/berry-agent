@@ -10,8 +10,31 @@
  */
 import './codes.js';
 
-export { JOB_RETENTION_CAP, createJobRegistry } from './registry.js';
-export type { JobRegistry, JobsPluginFace, JobRegistryOptions, JobHandle, JobSettledEmitter } from './registry.js';
+export {
+  JOB_END_DRAIN_TIMEOUT_MS,
+  JOB_RETENTION_CAP,
+  JOB_START_DRAIN_TIMEOUT_MS,
+  createJobRegistry,
+} from './registry.js';
+export type {
+  JobEndRecordOptions,
+  JobHandle,
+  JobLedgerAdapter,
+  JobLedgerDrainResult,
+  JobRegistry,
+  JobRegistryOptions,
+  JobSettledEmitter,
+  JobsPluginFace,
+} from './registry.js';
+
+export { foldJobLedger, reconcileJobLedger } from './ledger.js';
+export type {
+  FoldedJobLedger,
+  FoldedJobLedgerEntry,
+  ReconcileJobLedgerInput,
+  ReconcileJobLedgerOutcome,
+  ReconcileLogFace,
+} from './ledger.js';
 
 export {
   AGENT_TOOL_NAME,
@@ -31,7 +54,13 @@ export type { SubagentDef } from '../../src/contracts/index.js';
 
 export { deriveToolSurface, findPrecheckGaps, intersectToolWhitelist } from './surface.js';
 
-export { subagentSettledContent } from './notify.js';
+export {
+  OUTPUT_PREVIEW_MAX,
+  parseSettledNotificationEvidence,
+  rebuildSettledContent,
+  subagentSettledContent,
+} from './notify.js';
+export type { ParsedSettledNotification } from './notify.js';
 
 export {
   createSubagentService,

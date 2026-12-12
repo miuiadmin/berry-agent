@@ -55,9 +55,21 @@ describe('事件词汇注册表', () => {
       'plugin/grants',
       'plugin/server-loaded',
       'session/review',
+      'job/start',
+      'job/end',
     ];
     expect([...CORE_EVENT_TYPE_NAMES].sort()).toEqual([...expected].sort());
     for (const type of expected) expect(isKnownEventType(type)).toBe(true);
+  });
+
+  it('①B Job 账本两词（job/start、job/end）：category=log-only、owner=subagent、核心词不标 ignorable', () => {
+    for (const type of ['job/start', 'job/end']) {
+      const meta = getEventTypeMeta(type);
+      expect(meta?.category).toBe('log-only');
+      expect(meta?.owner).toBe('subagent');
+      expect(meta?.tier).toBe('stable');
+      expect(meta?.ignorable).toBeUndefined();
+    }
   });
 
   it('类别四分法闭集与核心词类别锚（structure/snapshot/log-only/surface 各点名）', () => {

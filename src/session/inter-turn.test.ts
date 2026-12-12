@@ -64,6 +64,9 @@ const INTER_TURN_TYPES = [
   'marketplace/sources',
   'plugin/grants',
   'plugin/server-loaded',
+  // ①B Job 账本两枚 log-only 核心词（归非 turn 体，永不进模型上下文）
+  'job/start',
+  'job/end',
 ] as const;
 
 const of = (type: string, data: Record<string, unknown> = {}): { type: string; data: unknown } => ({ type, data });
