@@ -143,6 +143,18 @@ function pairingIntact(log: SessionLog, plan: { start: number; end: number }): b
   return true;
 }
 
+/** 构造通过 ②1 摘要质量闸（五段标题 + ≥500 字符）的合规测试摘要 */
+function validSummary(tag: string): string {
+  return [
+    `1. 任务概述：${tag}——整理当前会话的任务背景、核心目标与边界条件，便于后续轮次无缝承接与对账。`,
+    '2. 关键决策：维持契约单一真相源与模块单向依赖边界，所有变更均以确定性纯函数与回归锁覆盖，不引入隐式状态迁移。',
+    '3. 未竟事项：继续推进后续轮次验证与边界回归测试，核对异常恢复、配对完整与多区间规划稳定性，并在收尾前复核门禁。',
+    '4. 工具与文件痕迹：已检查相关源码、配置与测试夹具，确认路径映射、接口契约与事件落账顺序一致，关键标识符逐字保留。',
+    '5. 下一步建议：按既定计划继续完成余下测试用例并执行类型检查、拓扑门禁与全仓测试，确保改动干净可追溯且符合全部工程纪律。',
+    '附注：本摘要严格遵循五段结构与保真纪律，逐字保留文件路径、错误码、配置键与关键决策要点以便后续轮次无缝续接，同时避免冗余复述大段原始日志输出，确保持续压缩后信息完整、语义连贯且体积严格受控。补充核对记录：所有接口契约、事件落账顺序、遮蔽区间边界与回归验证目标均已同步确认，后续执行可直接基于本摘要承接推进，无需重复回放已归档历史原文，必要时可通过检索工具按哈希精准取回。附加核查清单：上下文触发双条件、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按规范保持一致性，本测试夹具正文满足五段结构与最小长度下限要求。',
+  ].join('\n');
+}
+
 /** 可编程摘要通道（计数 + 可注入失败） */
 function makeChannel(failWith?: Error) {
   const calls: { prompt: string }[] = [];
@@ -150,7 +162,7 @@ function makeChannel(failWith?: Error) {
     complete: async (request) => {
       calls.push({ prompt: request.prompt });
       if (failWith !== undefined) throw failWith;
-      return { text: `摘要#${calls.length}` };
+      return { text: validSummary(`摘要#${calls.length}`) };
     },
   };
   return { channel, calls };
@@ -1025,7 +1037,7 @@ describe('溢出腿之后的压缩链：起点对齐律第五形「结构尾之�
             failNext = false;
             throw new Error('摘要通道故障');
           }
-          return { text: `摘要#${calls}` };
+          return { text: validSummary(`摘要#${calls}`) };
         },
       };
       const service = createCompactionService({
@@ -2098,7 +2110,7 @@ describe('压缩批 E：多区间单块压缩（服务面）——自然节律 /
           const tokens = estimateTokensOf(splitCharCounts(request.prompt));
           requests.push({ tokens, window, path: request.sessionId ?? '' });
           if (tokens > window) throw new Error(`窗模型：摘要请求估算 ${tokens} token 超窗 ${window}`);
-          return { text: `摘要#${requests.length}` };
+          return { text: validSummary(`摘要#${requests.length}`) };
         },
       };
       const service = createCompactionService({

@@ -39,6 +39,8 @@ export interface CompleteRequest {
   model?: string;
   /** HTTP 请求超时（毫秒），覆盖构造期 StreamFnDefaults.timeoutMs */
   timeoutMs?: number;
+  /** 本次单发请求的输出 token 上限覆盖（摘要请求专用输出预算例外，04 §3.7 / §5） */
+  maxTokens?: number;
   /** 取消信号（透传 pi-ai + retryAssistantCall——abort 归一为 aborted 终态消息，不重试） */
   signal?: AbortSignal;
   /**
@@ -375,6 +377,7 @@ export function createLlmService(options: LlmServiceOptions): LlmService {
       const piOptions: SimpleStreamOptions = {
         ...stripWatchdogDefaults(defaults),
         ...observationCallbacks(defaults),
+        ...(req.maxTokens !== undefined ? { maxTokens: req.maxTokens } : {}),
         ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
         ...(req.signal !== undefined ? { signal: req.signal } : {}),
       };

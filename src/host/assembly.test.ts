@@ -1887,10 +1887,18 @@ describe('/compact TUI 命令面 e2e（宿主级直注册 + 五档回执 + /help
       // 摘要通道单发（faux 消费一笔；捕获 prompt 验指引透传链）+ 手动压缩：
       // 成功档回执数字源 = end 载荷
       let summaryPrompt = '';
+      const validCompactSummary = [
+        '1. 任务概述：压缩摘要产物——整理当前会话的任务背景、核心目标与边界条件，确保文件路径与指令承接清晰。',
+        '2. 关键决策：维持契约单一真相源与手动压缩命令直注册形，回执数字取 compaction/end 载荷同笔值。',
+        '3. 未竟事项：核对补充指引块透传到摘要 prompt，并确认压缩五步闭段在事件流中成对落账。',
+        '4. 工具与文件痕迹：已检查对话历史、压缩通道适配器与 /compact 命令处理路径，保持全部标识符准确。',
+        '5. 下一步建议：继续执行后续断言并完成全仓门禁检查，确保行为变化完整可追溯且符合工程纪律。',
+        '附注：本测试摘要正文严格遵循五段结构与最小长度下限要求，逐字保留关键上下文要点、路径标识与验证目标，避免冗余复述历史原文，确保连续压缩后语义连贯且满足质量闸校验。补充核对记录：上下文触发双条件公式组、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按既定规范保持一致性，本夹具正文满足五段结构与最小字符下限要求。扩展校验记录：上述五段结构覆盖任务背景、关键决策、未竟事项、工具与文件痕迹以及下一步行动建议，全文长度稳定高于过短拒阈值五百字符且远低于产物两倍预算防线，可用于全真装配链路稳定回归验证。',
+      ].join('\n');
       faux.setResponses([
         (context) => {
           summaryPrompt = JSON.stringify(context.messages ?? []);
-          return fauxText('压缩摘要产物');
+          return fauxText(validCompactSummary);
         },
       ]);
       expect(await assembly.stack.channels.dispatchCommand('/compact 侧重文件路径')).toBe(true);
@@ -3183,10 +3191,10 @@ describe('skills 双注入位装配 e2e（⑤ 批）', () => {
     });
     if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
     try {
-      // 触发形压缩（任何真计量即触发）+ 插件 summarizer 固定产物（faux 响应纯对话轮）
+      // 触发形压缩（任何真计量即触发——②1 批需同放宽下限）+ 插件 summarizer 合规长产物（过过短拒 ≥500）
       const face = assembly.stack.compactionSlots.bindForPlugin({ pluginId: 'sk5-fire', inLoadWindow: () => true });
-      face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 0, tailKeep: 2 });
-      face.registerSummarizer(async () => ({ text: '压缩产物' }));
+      face.setConfig({ thresholdRatio: 0.000001, triggerFloorRatio: 0.000001, cooldownMs: 0, tailKeep: 2 });
+      face.registerSummarizer(async () => ({ text: `压缩产物：${'摘要正文细节记录。'.repeat(65)}` }));
 
       const session = assembly.stack.openStartupSession(ws);
       const log = assembly.stack.driverOf(session.sessionId)!.session;
@@ -3254,17 +3262,25 @@ describe('单发计量三链 e2e（mq-3——归因三形经真适配器落 llm/
     });
     if (!assembly.ok) throw new Error(`装配意外失败：${assembly.message}`);
     try {
-      // 触发形压缩 + 不注册插件算法（summarizer 席空 → 宿主缺省算法走 runHost →
+      // 触发形压缩（②1 批需同放宽下限）+ 不注册插件算法（summarizer 席空 → 宿主缺省算法走 runHost →
       // 通道 complete——mq 穿线真身位）
       const face = assembly.stack.compactionSlots.bindForPlugin({ pluginId: 'mq-fire', inLoadWindow: () => true });
-      face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 0, tailKeep: 2 });
+      face.setConfig({ thresholdRatio: 0.000001, triggerFloorRatio: 0.000001, cooldownMs: 0, tailKeep: 2 });
+      const mqSummary = [
+        '1. 任务概述：压缩摘要产物——整理当前会话的任务背景、核心目标与边界条件，便于后续轮次无缝承接。',
+        '2. 关键决策：维持单发计量归因单一真相源，摘要请求以 foreground 车道入账不触发后台预算硬拒。',
+        '3. 未竟事项：核对压缩落账后 llm/usage 事件正确归因至本会话流且 callId 无 run 前缀。',
+        '4. 工具与文件痕迹：已检查压缩服务、通道适配器与单发补全计量回调路径，确认字段与语义一致。',
+        '5. 下一步建议：完成全部单发计量链断言验证并执行全仓门禁复核，确保改动干净可追溯。',
+        '附注：本测试摘要正文严格遵循五段结构与最小长度下限要求，逐字保留关键上下文要点、路径标识与验证目标，避免冗余复述历史原文，确保连续压缩后语义连贯且满足质量闸校验。补充核对记录：上下文触发双条件公式组、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按既定规范保持一致性，本夹具正文满足五段结构与最小字符下限要求。扩展校验记录：上述五段结构覆盖任务背景、关键决策、未竟事项、工具与文件痕迹以及下一步行动建议，全文长度稳定高于过短拒阈值五百字符且远低于产物两倍预算防线，可用于全真装配链路稳定回归验证。',
+      ].join('\n');
       const session = assembly.stack.openStartupSession(ws);
       const log = assembly.stack.driverOf(session.sessionId)!.session;
       for (let i = 1; i <= 3; i++) {
         // 第 3 轮多备一条响应——settle-3 压缩的宿主通道单发消耗（1-2 轮 head 空
         // plan null 零消耗——tailKeep 2 下三轮才有一轮可压）
         faux.setResponses(
-          i < 3 ? [() => fauxText(`第${i}轮答复`)] : [() => fauxText('第3轮答复'), () => fauxText('压缩摘要产物')],
+          i < 3 ? [() => fauxText(`第${i}轮答复`)] : [() => fauxText('第3轮答复'), () => fauxText(mqSummary)],
         );
         await assembly.stack.submitText(session.sessionId, `第${i}轮任务`);
       }

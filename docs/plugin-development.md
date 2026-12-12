@@ -101,7 +101,7 @@ export default async function apply(ctx, config) {
 
 频率护栏：注册类动词 1000 次 / 滑动 1s 窗（越限 `PLUGIN_RATE_LIMITED`）。
 
-通过 `compaction.setConfig(partial)` 设置的数值字段（阈值比率、尾部保留条数、冷却时长等）以宿主类型 `CompactionConfig` 为准（该类型暂未进公开类型声明——字段名以本段与宿主源码为准）。其中「摘要材料预算」——压缩时交给摘要模型的那部分对话内容的预算——按 token 估算：字段 `materialBudgetTokens`（默认 64,000）。旧字段 `materialBudgetChars` 已退役：仍可设置，但数值直接按 token 读（不再按字符），日志里提示一次；两个字段都设时以新字段为准。该预算的实际生效值 = min(配置值, 0.6 × 当前模型的上下文窗口)：窗口较小时预算自动收紧（摘要请求必须放得进窗口），窗口足够大时按配置值执行。后续版本将移除旧字段，请改用新字段。
+通过 `compaction.setConfig(partial)` 设置的数值字段（阈值比例上限 `thresholdRatio`、触发下限比例 `triggerFloorRatio`〔默认 `0.3`，改回 `0.5` 可恢复小窗旧触发点〕、滚动预留 `reserveRatio` / `reserveMinTokens`、摘要输出预留 `summaryOutputTokens`、估算安全系数 `estimateSafetyFactor`、安全余量 `safetyMarginTokens`、尾部保留条数、冷却时长等）以宿主类型 `CompactionConfig` 为准（该类型暂未进公开类型声明——字段名以本段与宿主源码为准）。其中「摘要材料预算」——压缩时交给摘要模型的那部分对话内容的预算——按 token 估算：字段 `materialBudgetTokens`（默认 64,000）。旧字段 `materialBudgetChars` 已退役：仍可设置，但数值直接按 token 读（不再按字符），日志里提示一次；两个字段都设时以新字段为准。该预算的实际生效值 = min(配置值, 0.6 × 当前模型的上下文窗口)：窗口较小时预算自动收紧（摘要请求必须放得进窗口），窗口足够大时按配置值执行。后续版本将移除旧字段，请改用新字段。
 
 ### 钩子词汇主表（活词与保留词）
 

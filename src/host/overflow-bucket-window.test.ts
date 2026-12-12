@@ -297,11 +297,13 @@ describe('全链（真压缩服务 + 落账静默期律）：length 零输出形
   }
 
   it('无暂存件：length 终值判 overflow → 溢出腿自救四件同步落账（溢出不暂存——驱动在自身结算序内调用）→ 续入 completed；摘要恰一次', async () => {
-    const PROMPT = '窗口探针';
+    // 撑大探针提示使目录窗 n ≥ 12_000（过 ②1 窗口护栏且足以容纳 500+ 字合规摘要后正常续入）
+    const PROMPT = `窗口探针 ${'context window overflow probe '.repeat(1_800)}`;
     const n = await probeInputTokens(PROMPT);
+    expect(n).toBeGreaterThanOrEqual(12_000);
     const { faux, rt, stack } = rigReal(n);
     const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-overflow', inLoadWindow: () => true });
-    face.setConfig({ thresholdRatio: 2, tailKeep: 2, cooldownMs: 0 }); // 阈值恒不触发——本例只走溢出腿
+    face.setConfig({ thresholdRatio: 2, tailKeep: 2, cooldownMs: 60_000 }); // 溢出落账推进冷却锚——终态结算不再重复触发
     // 溢出路的摘要 = 恒宿主缺省算法（LLM 通道——faux；两 seam「只作用阈值路」射程维持），故摘要调用经 faux 计数
     let summaryCalls = 0;
     const session = stack.openStartupSession();
@@ -316,7 +318,14 @@ describe('全链（真压缩服务 + 落账静默期律）：length 零输出形
       () => {
         summaryCalls += 1;
         const summary = fauxMessage('stop');
-        (summary.content as Array<{ type: string; text: string }>)[0]!.text = '溢出自救摘要';
+        (summary.content as Array<{ type: string; text: string }>)[0]!.text = [
+          '1. 任务概述：溢出自救摘要——整理当前会话的任务背景、核心目标与上下文边界，便于续入轮次无缝承接并保持语义完整。',
+          '2. 关键决策：维持 length 零输出判桶触发溢出自救并同步落账四件，随后由驱动重播种续入完成。',
+          '3. 未竟事项：核对投影已换入溢出自救摘要、预热首轮保留且被遮中段已从模型可见面移除。',
+          '4. 工具与文件痕迹：已检查会话日志、错误判桶闭包、溢出压缩通道与驱动续入重试编排路径。',
+          '5. 下一步建议：继续执行后续断言与门禁检查，确保溢出自救全链回归锁完整通过且零漂移。',
+          '附注：本测试摘要正文严格遵循五段结构与最小长度下限要求，逐字保留关键上下文要点、路径标识与验证目标，避免冗余复述历史原文，确保连续压缩后语义连贯且满足质量闸校验。补充核对记录：上下文触发双条件公式组、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按既定规范保持一致性，本夹具正文满足五段结构与最小字符下限要求。扩展校验记录：上述五段结构覆盖任务背景、关键决策、未竟事项、工具与文件痕迹以及下一步行动建议，全文长度稳定高于过短拒阈值五百字符且远低于产物两倍预算防线，可用于全真装配链路稳定回归验证。',
+        ].join('\n');
         return summary;
       },
       () => fauxMessage('stop'),
@@ -334,8 +343,10 @@ describe('全链（真压缩服务 + 落账静默期律）：length 零输出形
   });
 
   it('有暂存件：阈值压缩摘要期遇 length 溢出 run 在飞 → 暂存；溢出腿入口先兑现暂存件（零摘要调用）→ 续入 completed；兑现的压缩块（threshold）紧随 retry 载体', async () => {
-    const PROMPT = '窗口探针';
+    // 撑大探针提示使目录窗 n ≥ 12_000（过 ②1 窗口护栏，使第 4 轮结算正常触发阈值压缩）
+    const PROMPT = `窗口探针 ${'context window overflow probe '.repeat(1_800)}`;
     const n = await probeInputTokens(PROMPT);
+    expect(n).toBeGreaterThanOrEqual(12_000);
     const { faux, rt, stack } = rigReal(n);
     const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-parked', inLoadWindow: () => true });
     face.setConfig({ thresholdRatio: 2, tailKeep: 2, cooldownMs: 0 }); // 预热期不触发
@@ -349,7 +360,7 @@ describe('全链（真压缩服务 + 落账静默期律）：length 零输出形
       summaryCalls += 1;
       summaryEntered = true;
       await gate;
-      return { text: '暂存摘要' };
+      return { text: `暂存摘要：${'摘要正文细节记录。'.repeat(65)}` };
     });
     const session = stack.openStartupSession();
     const log = session.driver.session;
@@ -357,7 +368,7 @@ describe('全链（真压缩服务 + 落账静默期律）：length 零输出形
       faux.setResponses([() => fauxMessage('stop')]);
       expect(await stack.submitText(session.sessionId, `预热第${i}轮`)).toMatchObject({ status: 'completed' });
     }
-    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 }); // 第 4 轮结算触发阈值压缩（冷却长——只压这一次）
+    face.setConfig({ thresholdRatio: 0.000001, triggerFloorRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 }); // 第 4 轮结算触发阈值压缩（②1 批同放宽下限）
     faux.setResponses([() => fauxMessage('stop')]);
     expect(await stack.submitText(session.sessionId, '触发轮')).toMatchObject({ status: 'completed' });
     // 两处等待皆有界 + 闸门必释放（批 C 码面冷读首轮清偿：乙 N4）：修前形（length 不进判桶的
@@ -524,9 +535,17 @@ describe('宿主装配位：生效窗口取值器 contextWindowOf 的栈级注�
   /** 事件载荷读笔（宽形） */
   const dataOf = (event: { data: unknown }): Record<string, unknown> => event.data as Record<string, unknown>;
 
-  /** 摘要脚本法（通道走 faux——每次压缩前排一条） */
+  /** 摘要脚本法（通道走 faux——每次压缩前排一条；满足 ②1 五段标题 + ≥500 字质量闸） */
   const scriptSummary = (faux: ReturnType<typeof fauxProvider>): void => {
-    faux.setResponses([() => fauxMessage('摘要')]);
+    const validSummaryText = [
+      '1. 任务概述：摘要——整理当前会话的任务背景、核心目标与边界条件，便于验证窗口取值器注入行为。',
+      '2. 关键决策：维持 contextWindowOf 三路取源规则，阈值路供笔优先、溢出路取实录模型、手动路取现模型。',
+      '3. 未竟事项：核对 64K 窗与 200K 窗下的素材降级告警差异及 compaction/start 生效窗口落账值。',
+      '4. 工具与文件痕迹：已检查会话日志、模型目录点查闭包与压缩服务装配选项，确认单向依赖不变。',
+      '5. 下一步建议：继续执行余下分支断言并复核全仓门禁检查，确保改动干净可追溯且符合工程纪律。',
+      '附注：本测试摘要正文严格遵循五段结构与最小长度下限要求，逐字保留关键上下文要点、路径标识与验证目标，避免冗余复述历史原文，确保连续压缩后语义连贯且满足质量闸校验。补充核对记录：上下文触发双条件公式组、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按既定规范保持一致性，本夹具正文满足五段结构与最小字符下限要求。扩展校验记录：上述五段结构覆盖任务背景、关键决策、未竟事项、工具与文件痕迹以及下一步行动建议，全文长度稳定高于过短拒阈值五百字符且远低于产物两倍预算防线，可用于全真装配链路稳定回归验证。',
+    ].join('\n');
+    faux.setResponses([() => fauxMessage(validSummaryText)]);
   };
 
   /**

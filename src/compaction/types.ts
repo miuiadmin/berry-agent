@@ -33,23 +33,47 @@ export interface SummaryCompleteOptions {
   readonly onProgress?: (fullTextSoFar: string) => void;
 }
 
+/** 摘要通道完成原因（04 §3.7 ②1 批扩形；旧实现缺席按 'stop' 缺省处理） */
+export type SummaryFinishReason = 'stop' | 'length' | 'error';
+
+/**
+ * 摘要质量闸四型稳定拒绝分型串闭集（05 §2.1 / §1.1 ②1 批）：
+ * - summary-empty：trim 后为空（全算法路）；
+ * - summary-truncated：finishReason === 'length'（仅宿主通道）；
+ * - summary-too-short：trim 后短于 max(500, floor(summaryMinChars / 4))（全算法路）；
+ * - summary-format：宿主缺省算法五段标题命中不足一半且 nudge 重试一次仍不中。
+ */
+export const SUMMARY_QUALITY_REASONS = [
+  'summary-empty',
+  'summary-truncated',
+  'summary-too-short',
+  'summary-format',
+] as const;
+
+/** 摘要质量闸四型拒绝分型联合 */
+export type SummaryQualityReason = (typeof SUMMARY_QUALITY_REASONS)[number];
+
+/** 未声明渠道输出上限时的默认占位值（与渠道定义占位 8_192 同源） */
+export const DEFAULT_EFFECTIVE_MAX_TOKENS = 8_192;
+
+/** 窗口护栏下界：生效窗口小于此值无法安全压缩（05 §2.1 ②1 批） */
+export const MIN_COMPACTION_WINDOW_TOKENS = 12_000;
+
 /**
  * 摘要通道（complete 单发——04 篇 §3.7）：结构注入而非模块依赖，host 装配
- * 时经 llm provide 接线。请求带 maxChars（摘要预算——字符制）；计量（llm/usage）
- * 由通道真身照章入账，本模块不经手。
+ * 时经 llm provide 接线。请求带 maxChars（字符预算）与可选 maxTokens（摘要
+ * 专用输出预算覆盖例外）；返回可选 finishReason（缺席按 'stop' 处理）。
  */
 export interface SummaryChannel {
   /**
-   * 单发补全：prompt 进、text 出（失败抛错——五步骨架落 end-failed 闭段）。
-   * sessionId 可选归因穿线（04 §5 单发计量批 mq——只穿线不落账，归因真源在
-   * metering）：service 侧 runHost(log) 以压缩会话 id 供；测试替身/旧形缺席 =
-   * 通道真身不声明归因（装配层丢账可观测）。第二参 = 增量回调袋（可选——
-   * 见 SummaryCompleteOptions）。
+   * 单发补全：prompt 进、text 与可选 finishReason 出（失败抛错——五步骨架落 end-failed 闭段）。
+   * maxTokens 可选（摘要专用输出预算 = min(summaryOutputTokens(生效), 生效 maxTokens)）；
+   * sessionId 可选归因穿线；第二参 = 增量回调袋（可选）。
    */
   complete(
-    request: { prompt: string; maxChars: number; sessionId?: string },
+    request: { prompt: string; maxChars: number; maxTokens?: number; sessionId?: string },
     options?: SummaryCompleteOptions,
-  ): Promise<{ text: string }>;
+  ): Promise<{ text: string; finishReason?: SummaryFinishReason }>;
 }
 
 /** SummarizerFn 输入（05 §2.1 U4 provider 槽——素材给足、输出只要文本） */
@@ -172,9 +196,21 @@ export interface CompactionConfig {
    *    表达（归一单源 slots.resolveMaterialBudgetOverride）。到期移除另立题。
    */
   readonly materialBudgetChars?: number;
+  /** 滚动预留比例（②1 批：缺省 0.15，正数；与 reserveMinTokens(生效) 取大） */
+  readonly reserveRatio: number;
+  /** 滚动预留下限上限（②1 批：缺省 16_000，≥ 0；生效值按 25% 窗封顶） */
+  readonly reserveMinTokens: number;
+  /** 摘要请求输出预算上限（②1 批：缺省 8_192，正数 > 0；生效值按 15% 窗封顶） */
+  readonly summaryOutputTokens: number;
+  /** 估算安全系数（②1 批：缺省 1.0，正数；乘于锚后边际或全估算值） */
+  readonly estimateSafetyFactor: number;
+  /** 安全余量上限（②1 批：缺省 2_000，≥ 0；生效值按 2% 窗封顶） */
+  readonly safetyMarginTokens: number;
+  /** 触发下限比例（②1 批：缺省 0.30，∈ (0, 1) 开区间——防小窗退化，回退旧 50% 可设为 0.50） */
+  readonly triggerFloorRatio: number;
 }
 
-/** 缺省配置（05 §2.1「摘要参数」+「防抖三件」+「阈值」段定值——首版实测后调；素材预算缺省推导见字段注） */
+/** 缺省配置（05 §2.1 全部参数段单源——含 ②1 批新增六键） */
 export const DEFAULT_COMPACTION_CONFIG: CompactionConfig = {
   thresholdRatio: 0.5,
   tailKeep: 6,
@@ -184,31 +220,40 @@ export const DEFAULT_COMPACTION_CONFIG: CompactionConfig = {
   summaryMaxChars: 12000,
   fallbackWindowTokens: 200_000,
   materialBudgetTokens: 64_000,
+  reserveRatio: 0.15,
+  reserveMinTokens: 16_000,
+  summaryOutputTokens: 8_192,
+  estimateSafetyFactor: 1.0,
+  safetyMarginTokens: 2_000,
+  triggerFloorRatio: 0.3,
 };
 
 /**
- * 阈值判据快照（compaction/start 的 basis 五件——仅阈值路落账，05 §2.1；
- * 2026-09-11 cache 经济批 RP4：三件扩五件 +cacheRead/+cacheWrite）。
- * 溢出应急路无判阈过程，不落。
+ * 阈值判据快照（compaction/start 与 compaction/skip 的 basis 十二件——仅阈值路落账，
+ * 05 §1.1 / §2.1 ②1 批由五件扩十二件，溢出路与手动路不落）。
  */
 export interface ThresholdBasis {
-  /**
-   * 判据来源：真 token 计量（usage）或投影字符估算（estimate——批 C·④ 起汉字 / 其余
-   * 分道换算 `ceil(汉字 × 0.6 + 其余 / 4)`；原单道 chars/4）
-   */
+  /** 判据来源：真 token 计量主判（usage）或全投影估算兜底（estimate） */
   readonly basis: 'usage' | 'estimate';
-  /**
-   * 参与比较的 token 估算值（usage 路 = 在窗四桶全和〔批 A〕；estimate 路 = 分道估算值
-   * 〔批 C·④〕；回溯形下记被采用的那一笔）
-   */
+  /** 实际参与比较的 token 值（usage 路 = anchorTokens + trailingTokens；estimate 路 = 全投影估算 × estimateSafetyFactor） */
   readonly estTokens: number;
-  /** 实际生效的窗口大小（真 contextWindow 或 fallbackWindowTokens） */
+  /** 锚点采用笔四桶全和（仅 usage 路在场） */
+  readonly anchorTokens?: number;
+  /** 锚后边际投影估算（已乘 estimateSafetyFactor，仅 usage 路在场） */
+  readonly trailingTokens?: number;
+  /** 实际生效的窗口大小 W（目录窗口或回退窗口） */
   readonly effectiveWindow: number;
-  /**
-   * 触发时点主 loop 最近计量的 cacheRead 桶（RP4——压缩即前缀缓存全毁，
-   * 毁前成本快照记账可见；与 estTokens 同事件同笔〔lastUsageFactOf〕快照
-   * 自洽。estimate 兜底路无真值笔恒缺省）。
-   */
+  /** 比例窗上限 floor(W × thresholdRatio) */
+  readonly ratioLimit: number;
+  /** 容量窗安全线 W − reserveTokens − outputReserve − summaryOutputTokens − safetyMarginTokens */
+  readonly capacityLimit: number;
+  /** 实际触发点 max(floor(W × triggerFloorRatio), min(ratioLimit, capacityLimit)) */
+  readonly triggerAt: number;
+  /** 生效输出预留 min(生效 maxTokens, floor(W × 0.40)) */
+  readonly outputReserve: number;
+  /** 生效摘要输出预留 min(config.summaryOutputTokens, floor(W × 0.15)) */
+  readonly summaryOutputTokens: number;
+  /** 触发时点主 loop 最近计量的 cacheRead 桶（毁前缓存成本快照；estimate 路缺省） */
   readonly cacheRead?: number;
   /** 同上 cacheWrite 桶（同笔同源） */
   readonly cacheWrite?: number;
@@ -333,16 +378,24 @@ export interface RunUsageFact {
   readonly cacheRead?: number;
   /** 同上 cacheWrite 桶 */
   readonly cacheWrite?: number;
+  /** 采用笔在会话日志中的 seq（②1 批：供计算锚后边际 trailingTokens；缺席时锚后边际按 0 计） */
+  readonly anchorSeq?: number;
 }
 
 /** 压缩服务面（三入口——阈值触发 fire-and-forget / 溢出应急可等待 / 排空收口） */
 export interface CompactionService {
   /**
-   * 阈值触发面（05 §2.1 触发两段式段 1）：run 结算钩子里判阈（真 token 主判、
-   * 投影字符数兜底），超过则排队压缩。异步执行与下一 turn 不竞速——本方法
+   * 阈值触发面（05 §2.1 触发两段式段 1）：run 结算钩子里判阈（真 token 主判 + 锚后边际、
+   * 投影估算兜底），超过触发点 triggerAt 则排队压缩。异步执行与下一 turn 不竞速——本方法
    * 同步返回（fire-and-forget；失败面在内部收口不外抛）。
    */
-  handleRunSettled(input: { log: SessionLog; usage?: RunUsageFact; contextWindow?: number }): void;
+  handleRunSettled(input: {
+    log: SessionLog;
+    usage?: RunUsageFact;
+    contextWindow?: number;
+    maxTokens?: number;
+    extraToolTokens?: number;
+  }): void;
   /**
    * 溢出应急面（05 §2.3——恒提供，agent 缺席同）：不等冷却、不等 onRunSettled；
    * 与阈值路共享全局串行队列（在飞互斥；排空语义=先排完已排队压缩再执行）。

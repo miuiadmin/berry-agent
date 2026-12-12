@@ -203,8 +203,14 @@ describe('真事件形：run 落账的 assistant/message 事件驱动 lastUsageF
     // 形状自证：末条 assistant/message 是 error 终值（驱动落账的 stopReason 在 data 位）
     const last = [...events].reverse().find((event) => event.type === 'assistant/message')!;
     expect((last.data as { stopReason?: string }).stopReason).toBe('error');
-    // 驱动落账的 usage 四桶全在位（零桶照带——缺桶才不落键）
-    expect(lastUsageFactOf(driver.session).usage).toEqual({ input: 95_000, output: 0, cacheRead: 0, cacheWrite: 0 });
+    // 驱动落账的 usage 四桶全在位（零桶照带——缺桶才不落键）；②1 批同步携采用笔 seq（anchorSeq）供算锚后边际
+    expect(lastUsageFactOf(driver.session).usage).toEqual({
+      input: 95_000,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      anchorSeq: 3,
+    });
   });
 
   it('对照：末轮 stop 携真值 → 取末轮自身（不回溯）', async () => {
@@ -214,6 +220,12 @@ describe('真事件形：run 落账的 assistant/message 事件驱动 lastUsageF
     ]);
     await driver.submit('第一轮');
     await driver.submit('第二轮');
-    expect(lastUsageFactOf(driver.session).usage).toEqual({ input: 40_000, output: 0, cacheRead: 0, cacheWrite: 0 });
+    expect(lastUsageFactOf(driver.session).usage).toEqual({
+      input: 40_000,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      anchorSeq: 7,
+    });
   });
 });

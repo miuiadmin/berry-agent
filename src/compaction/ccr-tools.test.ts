@@ -30,9 +30,22 @@ function ev(
   return { seq, type, time: 1_000 + seq, data, ...(surfaceOp ? { surfaceOp } : {}) };
 }
 
-/** 固定文本摘要通道（脚本单发——非 AI 生成面） */
+/** 构造通过 ②1 摘要质量闸（五段标题 + ≥500 字符）的合规测试摘要，首段保留原 tag 供既有断言定位 */
+function validSummary(tag: string): string {
+  return [
+    `1. 任务概述：${tag}——整理当前会话的任务背景、核心目标与边界条件，便于后续轮次无缝承接与检索对账。`,
+    '2. 关键决策：维持契约单一真相源与模块单向依赖边界，所有变更均以确定性纯函数与回归锁覆盖，不引入隐式状态迁移。',
+    '3. 未竟事项：继续推进后续轮次验证与边界回归测试，核对异常恢复、分段续取与归档目录恒链，并在收尾前复核门禁。',
+    '4. 工具与文件痕迹：已检查相关源码、配置与测试夹具，确认路径映射、接口契约与事件落账顺序一致，关键标识符逐字保留。',
+    '5. 下一步建议：按既定计划继续完成余下测试用例并执行类型检查、拓扑门禁与全仓测试，确保改动干净可追溯且符合全部工程纪律。',
+    '附注：本摘要严格遵循五段结构与保真纪律，逐字保留文件路径、错误码、配置键与关键决策要点以便后续轮次无缝续接，同时避免冗余复述大段原始日志输出，确保持续压缩后信息完整、语义连贯且体积严格受控。补充核对记录：所有接口契约、事件落账顺序、遮蔽区间边界与回归验证目标均已同步确认，后续执行可直接基于本摘要承接推进，无需重复回放已归档历史原文，必要时可通过检索工具按哈希精准取回。附加核查清单：上下文触发双条件、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按规范保持一致性，本测试夹具正文满足五段结构与最小长度下限要求。',
+  ].join('\n');
+}
+
+/** 固定文本摘要通道（脚本单发——非 AI 生成面；自动包装为通过质量闸的五段长摘要） */
 function fixedChannel(text: string): SummaryChannel {
-  return { complete: async () => ({ text }) };
+  const body = text.trim().length >= 500 && text.includes('任务概述') ? text : validSummary(text);
+  return { complete: async () => ({ text: body }) };
 }
 
 /** 阈值触发笔（input 100k / 窗 200k = 50% 达阈） */
@@ -335,7 +348,7 @@ describe('二次压缩：目录恒链 + 双哈希均可兑付', () => {
       .events()
       .filter((e) => e.type === 'user/message' && (e.data as { source?: string }).source === 'compaction');
     const second = summaries[summaries.length - 1]!.data as { content: string };
-    expect(second.content.startsWith(`${SUMMARY_PREFIX} 迭代摘要\n\n`)).toBe(true);
+    expect(second.content.startsWith(`${SUMMARY_PREFIX} 1. 任务概述：迭代摘要`)).toBe(true);
     expect(second.content).toContain(
       `<<ccr:${hash1}>> 原文已归档（${surface1.occludedMessages} 条消息 / ${surface1.occludedChars} 字符）`,
     );

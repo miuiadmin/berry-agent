@@ -65,6 +65,18 @@ interface RigOptions {
   readonly provider?: { pluginId: string };
 }
 
+/** 构造通过 ②1 摘要质量闸（五段标题 + ≥500 字符）的合规测试摘要 */
+function validSummary(tag: string): string {
+  return [
+    `1. 任务概述：${tag}——整理当前会话的任务背景、核心目标与边界条件，便于后续轮次承接。`,
+    '2. 关键决策：维持契约单一真相源与模块单向依赖边界，所有变更均以确定性纯函数与回归锁覆盖，不引入隐式状态迁移。',
+    '3. 未竟事项：继续推进后续轮次验证与边界回归测试，核对异常恢复、静默期兑现与长期运行稳定性，并在收尾前复核门禁。',
+    '4. 工具与文件痕迹：已检查相关源码、配置与测试夹具，确认路径映射、接口契约与事件落账顺序一致，关键标识符逐字保留。',
+    '5. 下一步建议：按既定计划继续完成余下测试用例并执行类型检查、拓扑门禁与全仓测试，确保改动干净可追溯且符合全部工程纪律。',
+    '附注：本摘要严格遵循五段结构与保真纪律，逐字保留文件路径、错误码、配置键与关键决策要点以便后续轮次无缝续接，同时避免冗余复述大段原始日志输出，确保持续压缩后信息完整、语义连贯且体积严格受控。补充核对记录：所有接口契约、事件落账顺序、遮蔽区间边界与回归验证目标均已同步确认，后续执行可直接基于本摘要承接推进，无需重复回放已归档历史原文，必要时可通过检索工具按哈希精准取回。附加核查清单：上下文触发双条件、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按规范保持一致性，本测试夹具正文满足五段结构与最小长度下限要求。',
+  ].join('\n');
+}
+
 function makeRig(options: RigOptions = {}) {
   let busy = false;
   let armed = options.busyOnSummary === true; // 摘要即翻忙的开关（测试可中途解除）
@@ -74,7 +86,7 @@ function makeRig(options: RigOptions = {}) {
     complete: async (request) => {
       prompts.push(request.prompt);
       if (armed) busy = true;
-      return { text: `摘要#${prompts.length}` };
+      return { text: validSummary(`摘要#${prompts.length}`) };
     },
   };
   const service = createCompactionService({
@@ -92,7 +104,7 @@ function makeRig(options: RigOptions = {}) {
             fn: async () => {
               prompts.push('plugin');
               if (armed) busy = true;
-              return { text: '插件摘要' };
+              return { text: validSummary('插件摘要') };
             },
           }),
         }
@@ -529,7 +541,7 @@ describe('压缩批 E：暂存件携多区间案——兑现即整块、逐区�
         complete: async (request) => {
           prompts.push(request.prompt);
           busy = true; // 摘要期间起跑 run
-          return { text: `摘要#${prompts.length}` };
+          return { text: validSummary(`摘要#${prompts.length}`) };
         },
       },
       now: () => 1_000,
@@ -580,7 +592,7 @@ describe('压缩批 E：暂存件携多区间案——兑现即整块、逐区�
           complete: async (request) => {
             prompts.push(request.prompt);
             busy = true;
-            return { text: `摘要#${prompts.length}` };
+            return { text: validSummary(`摘要#${prompts.length}`) };
           },
         },
         now: () => 1_000,
@@ -625,7 +637,7 @@ describe('压缩批 E：暂存件携多区间案——兑现即整块、逐区�
         channel: {
           complete: async () => {
             busy = true;
-            return { text: '摘要' };
+            return { text: validSummary('摘要') };
           },
         },
         now: () => 1_000,
@@ -676,7 +688,7 @@ describe('压缩批 E：暂存件携多区间案——兑现即整块、逐区�
         complete: async (request) => {
           prompts.push(request.prompt);
           busy = true;
-          return { text: `摘要#${prompts.length}` };
+          return { text: validSummary(`摘要#${prompts.length}`) };
         },
       },
       now: () => 1_000,

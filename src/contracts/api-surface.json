@@ -2182,7 +2182,7 @@
       "module": "services",
       "tier": "stable",
       "since": "1.0",
-      "desc": "数值配置槽（Partial<CompactionConfig> 合并——字段射程 = 全九字段〔含退役别名 materialBudgetChars〕，两路同生效：数值是宿主机制参数非策略算法）",
+      "desc": "数值配置槽（Partial<CompactionConfig> 合并——字段射程 = 十四现役字段〔含 ②1 新增六键〕+ 退役别名 materialBudgetChars，两路同生效：数值是宿主机制参数非策略算法）",
       "sig": "eaed545e9db39e4a"
     },
     {
@@ -2415,28 +2415,28 @@
       "module": "session-events",
       "tier": "stable",
       "since": "1.0",
-      "desc": "压缩收尾标记（reason=completed/failed/vetoed/aborted；failed=摘要通道失败即时闭段防孤 start 悬挂；vetoed=钩子否决收形〔U4——start 后即 end 无摘要无遮蔽〕；aborted=§4 恢复协议合成形非 live 写入位）"
+      "desc": "压缩收尾标记（reason=completed/failed/vetoed/aborted；failed=摘要通道/质量闸失败即时闭段防孤 start 悬挂，质量闸四拒 error 取稳定分型串 summary-empty|summary-truncated|summary-too-short|summary-format；vetoed=钩子否决收形〔U4——start 后即 end 无摘要无遮蔽〕；aborted=§4 恢复协议合成形非 live 写入位）"
     },
     {
       "symbol": "compaction/fallback",
       "module": "session-events",
       "tier": "stable",
       "since": "1.0",
-      "desc": "接管/算法槽失败回落事实（05 §2.1 回落三律第 3 律——回落非静默换算法；source=plugin:<id>、stage=throw|timeout|rejected〔抛错/超预算/产物被拒——空文本同宿主通道失败律〕、error? 截断、circuit?=true 末次记三振停用〔进程级，复位走重启〕；U4 调整途非法调整同 stage=rejected 记账）"
+      "desc": "接管/算法槽失败回落事实（05 §2.1 回落三律第 3 律——回落非静默换算法；source=plugin:<id>、stage=throw|timeout|rejected〔抛错/超预算/产物被拒——空文本/过短/超线同宿主通道失败律〕、error? 截断、circuit?=true 末次记三振停用〔进程级，复位走重启〕；U4 调整途非法调整同 stage=rejected 记账）"
     },
     {
       "symbol": "compaction/skip",
       "module": "session-events",
       "tier": "stable",
       "since": "1.0",
-      "desc": "压缩判据观测五门 skip（obs-b 2026-09-13——05 §1.1 行 82 + §2.1 判序定形注：fire 而被门挡才落，below 恒不落）：gate=pending〔防重入挡〕|cooldown〔冷却窗挡，+remainMs 窗余〕|no-segment〔fire 但区间规划无合法段〕|retracted〔排队锁内复评已不 fire——幻影触发可查〕|no-channel〔摘要通道缺席——首触落一条后静默，与 warn-once 同锚〕；basis 五件同 compaction/start（fire 判据快照——触发时刻判据素材，非门检时刻）；五门均不动冷却锚（skip 非 completed）；写入者 = 宿主 compaction 件 handleRunSettled"
+      "desc": "压缩判据观测五门 skip（obs-b 2026-09-13——05 §1.1 行 82 + §2.1 判序定形注：fire 而被门挡才落，below 恒不落）：gate=pending〔防重入挡〕|cooldown〔冷却窗挡，+remainMs 窗余——含防抖冷却与摘要失败冷却取较大者〕|no-segment〔fire 但区间规划无合法段〕|retracted〔排队锁内复评已不 fire——幻影触发可查〕|no-channel〔摘要通道缺席——首触落一条后静默，与 warn-once 同锚〕；basis 十二件同 compaction/start（fire 判据快照——触发时刻判据素材，非门检时刻）；五门均不动冷却锚（skip 非 completed）；写入者 = 宿主 compaction 件 handleRunSettled"
     },
     {
       "symbol": "compaction/start",
       "module": "session-events",
       "tier": "stable",
       "since": "1.0",
-      "desc": "压缩意图与判据快照（reason=threshold/overflow/manual + willRetry + basis?；05 §2.1 五步之一；manual=手动路〔05 §2.2〕——basis 恒缺席、willRetry 恒 false、summarizer 恒 host）"
+      "desc": "压缩意图与判据快照（reason=threshold/overflow/manual + willRetry + basis?〔②1 批十二件：basis/estTokens/anchorTokens?/trailingTokens?/effectiveWindow/ratioLimit/capacityLimit/triggerAt/outputReserve/summaryOutputTokens/cacheRead?/cacheWrite?〕；05 §2.1 五步之一；manual=手动路〔05 §2.2〕——basis 恒缺席、willRetry 恒 false、summarizer 恒 host）"
     },
     {
       "symbol": "compaction/surface",

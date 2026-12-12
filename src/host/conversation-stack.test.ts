@@ -112,14 +112,27 @@ import type { HostRuntime } from './runtime.js';
 const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
 
 /** 组装指定终态的 assistant 消息（faux 响应脚本用——pi-ai 面形状） */
-function messageOf(stopReason: 'stop' | 'error' | 'aborted'): PiAssistantMessage {
+function messageOf(stopReason: 'stop' | 'error' | 'aborted', text = 'ok'): PiAssistantMessage {
   return {
     role: 'assistant',
-    content: stopReason === 'stop' ? [{ type: 'text', text: 'ok' }] : [],
+    content: stopReason === 'stop' ? [{ type: 'text', text }] : [],
     usage: NO_USAGE,
     stopReason,
     timestamp: 1,
   } as unknown as PiAssistantMessage; // contracts 形状同构缺 pi-ai 元数据字段——faux 脚本面收口在此
+}
+
+/** 构造通过 ②1 摘要质量闸（五段标题 + ≥500 字符）的合规测试摘要 */
+function validCompactSummary(tag: string): string {
+  const base = [
+    `1. 任务概述：${tag}——整理当前会话的任务背景、核心目标与边界条件，便于后续轮次无缝承接与对账。`,
+    '2. 关键决策：维持契约单一真相源与模块单向依赖边界，所有变更均以确定性纯函数与回归锁覆盖，不引入隐式状态迁移。',
+    '3. 未竟事项：继续推进后续轮次验证与边界回归测试，核对异常恢复、跨窗触发与长期运行稳定性，并在收尾前复核门禁。',
+    '4. 工具与文件痕迹：已检查相关源码、配置与测试夹具，确认路径映射、接口契约与事件落账顺序一致，关键标识符逐字保留。',
+    '5. 下一步建议：按既定计划继续完成余下测试用例并执行类型检查、拓扑门禁与全仓测试，确保改动干净可追溯且符合全部工程纪律。',
+    '附注：本摘要严格遵循五段结构与保真纪律，逐字保留文件路径、错误码、配置键与关键决策要点以便后续轮次无缝续接，同时避免冗余复述大段原始日志输出，确保持续压缩后信息完整、语义连贯且体积严格受控。补充核对记录：所有接口契约、事件落账顺序、遮蔽区间边界与回归验证目标均已同步确认，后续执行可直接基于本摘要承接推进，无需重复回放已归档历史原文，必要时可通过检索工具按哈希精准取回。附加核查清单：上下文触发双条件、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按规范保持一致性。',
+  ].join('\n');
+  return base.length >= 560 ? base : `${base}${'。'.repeat(560 - base.length)}`;
 }
 
 /** 工具调用 assistant 消息（faux 响应脚本用——批 12f-4 e2e；driver 同构收口） */
@@ -364,11 +377,11 @@ describe('compaction_progress 两腿同发（04 §2 2026-12-09 上下文压缩�
     }
   }
 
-  /** 长摘要响应（3000 字符——越过缺省预算下限 2000，增量帧经比率判据成串） */
+  /** 长摘要响应（3000+ 字符且含五段标题——越过缺省预算下限 2000，增量帧经比率判据成串，过 ②1 质量闸） */
   const longSummary = (): PiAssistantMessage =>
     ({
       role: 'assistant',
-      content: [{ type: 'text', text: '摘要'.repeat(1_500) }],
+      content: [{ type: 'text', text: `${validCompactSummary('长摘要')}\n${'摘要'.repeat(1_300)}` }],
       usage: NO_USAGE,
       stopReason: 'stop',
       timestamp: 1,
@@ -934,7 +947,7 @@ describe('createConversationStack 装配序', () => {
     const log = stack.driverOf(session.sessionId)!.session;
     appendTurns(log, 8);
     // 真压缩块经栈的 compaction 服务面（宿主通道 = faux provider 走真实 llm.complete 单发）
-    faux.setResponses([() => messageOf('stop')]);
+    faux.setResponses([() => messageOf('stop', validCompactSummary('分隔行判据'))]);
     await expect(stack.compaction.compactNow(log)).resolves.toBe('compacted');
     const summarySeq = (log.eventsOfType('compaction/surface')[0]!.data as { summarySeq: number }).summarySeq;
     const orphanSeq = appendOrphanSummary(log);
@@ -956,7 +969,7 @@ describe('createConversationStack 装配序', () => {
     const session = s1.stack.openStartupSession(ws);
     const log = s1.stack.driverOf(session.sessionId)!.session;
     appendTurns(log, 8);
-    s1.faux.setResponses([() => messageOf('stop')]);
+    s1.faux.setResponses([() => messageOf('stop', validCompactSummary('重开分隔行'))]);
     await expect(s1.stack.compaction.compactNow(log)).resolves.toBe('compacted');
     const summarySeq = (log.eventsOfType('compaction/surface')[0]!.data as { summarySeq: number }).summarySeq;
     const orphanSeq = appendOrphanSummary(log);
@@ -2268,11 +2281,11 @@ describe('压缩落账静默期律（真栈真驱动）', () => {
       entered = resolve;
     });
     const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-gate', inLoadWindow: () => true });
-    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 }); // 冷却长——只压这一次
+    face.setConfig({ thresholdRatio: 0.000001, triggerFloorRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 }); // 冷却长——只压这一次
     face.registerSummarizer(async () => {
       entered();
       await gate;
-      return { text: '摘要' };
+      return { text: validCompactSummary('闸门摘要') };
     });
     const session = stack.openStartupSession(ws);
     const log = session.driver.session;
@@ -2358,14 +2371,14 @@ describe('压缩落账静默期律（真栈真驱动）', () => {
     const { faux, stack } = rigStack(rt);
     const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-fast', inLoadWindow: () => true });
     face.setConfig({ thresholdRatio: 2, cooldownMs: 60_000, tailKeep: 2 }); // 预热期不触发
-    face.registerSummarizer(async () => ({ text: '摘要' }));
+    face.registerSummarizer(async () => ({ text: validCompactSummary('排队后继摘要') }));
     const session = stack.openStartupSession(rigWorkspace());
     const log = session.driver.session;
     for (let i = 1; i <= 3; i++) {
       faux.setResponses([() => messageOf('stop')]);
       expect(await stack.submitText(session.sessionId, `预热${i}`)).toMatchObject({ status: 'completed' });
     }
-    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 });
+    face.setConfig({ thresholdRatio: 0.000001, triggerFloorRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 });
     // 后继在 run A 在飞期提交（排队——A 结算即起跑）；A 结算同时触发压缩
     faux.setResponses([() => messageOf('stop'), () => messageOf('stop')]);
     const first = stack.submitText(session.sessionId, '甲');
@@ -2387,8 +2400,8 @@ describe('压缩落账静默期律（真栈真驱动）', () => {
     const { rt } = rigRuntime();
     const { faux, stack } = rigStack(rt);
     const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-chain', inLoadWindow: () => true });
-    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 每轮结算都触发
-    face.registerSummarizer(async () => ({ text: '摘要' }));
+    face.setConfig({ thresholdRatio: 0.000001, triggerFloorRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 每轮结算都触发
+    face.registerSummarizer(async () => ({ text: validCompactSummary('自救链摘要') }));
     const session = stack.openStartupSession(rigWorkspace());
     const log = session.driver.session;
     const ask = async (text: string): Promise<void> => {
@@ -2398,7 +2411,7 @@ describe('压缩落账静默期律（真栈真驱动）', () => {
     await ask('第1轮任务');
     await ask('第2轮任务');
     await ask('第3轮任务');
-    // 溢出回合：首请求报溢出文案 → 驱动遮蔽失败尾（retry 载体）+ 溢出腿自救 → 续入请求成功
+    // 溢出回合：首请求报溢出文案 → 驱动遮蔽失败尾（retry 载体）+ 溢出腿自救（宿主通道）→ 续入请求成功
     faux.setResponses([
       () =>
         ({
@@ -2409,6 +2422,7 @@ describe('压缩落账静默期律（真栈真驱动）', () => {
           errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum',
           timestamp: 1,
         }) as unknown as PiAssistantMessage,
+      () => messageOf('stop', validCompactSummary('溢出自救')),
       () => messageOf('stop'),
     ]);
     expect(await stack.submitText(session.sessionId, '将溢出的任务')).toMatchObject({ status: 'completed' });
@@ -2467,8 +2481,8 @@ describe('轮间闲态事件之后的压缩链（真栈真驱动）', () => {
     const faux = fauxProvider({ provider: 'faux-stack', models: [{ id: 'm1' }, { id: 'm2' }] });
     const stack = createConversationStack({ runtime: rt, providers: [faux.provider], model: 'faux-stack/m1', env: {} });
     const face = stack.compactionSlots.bindForPlugin({ pluginId: 'sum-idle', inLoadWindow: () => true });
-    face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 每轮结算都触发
-    face.registerSummarizer(async () => ({ text: '摘要' }));
+    face.setConfig({ thresholdRatio: 0.000001, triggerFloorRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 每轮结算都触发
+    face.registerSummarizer(async () => ({ text: validCompactSummary('闲态事件链摘要') }));
     const session = stack.openStartupSession();
     const log = session.driver.session;
     const ask = async (text: string): Promise<void> => {
@@ -2647,8 +2661,8 @@ describe('sandbox 档位 · 组合根双会话隔离（A3 锁——装配位真�
 /* ---------------- 压缩槽位装配（U4-3——席位容器 + 接管缝 e2e） ---------------- */
 
 describe('压缩槽位装配（U4-3 装配批）', () => {
-  /** 触发形配置：阈值近零（任何真计量即触发）+ 冷却零 + tail 2（2 轮即可压） */
-  const FIRE_CONFIG = { thresholdRatio: 0.000001, cooldownMs: 0, tailKeep: 2 } as const;
+  /** 触发形配置：阈值近零（任何真计量即触发——②1 批同放宽下限）+ 冷却零 + tail 2（2 轮即可压） */
+  const FIRE_CONFIG = { thresholdRatio: 0.000001, triggerFloorRatio: 0.000001, cooldownMs: 0, tailKeep: 2 } as const;
 
   it('provider 席 e2e：slots 占席注册 → 阈值压缩走插件算法（start.summarizer=plugin:<id>）', async () => {
     const { rt } = rigRuntime();
@@ -2656,7 +2670,7 @@ describe('压缩槽位装配（U4-3 装配批）', () => {
     // 插件道占席（装载窗真源恒开——plugin-boot fork 绑定的直构等价形）
     const face = stack.compactionSlots.bindForPlugin({ pluginId: 'acme-sum', inLoadWindow: () => true });
     face.setConfig(FIRE_CONFIG);
-    face.registerSummarizer(async () => ({ text: '插件算法产物' }));
+    face.registerSummarizer(async () => ({ text: validCompactSummary('插件算法产物') }));
     const session = stack.openStartupSession(rigWorkspace());
     const log = stack.driverOf(session.sessionId)!.session;
     for (let i = 1; i <= 3; i++) {
@@ -2690,7 +2704,7 @@ describe('压缩槽位装配（U4-3 装配批）', () => {
     });
     handle.ctx.on('session_before_compact', (value) => ({
       ...(value as object),
-      takeover: { pluginId: 'p-forged', summarize: async () => ({ text: '接管算法产物' }) },
+      takeover: { pluginId: 'p-forged', summarize: async () => ({ text: validCompactSummary('接管算法产物') }) },
     }));
     const face = stack.compactionSlots.bindForPlugin({ pluginId: 'acme-take', inLoadWindow: () => true });
     face.setConfig(FIRE_CONFIG);
@@ -2782,7 +2796,7 @@ describe('压缩槽位装配（U4-3 装配批）', () => {
     });
     faux.setResponses([
       () => gate.then(() => messageOf('stop')),
-      () => messageOf('stop'), // 摘要单发（faux 队列次位——排干 complete 消费）
+      () => messageOf('stop', validCompactSummary('排队兑现摘要')), // 摘要单发（faux 队列次位——排干 complete 消费）
     ]);
     const run = stack.submitText(session.sessionId, '第三轮（挂起）');
     expect(run).toBeDefined();
@@ -2851,7 +2865,7 @@ describe('压缩槽位装配（U4-3 装配批）', () => {
     });
     faux.setResponses([
       () => gate.then(() => messageOf('stop')),
-      () => messageOf('stop'), // 摘要单发（faux 队列次位——排干 complete 消费）
+      () => messageOf('stop', validCompactSummary('排队兑现摘要')), // 摘要单发（faux 队列次位——排干 complete 消费）
     ]);
     const run = stack.submitText(session.sessionId, '第三轮（挂起）');
     expect(run).toBeDefined();
@@ -6540,5 +6554,161 @@ describe('崩溃逃逸通则端到端（04 §3.3 2026-12-03 通则化批注—�
     expect(stack.withdrawQueuedPrompt('no-such-session', 'k-x')).toBe(false);
     expect(stack.withdrawQueuedPrompt(s2.sessionId, 'k-nonexistent')).toBe(false);
     await rt.shutdown().catch(() => {});
+  });
+});
+
+/* ---------------- ②1 触发与质量闸宿主全栈接线锁（05 §2.1 / 04 §3.7 / §5） ---------------- */
+
+describe('②1 触发与质量闸宿主全栈接线（channel.complete 映射 + effectiveMaxTokensOf + anchorSeq）', () => {
+  it('宿主 channel.complete 透传摘要专用 maxTokens 且把 stopReason=length 映射为 finishReason=length → summary-truncated', async () => {
+    const { rt } = rigRuntime();
+    const seenMaxTokens: Array<number | undefined> = [];
+    const customFaux = fauxProvider({
+      provider: 'faux-tq',
+      models: [{ id: 'm64', contextWindow: 65_536, maxTokens: 32_768 }],
+    });
+    // 包一层 provider 捕获底层 streamSimple 收到的 maxTokens，同时透传 faux 的流式响应
+    const wrappedProvider = {
+      ...customFaux.provider,
+      streamSimple: (
+        model: Parameters<typeof customFaux.provider.streamSimple>[0],
+        ctx: Parameters<typeof customFaux.provider.streamSimple>[1],
+        opts: Parameters<typeof customFaux.provider.streamSimple>[2],
+      ) => {
+        seenMaxTokens.push(opts?.maxTokens);
+        return customFaux.provider.streamSimple(model, ctx, opts);
+      },
+    };
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [wrappedProvider],
+      model: 'faux-tq/m64',
+      env: {},
+    });
+    const session = stack.openStartupSession(rigWorkspace());
+    const log = session.driver.session;
+    for (let i = 1; i <= 8; i++) {
+      log.append('user/message', { content: `任务 ${i}`, source: 'user' });
+      log.append('turn/start', {});
+      log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${i}` }], stopReason: 'stop' });
+      log.append('turn/end', { reason: 'completed' });
+    }
+    // 摘要响应 stopReason='length' → 宿主适配器映射 finishReason='length' → 质量闸拒收 summary-truncated
+    customFaux.setResponses([
+      () =>
+        ({
+          role: 'assistant',
+          content: [{ type: 'text', text: validCompactSummary('被截断摘要') }],
+          usage: NO_USAGE,
+          stopReason: 'length',
+          timestamp: 1,
+        }) as unknown as PiAssistantMessage,
+    ]);
+    await expect(stack.compaction.compactNow(log)).resolves.toBe('failed');
+    // 64K 窗 + 声明 maxTokens=32_768 + 缺省 summaryOutputTokens=8_192 → min(min(8192, floor(65536*0.15)=9830), 32768) = 8192
+    expect(seenMaxTokens).toEqual([8_192]);
+    expect(log.eventsOfType('compaction/end').at(-1)!.data).toMatchObject({
+      reason: 'failed',
+      error: 'summary-truncated',
+    });
+    await rt.shutdown();
+  });
+
+  it('宿主注入 effectiveMaxTokensOf 与 handleRunSettled 携 maxTokens + anchorSeq：64K 窗 32_768 声明值按表算得 triggerAt=19_660', async () => {
+    const { rt } = rigRuntime();
+    const faux = fauxProvider({
+      provider: 'faux-tq2',
+      models: [{ id: 'm64', contextWindow: 65_536, maxTokens: 32_768 }],
+    });
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [faux.provider],
+      model: 'faux-tq2/m64',
+      env: {},
+    });
+    const face = stack.compactionSlots.bindForPlugin({ pluginId: 'tq-probe', inLoadWindow: () => true });
+    face.setConfig({ cooldownMs: 0, tailKeep: 2 });
+    const session = stack.openStartupSession(rigWorkspace());
+    const log = session.driver.session;
+    // 先铺 3 轮普通问答（每轮 usage 远低于 19_660）
+    for (let i = 1; i <= 3; i++) {
+      faux.setResponses([() => messageOf('stop', `答 ${i}`)]);
+      expect(await stack.submitText(session.sessionId, `问 ${i}`)).toMatchObject({ status: 'completed' });
+    }
+    expect(log.eventsOfType('compaction/start')).toHaveLength(0);
+    // 第 4 轮由真实用户消息发足够长输入（faux 自算 usage 约 ~20K token：旧 50% 阈值 32_768 不触发，
+    // 新 64K 窗 32_768 声明值表值 triggerAt = 19_660 触发！）——并核对 lastUsageFactOf 携 anchorSeq
+    faux.setResponses([() => messageOf('stop', '答 4'), () => messageOf('stop', validCompactSummary('64K 触发摘要'))]);
+    // 先铺 2 条长用户轮使 faux 自算第 4 轮 prompt input 落在 (19_660, 32_768) 区间（避单条 60KiB 事件帽）
+    const bigAsk = `请分析 ${'context window dual threshold check '.repeat(1_200)}`; // ~43KB ≈ ~11K tokens
+    faux.setResponses([() => messageOf('stop', '收到长段一')]);
+    expect(await stack.submitText(session.sessionId, bigAsk)).toMatchObject({ status: 'completed' });
+    expect(log.eventsOfType('compaction/start')).toHaveLength(0); // ~11K < 19_660 不触发
+    faux.setResponses([
+      () => messageOf('stop', '收到长段二'),
+      () => messageOf('stop', validCompactSummary('64K 触发摘要')),
+    ]);
+    expect(await stack.submitText(session.sessionId, bigAsk)).toMatchObject({ status: 'completed' }); // ~22K ∈ [19_660, 32_768) 触发！
+    await rt.shutdown();
+    const start = log.eventsOfType('compaction/start')[0];
+    expect(start).toBeDefined();
+    const data = start!.data as Record<string, unknown>;
+    expect(data).toMatchObject({
+      reason: 'threshold',
+      basis: 'usage',
+      effectiveWindow: 65_536,
+      ratioLimit: 32_768,
+      capacityLimit: 13_820,
+      triggerAt: 19_660,
+      outputReserve: 26_214,
+      summaryOutputTokens: 8_192,
+    });
+    expect(data['anchorTokens'] as number).toBeGreaterThanOrEqual(19_660);
+    expect(data['anchorTokens'] as number).toBeLessThan(32_768); // 旧 50% 单阈值不会触发、新 30% 双条件触发！
+    expect(log.eventsOfType('compaction/end').at(-1)!.data).toMatchObject({ reason: 'completed' });
+  });
+
+  it('MINOR-2 会话级切模型时，channel.complete 按实际发包栈基线模型 maxTokens 夹紧输出预算防上游 400', async () => {
+    const { rt } = rigRuntime();
+    const seenMaxTokens: Array<number | undefined> = [];
+    const customFaux = fauxProvider({
+      provider: 'faux-tq-clamp',
+      models: [
+        { id: 'base-small', contextWindow: 128_000, maxTokens: 4_096 },
+        { id: 'sess-big', contextWindow: 128_000, maxTokens: 32_768 },
+      ],
+    });
+    const wrappedProvider = {
+      ...customFaux.provider,
+      streamSimple: (
+        model: Parameters<typeof customFaux.provider.streamSimple>[0],
+        ctx: Parameters<typeof customFaux.provider.streamSimple>[1],
+        opts: Parameters<typeof customFaux.provider.streamSimple>[2],
+      ) => {
+        seenMaxTokens.push(opts?.maxTokens);
+        return customFaux.provider.streamSimple(model, ctx, opts);
+      },
+    };
+    const stack = createConversationStack({
+      runtime: rt,
+      providers: [wrappedProvider],
+      model: 'faux-tq-clamp/base-small',
+      env: {},
+    });
+    const session = stack.openStartupSession(rigWorkspace());
+    const log = session.driver.session;
+    // 会话级切到大 maxTokens 模型，但单发摘要实际发包仍走栈基线 base-small(4_096)
+    setSessionModel(log, 'faux-tq-clamp/sess-big');
+    for (let i = 1; i <= 8; i++) {
+      log.append('user/message', { content: `任务 ${i}`, source: 'user' });
+      log.append('turn/start', {});
+      log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${i}` }], stopReason: 'stop' });
+      log.append('turn/end', { reason: 'completed' });
+    }
+    customFaux.setResponses([() => messageOf('stop', validCompactSummary('夹紧预算摘要'))]);
+    await expect(stack.compaction.compactNow(log)).resolves.toBe('compacted');
+    // 会话模型 32_768 + 缺省 summaryOutputTokens 8_192 → 原发 8_192，经基线模型上限 4_096 夹紧为 4_096！
+    expect(seenMaxTokens).toEqual([4_096]);
+    await rt.shutdown();
   });
 });
