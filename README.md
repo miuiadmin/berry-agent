@@ -29,7 +29,7 @@ the same mechanism; there is no first-class private lane.
 **17** built-in capabilities ship with the package · **0** telemetry — no usage
 stats, no crash reports
 
-> Status: `0.1.1-alpha.21` — early alpha, moving fast; the plugin API may
+> Status: `0.1.1-alpha.22` — early alpha, moving fast; the plugin API may
 > still shift before 1.0.
 
 </div>
