@@ -710,4 +710,13 @@ describe('complete：增量回调 onProgress（04 §3.7 2026-12-09 上下文压�
     expect(result.message).toEqual(bare.message);
     expect(result.message.stopReason).toBe('stop');
   });
+
+  it('②1 批覆盖例外（04 §3.7 / §5）：CompleteRequest.maxTokens 透传至 piOptions 并覆盖 defaults.maxTokens，缺席维持 defaults', async () => {
+    const captures: Array<{ context: TranscriptContext; options: SimpleStreamOptions | undefined }> = [];
+    const { faux, service } = makeService({ defaults: { maxTokens: 16_000 } });
+    faux.setResponses([capturing(captures, messageOf('stop')), capturing(captures, messageOf('stop'))]);
+    await service.complete({ messages: [userMsg('x')], maxTokens: 2_457 });
+    await service.complete({ messages: [userMsg('x')] });
+    expect(captures.map((c) => c.options?.maxTokens)).toEqual([2_457, 16_000]);
+  });
 });

@@ -182,10 +182,10 @@ vi.mock('../channels/index.js', async (importOriginal) => {
 const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
 
 /** faux 响应脚本件（pi-ai 面形状——'ok' 文本终态） */
-function messageOf(): PiAssistantMessage {
+function messageOf(text = 'ok'): PiAssistantMessage {
   return {
     role: 'assistant',
-    content: [{ type: 'text', text: 'ok' }],
+    content: [{ type: 'text', text }],
     usage: NO_USAGE,
     stopReason: 'stop',
     timestamp: 1,
@@ -7301,7 +7301,22 @@ describe('Wave 7 泳道 1——会话命令族（07 L288 R27 映射 + R179 /fork
     const dataDir = rigDir('w7-fork-compact-data-');
     const ws = rigDir('w7-fork-compact-ws-');
     const rig = await rigWithTurn(dataDir, ws, '探针一问', { env: { COLORTERM: 'truecolor' } });
-    rig.faux.setResponses([...Array(8)].map(() => () => messageOf())); // 续写五轮 + 压缩摘要单发——足量应答
+    const forkCompactSummary = [
+      '1. 任务概述：分叉会话手动压缩摘要——整理续写五轮的任务背景、核心目标与边界条件，保持血缘信息清晰。',
+      '2. 关键决策：维持非 turn 体事件不入压缩窗口的规划律，确保 end-seed 与分叉血缘 notice 不被遮蔽。',
+      '3. 未竟事项：核对切焦重画后转录重建腿仍完整呈现血缘块与 accent 样式，验证持久投影一致性。',
+      '4. 工具与文件痕迹：已检查 /fork、/compact 与 /resume 命令全链路、事件流及 TUI 帧渲染输出。',
+      '5. 下一步建议：完成重画断言并核对所有回归锁与门禁检查，确保改动干净可追溯且符合全部纪律。',
+      '附注：本测试摘要正文严格遵循五段结构与最小长度下限要求，逐字保留关键上下文要点、路径标识与验证目标，避免冗余复述历史原文，确保连续压缩后语义连贯且满足质量闸校验。补充核对记录：上下文触发双条件公式组、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按既定规范保持一致性，本夹具正文满足五段结构与最小字符下限要求。扩展校验记录：上述五段结构覆盖任务背景、关键决策、未竟事项、工具与文件痕迹以及下一步行动建议，全文长度稳定高于过短拒阈值五百字符且远低于产物两倍预算防线，可用于全真装配链路稳定回归验证。',
+    ].join('\n');
+    rig.faux.setResponses([
+      ...Array(5)
+        .fill(null)
+        .map(() => () => messageOf()),
+      () => messageOf(forkCompactSummary),
+      () => messageOf(),
+      () => messageOf(),
+    ]); // 续写五轮 + 合规压缩摘要单发——足量应答
     const parentShort = titleShorts(rig.io.output).at(-1)!;
     rig.io.send('/fork\r');
     await until(() => plain(rig.io.output).includes('已分叉：'));

@@ -45,10 +45,10 @@ import type { WebuiExportSource, WebuiFaceMount, WebuiMountKit } from './webui-b
 const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
 
 /** faux 响应脚本件（'ok' 文本终态） */
-function messageOf(): PiAssistantMessage {
+function messageOf(text = 'ok'): PiAssistantMessage {
   return {
     role: 'assistant',
-    content: [{ type: 'text', text: 'ok' }],
+    content: [{ type: 'text', text }],
     usage: NO_USAGE,
     stopReason: 'stop',
     timestamp: 1,
@@ -635,7 +635,15 @@ describe('openWebuiFace 桥单元', () => {
         log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${i}` }] });
         log.append('turn/end', { reason: 'completed' });
       }
-      faux.setResponses([() => messageOf()]);
+      const validSummaryText = [
+        '1. 任务概述：整理当前 WebUI 会话的背景与核心目标，验证压缩后生效摘要载体的投影标记位。',
+        '2. 关键决策：维持投影拉取腿单一真相源，生效载体由 compaction/surface 的 summarySeq 集派生标注。',
+        '3. 未竟事项：继续核对崩溃窗孤儿摘要载体与普通消息均不带 compactionSurfaceApplied 标记位。',
+        '4. 工具与文件痕迹：已检查会话日志、桥侧 fetchMessages 读面与有效摘要集合派生逻辑，确认接口一致。',
+        '5. 下一步建议：完成全部断言验证后推进全仓门禁检查，确保改动干净可追溯且符合工程纪律。',
+        '附注：本测试摘要正文严格遵循五段结构与最小长度下限要求，逐字保留关键上下文要点、路径标识与验证目标，避免冗余复述历史原文，确保连续压缩后语义连贯且满足质量闸校验。补充核对记录：所有接口契约、事件落账顺序、遮蔽区间边界与回归验证目标均已同步确认，后续执行可直接基于本摘要承接推进。附加核查清单：上下文触发双条件公式组、输出预留扣减、窗口护栏、摘要四拒质量闸（空拒与截断拒与过短拒与模板拒）、连续失败指数冷却与强制截断最旧轮次降级路均按既定规范保持完整一致性，确保本测试夹具正文稳健满足五段结构与最小字符下限要求且远低于两倍预算上限。',
+      ].join('\n');
+      faux.setResponses([() => messageOf(validSummaryText)]);
       await expect(stack.compaction.compactNow(log)).resolves.toBe('compacted');
       const summarySeq = (log.eventsOfType('compaction/surface')[0]!.data as { summarySeq: number }).summarySeq;
       log.append('compaction/start', { reason: 'threshold', willRetry: true, summarizer: 'host' });

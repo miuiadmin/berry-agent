@@ -54,6 +54,19 @@ interface RigOptions extends Partial<CompactionServiceOptions> {
  * 时间维由测试逐回调设定）；options.onProgress 覆写位在帧账之后尾调（时序锚 / 抛错形
  * 皆经此注入——帧账恒全量）。
  */
+/** 构造通过 ②1 摘要质量闸（五段标题 + ≥500 字符；支持自定义最小长度如 summaryMinChars=5100 形）的合规测试摘要 */
+function validSummary(tag: string, minLen = 560): string {
+  const base = [
+    `1. 任务概述：${tag}——整理当前会话的任务背景、核心目标与边界条件，便于后续轮次承接。`,
+    '2. 关键决策：维持契约单一真相源与模块单向依赖边界，所有变更均以确定性纯函数与回归锁覆盖，不引入隐式状态迁移。',
+    '3. 未竟事项：继续推进后续轮次验证与边界回归测试，核对异常恢复、进度发射与长期运行稳定性，并在收尾前复核门禁。',
+    '4. 工具与文件痕迹：已检查相关源码、配置与测试夹具，确认路径映射、接口契约与事件落账顺序一致，关键标识符逐字保留。',
+    '5. 下一步建议：按既定计划继续完成余下测试用例并执行类型检查、拓扑门禁与全仓测试，确保改动干净可追溯且符合全部工程纪律。',
+    '附注：本摘要严格遵循五段结构与保真纪律，逐字保留文件路径、错误码、配置键与关键决策要点以便后续轮次无缝续接，同时避免冗余复述大段原始日志输出，确保持续压缩后信息完整、语义连贯且体积严格受控。补充核对记录：所有接口契约、事件落账顺序、遮蔽区间边界与回归验证目标均已同步确认，后续执行可直接基于本摘要承接推进，无需重复回放已归档历史原文，必要时可通过检索工具按哈希精准取回。附加核查清单：上下文触发双条件、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按规范保持一致性，本测试夹具正文满足五段结构与最小长度下限要求。',
+  ].join('\n');
+  return base.length >= minLen ? base : `${base}\n${'补'.repeat(minLen - base.length)}`;
+}
+
 function makeRig(scripts: ChannelScript[] = [], options: RigOptions = {}) {
   const { clock: initialClock = 1_000, config, onProgress, ...seamOptions } = options;
   const calls: Array<{ maxChars: number; hasProgress: boolean }> = [];
@@ -62,8 +75,11 @@ function makeRig(scripts: ChannelScript[] = [], options: RigOptions = {}) {
   const warns: string[] = [];
   const channel: SummaryChannel = {
     complete: async (request, channelOptions) => {
-      const item = scripts.shift() ?? `摘要#${calls.length + 1}`;
-      const step: ChannelStep = typeof item === 'string' ? () => item : item;
+      const item = scripts.shift() ?? validSummary(`摘要#${calls.length + 1}`);
+      const step: ChannelStep =
+        typeof item === 'string'
+          ? () => (item.trim().length >= 500 && item.includes('任务概述') ? item : validSummary(item))
+          : item;
       calls.push({ maxChars: request.maxChars, hasProgress: channelOptions?.onProgress !== undefined });
       return { text: await step({ onProgress: channelOptions?.onProgress, maxChars: request.maxChars }) };
     },
@@ -124,7 +140,7 @@ describe('进度事件发射位（05 §2.1 同日批注 ①③——fiveStep 进
       timeline.push('channel');
       enter();
       await gate;
-      return '闸放行后的摘要';
+      return validSummary('闸放行后的摘要');
     };
     return { step, entered, release: () => release() };
   }
@@ -250,7 +266,7 @@ describe('进度帧序与终帧（05 §2.1 同日批注 ③）', () => {
         ({ onProgress }) => {
           onProgress?.('摘要前半');
           onProgress?.('摘要前半后半');
-          return '摘要前半后半';
+          return validSummary('摘要前半后半');
         },
       ],
       {
@@ -283,7 +299,7 @@ describe('进度帧序与终帧（05 §2.1 同日批注 ③）', () => {
         ({ onProgress }) => {
           busy = true; // 摘要期间起跑 run
           onProgress?.('暂存摘要');
-          return '暂存摘要';
+          return validSummary('暂存摘要');
         },
       ],
       { isBusy: () => busy },
@@ -357,7 +373,7 @@ describe('进度帧序与终帧（05 §2.1 同日批注 ③）', () => {
 
   it('插件算法路（SummarizerFn 无回调）：只有阶段帧——planning / summarizing / writing / done、无增量帧', async () => {
     const rig = makeRig(['不应被调'], {
-      getProvider: () => ({ pluginId: 'sum-plugin', fn: async () => ({ text: '插件摘要' }) }),
+      getProvider: () => ({ pluginId: 'sum-plugin', fn: async () => ({ text: validSummary('插件摘要') }) }),
     });
     const log = sixTurnLog('s-plugin');
     rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
@@ -375,7 +391,7 @@ describe('进度帧序与终帧（05 §2.1 同日批注 ③）', () => {
           onProgress?.('回落摘要前段');
           rig.advance(300); // 拨过节流窗——次枚回调照发（节流只辖增量帧，回落形不另设门）
           onProgress?.('回落摘要前段后段');
-          return '回落摘要前段后段';
+          return validSummary('回落摘要前段后段');
         },
       ],
       {
@@ -408,7 +424,7 @@ describe('进度帧载荷（08 §5.2 表末行同日批注——逐字段定义�
           rig.setClock(started + 4_000);
           onProgress?.('摘要');
           rig.setClock(started + 9_000);
-          return '摘要';
+          return validSummary('摘要');
         },
       ],
       { clock: started },
@@ -436,7 +452,7 @@ describe('进度帧载荷（08 §5.2 表末行同日批注——逐字段定义�
   });
 
   it('generatedChars 钳于 targetChars：回调全文越过预算时读数不越预算（与适配器终值按 maxChars 截断同尺——非截断形与终值 .length 同值）', async () => {
-    const long = 'x'.repeat(5_000);
+    const long = `${validSummary('钳于预算')}${'x'.repeat(5_000)}`;
     const rig = makeRig([
       ({ onProgress, maxChars }) => {
         onProgress?.(long.slice(0, 1_000));
@@ -468,7 +484,7 @@ describe('进度帧载荷（08 §5.2 表末行同日批注——逐字段定义�
         [
           ({ onProgress }) => {
             onProgress?.('摘要');
-            return '摘要';
+            return validSummary('摘要');
           },
         ],
         { config },
@@ -544,7 +560,7 @@ describe('增量帧节流（05 §2.1 同日批注 ③——只辖 summarizing �
         report(2_101, long.slice(0, 2_100)); // 越预算：钳于 2000 → 发（Δ0.9045）
         report(2_102, long.slice(0, 2_100)); // 无新增文本 → 不发
         report(2_400, long.slice(0, 2_100)); // 越预算后跨 298ms 原样重报 → 不发（闸基准 = 全文 2100，非钳后 2000——变异锚：基准取钳后文本即在此误发而红）
-        return long.slice(0, 1_800);
+        return validSummary('节流差分');
       },
     ]);
     const log = sixTurnLog('s-throttle');
@@ -592,7 +608,7 @@ describe('增量帧节流（05 §2.1 同日批注 ③——只辖 summarizing �
         report(1_002, long.slice(0, 60)); // Δ40 / 2000 恰 0.02 → 发（≥ 非 >——变异锚：比率判据 < 换 <= 即红）
         report(1_003, long.slice(0, 99)); // 自上枚已发帧〔60〕起 Δ39 / 2000 = 0.0195 → 不发
         report(1_004, long.slice(0, 100)); // 自上枚已发帧起 Δ40 / 2000 恰 0.02 → 发
-        return long.slice(0, 100);
+        return validSummary('比率边界');
       },
     ]);
     const log = sixTurnLog('s-throttle-boundary');
@@ -620,7 +636,7 @@ describe('增量帧节流（05 §2.1 同日批注 ③——只辖 summarizing �
           report(1_000, long.slice(0, 2)); // 首枚 → 发
           report(1_001, long.slice(0, 102)); // Δ100 / 5100 ≈ 0.0196 < 0.02 / 1ms → 不发
           report(1_002, long.slice(0, 104)); // 自上枚已发帧〔2〕起 Δ102 / 5100 恰 0.02 → 发
-          return long.slice(0, 104);
+          return validSummary('比率定标', 1_300);
         },
       ],
       { config: { ...DEFAULT_COMPACTION_CONFIG, summaryMinChars: 5_100, summaryMaxChars: 5_100 } },
@@ -676,7 +692,7 @@ describe('增量帧节流（05 §2.1 同日批注 ③——只辖 summarizing �
         report(1_200, 'y'.repeat(60)); // 距上枚 200ms → 仍不发
         report(1_350, 'y'.repeat(70)); // 距上枚 350ms ≥ 250 → 发（回落帧如实上报——只在时间判据满足时）
         report(1_355, 'y'.repeat(110)); // 自上枚已发帧〔70〕起 Δ40 / 2000 = 0.02 / 5ms → 发
-        return 'y'.repeat(110);
+        return validSummary('全文回落');
       },
     ]);
     const log = sixTurnLog('s-throttle-restart');
@@ -701,7 +717,7 @@ describe('纯活体与 seam 异常隔离', () => {
     const channel: SummaryChannel = {
       complete: async (_request, options) => {
         progressWired.push(options?.onProgress !== undefined);
-        return { text: '摘要' };
+        return { text: validSummary('摘要') };
       },
     };
     const service = createCompactionService({

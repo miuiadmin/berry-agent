@@ -1331,8 +1331,8 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     if (registered !== undefined && registered.driver.dismantled) externalEventSinks.delete(sessionId);
   };
 
-  // ③ compaction：SummaryChannel 适配（maxChars 由 prompt 指令承载——complete
-  // 单发面无 maxTokens 参数；输出防御性截断兜底）。阈值触发器接线：run 终态
+  // ③ compaction：SummaryChannel 适配（maxChars 由 prompt 指令承载 + ②1 批
+  // 摘要专用输出预算 maxTokens 覆盖透传 + finishReason 映射；输出防御性截断兜底）。阈值触发器接线：run 终态
   // 订阅 → handleRunSettled（真 token 笔从日志末条 assistant 计量供笔——见
   // lastUsageFactOf；注入位在则为测试替身/装配覆盖）。
   // U4-3 三 seam 容器位：席位容器（getConfig/getProvider 晚绑定——plugin-boot
@@ -1358,12 +1358,21 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     options.compaction ??
     createCompactionService({
       channel: {
-        // 第二参透传（04 §3.7 2026-12-09 上下文压缩进度呈现批注 ②）：compaction 服务传入的
-        // 增量回调袋（onProgress）原样交给 llm.complete——缺席不带键（seam 缺席形通道零回调）
-        complete: async ({ prompt, maxChars, sessionId }, completeOptions) => {
+        // 第二参透传（04 §3.7 2026-12-09 上下文压缩进度呈现批注 ②）+ ②1 批 maxTokens 覆盖例外
+        // 与 finishReason 映射（04 §3.7 / §5）：摘要专用输出预算透传给 llm.complete；
+        // stopReason === 'length' 映射为 finishReason='length'（质量闸截断拒消费位）
+        complete: async ({ prompt, maxChars, maxTokens, sessionId }, completeOptions) => {
+          // 实际发包模型 = 栈基线 currentModel：当会话级切模型导致会话 maxTokens 大于基线模型上限时
+          // 按实际发送模型目录上限夹紧，防上游因超出实际发包模型 maxTokens 报 400
+          const channelCap = maxTokensOfModel(currentModel);
+          const boundedMaxTokens =
+            maxTokens !== undefined && channelCap !== undefined
+              ? Math.min(maxTokens, Math.floor(channelCap))
+              : maxTokens;
           const result = await llm.complete({
             messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
             priority: 'foreground',
+            ...(boundedMaxTokens !== undefined ? { maxTokens: boundedMaxTokens } : {}),
             // 单发计量归因（04 §5 mq）：sessionId 穿线 → metering 声明（真源在
             // 调用方 service 侧 runHost——本适配器只透传）
             ...(sessionId !== undefined ? { metering: { sessionId } } : {}),
@@ -1374,7 +1383,15 @@ export function createConversationStack(options: ConversationStackOptions): Conv
             .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
             .map((block) => block.text)
             .join('');
-          return { text: text.length > maxChars ? text.slice(0, maxChars) : text };
+          // 注：llm.complete 对 stopReason='error'|'aborted' 已抛 LLM_COMPLETE_FAILED，
+          // 下方 error 分支为防御位（兜底未来扩展或自定义单发通道）
+          const finishReason =
+            result.message.stopReason === 'length'
+              ? 'length'
+              : result.message.stopReason === 'error' || result.message.stopReason === 'aborted'
+                ? 'error'
+                : 'stop';
+          return { text: text.length > maxChars ? text.slice(0, maxChars) : text, finishReason };
         },
       },
       getConfig: compactionSlots.getConfig,
@@ -1414,6 +1431,24 @@ export function createConversationStack(options: ConversationStackOptions): Conv
           }
         }
         return contextWindowOfModel(driverModelOf(log.sessionId, log));
+      },
+      // 生效输出上限取值器（②1 批——05 §2.1 触发双条件输出预留 & 04 §5 摘要输出预算覆盖例外）：
+      // 与 contextWindowOf 同源同路分叉——目录 Model.maxTokens 已按「按模型覆盖 > 渠道级 >
+      // 占位 8_192」三级解析（createCustomChannelProvider）；目录缺席返 undefined（服务侧回落占位）
+      effectiveMaxTokensOf: (log, path) => {
+        if (path === 'overflow') {
+          const record = lastAssistantRecordOf(log);
+          if (record !== undefined) {
+            return maxTokensOfModel(
+              ledgerModelOf(
+                typeof record.provider === 'string' ? record.provider : undefined,
+                typeof record.model === 'string' ? record.model : undefined,
+                driverModelOf(log.sessionId, log),
+              ),
+            );
+          }
+        }
+        return maxTokensOfModel(driverModelOf(log.sessionId, log));
       },
       // 排队兑现告知接线（07 B2 批 2——05 §2.2 第 6 条 onManualQueuedSettled
       // seam 的 host 消费位）：排干执行完成的回执经通道 notify 归因 'compact'
@@ -1842,6 +1877,14 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       // 槽读抛（席位容器坏形）——降级常量（呈现面 fail-open）
     }
     return DEFAULT_COMPACTION_CONFIG.fallbackWindowTokens;
+  };
+
+  /** 栈级目录点查闭包——模型生效输出上限 maxTokens（按模型覆盖 > 渠道级 > 占位 8_192 已收口于 Model.maxTokens） */
+  const maxTokensOfModel = (model: string): number | undefined => {
+    const fromDirectory = llm.getModel(model)?.maxTokens;
+    return typeof fromDirectory === 'number' && Number.isFinite(fromDirectory) && fromDirectory > 0
+      ? fromDirectory
+      : undefined;
   };
 
   /**
@@ -2439,6 +2482,8 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // 供笔携窗（05 §2.1「真值供笔定形注」批注【批 A·④】）：分母 = 会话当前模型
     // 的目录窗口（经栈级闭包与呈现供数位共用）——修前从不携带、分母恒取回退值
     const fact = lastUsageFactOf(driver.session);
+    const activeModel = driverModelOf(event.sessionId, driver.session);
+    const activeMaxTokens = maxTokensOfModel(activeModel);
     // 结算拍 = 静默期（落账静默期律兑现点）：run 体已在 finally 收场、排队后继要到
     // 结算链首拍之后才起跑——本次订阅体内暂存件先兑现
     settlingSessions.add(event.sessionId);
@@ -2448,7 +2493,8 @@ export function createConversationStack(options: ConversationStackOptions): Conv
         ...(fact.usage !== undefined ? { usage: fact.usage } : {}),
         // 分母恒携（真值在场与否都携）：估算路同取目录窗口——05 §2.1「真值供笔定形注」
         // 主控裁定注（码面冷读甲须修 F2）
-        contextWindow: contextWindowOfModel(driverModelOf(event.sessionId, driver.session)),
+        contextWindow: contextWindowOfModel(activeModel),
+        ...(activeMaxTokens !== undefined ? { maxTokens: activeMaxTokens } : {}),
       });
     } finally {
       settlingSessions.delete(event.sessionId);
@@ -3002,7 +3048,7 @@ export function lastUsageFactOf(log: SessionLog): UsageFact {
     const zeroReportShape = data !== null && (data.stopReason === 'error' || data.stopReason === 'aborted');
     const usage = typeof data === 'object' && data !== null ? data.usage : undefined;
     const record = typeof usage === 'object' && usage !== null ? (usage as Record<string, unknown>) : undefined;
-    const fact = record === undefined ? undefined : usageFactOfRecord(record);
+    const fact = record === undefined ? undefined : usageFactOfRecord(record, event.seq);
     if (fact !== undefined) return fact;
     if (!zeroReportShape) return {}; // 末条已见而无可信计量——无真值不猜（不回溯）
     // 零报形：本轮没有测到——继续倒扫（下一轮循环里再见 surface 即止）
@@ -3011,15 +3057,17 @@ export function lastUsageFactOf(log: SessionLog): UsageFact {
 }
 
 /** 真值笔形（lastUsageFactOf 产物——usage 缺席 = 无真值，调用方回落估算路） */
-type UsageFact = { usage?: { input: number; output?: number; cacheRead?: number; cacheWrite?: number } };
+type UsageFact = {
+  usage?: { input: number; output?: number; cacheRead?: number; cacheWrite?: number; anchorSeq?: number };
+};
 
 /**
  * 单条 assistant/message 用量记录 → 真值笔（undefined = 该笔无可信计量）：四桶
  * 数型透传、其余三桶缺桶不带键、全和不大于 0 即不可信。input 位缺桶 / 非数一律
  * 按 0 计（05 §2.1「真值供笔定形注」主控补充注——只在求和侧：input 位坏形不致
- * 整笔丢弃，可信与否只看在窗全和）。
+ * 整笔丢弃，可信与否只看在窗全和）。anchorSeq 随采笔 seq 携出供算锚后边际（②1 批）。
  */
-function usageFactOfRecord(record: Readonly<Record<string, unknown>>): UsageFact | undefined {
+function usageFactOfRecord(record: Readonly<Record<string, unknown>>, anchorSeq: number): UsageFact | undefined {
   const bucket = (key: string): number | undefined => {
     const value = record[key];
     return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
@@ -3035,6 +3083,7 @@ function usageFactOfRecord(record: Readonly<Record<string, unknown>>): UsageFact
       ...(output !== undefined ? { output } : {}),
       ...(cacheRead !== undefined ? { cacheRead } : {}),
       ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+      anchorSeq,
     },
   };
 }

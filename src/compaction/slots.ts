@@ -145,7 +145,7 @@ export function materialBudgetAliasWarnLine(owner: string, aliasValue: number): 
 /* ---------------- 席位容器（配置槽 + provider 槽） ---------------- */
 
 /**
- * 数值配置字段域表（setConfig fail-loud 判据单源）：九字段两族——正数域
+ * 数值配置字段域表（setConfig fail-loud 判据单源）：十五字段三族（十四现役 + 一退役别名）——正数域
  * （0 亦拒：thresholdRatio 0 = 永不触发即静默停用压缩的装配错误；比率族
  * 同理；素材预算两键〔materialBudgetTokens / 退役别名 materialBudgetChars〕
  * 0 = 素材零预算即全折叠的装配错误）与 ≥0/≥1 域（0 合法位：cooldownMs 0 =
@@ -168,6 +168,13 @@ const CONFIG_FIELD_DOMAINS: ReadonlyArray<{
   { field: 'fallbackWindowTokens', valid: (v) => v > 0, domain: '正数' },
   { field: 'materialBudgetTokens', valid: (v) => v > 0, domain: '正数' },
   { field: 'materialBudgetChars', valid: (v) => v > 0, domain: '正数' },
+  // ②1 批新增六键（05 §2.1 配置槽段：reserveMinTokens/safetyMarginTokens 0 合法，summaryOutputTokens 0 必拒，triggerFloorRatio 开区间 (0, 1)）
+  { field: 'reserveRatio', valid: (v) => v > 0, domain: '正数' },
+  { field: 'reserveMinTokens', valid: (v) => v >= 0, domain: '≥0' },
+  { field: 'summaryOutputTokens', valid: (v) => v > 0, domain: '正数' },
+  { field: 'estimateSafetyFactor', valid: (v) => v > 0, domain: '正数' },
+  { field: 'safetyMarginTokens', valid: (v) => v >= 0, domain: '≥0' },
+  { field: 'triggerFloorRatio', valid: (v) => v > 0 && v < 1, domain: '(0, 1) 开区间' },
 ];
 
 /**
@@ -195,8 +202,8 @@ function assertConfigDomain(pluginId: string, partial: Partial<CompactionConfig>
  */
 export interface CompactionPluginFace {
   /**
-   * 数值配置槽（Partial<CompactionConfig> 合并——字段射程 = 全九字段〔含退役
-   * 别名 materialBudgetChars〕，两路同生效：数值是宿主机制参数非策略算法）。
+   * 数值配置槽（Partial<CompactionConfig> 合并——字段射程 = 十四现役字段〔含 ②1 新增
+   * 六键〕+ 退役别名 materialBudgetChars，两路同生效：数值是宿主机制参数非策略算法）。
    * 席位者重设 = 更新己方 partial；他插件后到拒 `COMPACTION_CONFIG_TAKEN`；
    * 数值域外值拒 `COMPACTION_CONFIG_INVALID`（判据单源 CONFIG_FIELD_DOMAINS——
    * tailKeep ≥1 整数、比率族正数、毫秒/字符帽 ≥0、素材预算两键正数）。素材

@@ -22,20 +22,32 @@ export {
   type CompactionSlotsOptions,
 } from './slots.js';
 export {
+  IMAGE_TOKEN_ESTIMATE,
   MAX_SEGMENT_RANGES,
+  OUTPUT_RESERVE_WINDOW_RATIO,
+  RESERVE_MIN_WINDOW_RATIO,
+  SAFETY_MARGIN_WINDOW_RATIO,
+  SUMMARY_OUTPUT_WINDOW_RATIO,
   SUMMARY_PREFIX,
   UNION_BUDGET_RATIO,
+  addedToolSchemaTokensOf,
   buildSummaryPrompt,
+  computeTriggerPoint,
+  estimateScaled,
+  estimateTokensOf,
   evaluateThreshold,
+  imageCountOf,
   inCooldown,
+  oldestTurnRangeOf,
   planFromRange,
   planFromRanges,
   planSegment,
   previousSummaryText,
   summaryBudgetFor,
   validateAdjustedRange,
+  windowGuardBlocked,
 } from './policy.js';
-export { createCompactionService } from './service.js';
+export { createCompactionService, summaryTooShortFloor } from './service.js';
 export type { CompactionServiceOptions } from './service.js';
 export {
   CCR_MARKER_PREFIX,

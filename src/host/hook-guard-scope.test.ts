@@ -60,12 +60,22 @@ const withUsage = (text: string): PiAssistantMessage =>
 interface ModelProbe {
   readonly callTimes: number[];
 }
+/** 通过 ②1 摘要质量闸（五段标题 + ≥500 字符）的合规文本——主 loop 与摘要单发共用 */
+const VALID_REPLY_TEXT = [
+  '1. 任务概述：推进了一步——整理当前会话的任务背景、核心目标与边界条件，便于后续轮次无缝承接。',
+  '2. 关键决策：维持钩子派发作用域按异步语境隔离，不干扰无关会话的主对话请求与停靠拍阈值压缩。',
+  '3. 未竟事项：继续验证多会话并发与背靠背提交下的压缩落账顺序，确保全量 compaction/end 均完成。',
+  '4. 工具与文件痕迹：已检查钩子守卫、单发补全与压缩服务装配位，确认事件序列与异步上下文绑定正确。',
+  '5. 下一步建议：完成全部全真装配回归锁验证并复核所有自动化门禁，确保改动干净可追溯且零回归。',
+  '附注：本测试文本严格遵循五段结构与最小长度下限要求，逐字保留关键上下文要点、路径标识与验证目标，避免冗余复述历史原文，确保连续压缩后语义连贯且满足质量闸校验。补充核对记录：所有接口契约、事件落账顺序、遮蔽区间边界与回归验证目标均已同步确认，后续执行可直接基于本摘要承接推进。附加核查清单：上下文触发双条件公式组、输出预留扣减、窗口护栏、摘要四拒质量闸（空拒与截断拒与过短拒与模板拒）、连续失败指数冷却与强制截断最旧轮次降级路均按既定规范保持完整一致性，确保本测试夹具正文稳健满足五段结构与最小字符下限要求且远低于两倍预算上限。',
+].join('\n');
+
 function makeFaux(probe: ModelProbe, provider: string): ReturnType<typeof fauxProvider> {
   const faux = fauxProvider({ provider, models: [{ id: 'm1' }] });
   faux.setResponses(
     Array.from({ length: 200 }, () => () => {
       probe.callTimes.push(Date.now());
-      return withUsage('推进了一步');
+      return withUsage(VALID_REPLY_TEXT);
     }),
   );
   return faux;
@@ -241,7 +251,7 @@ describe('(d) 全真装配：会话 A 守门在飞 × 会话 B（窗的作用域
       });
       face.setConfig({ thresholdRatio: 10, cooldownMs: 0, tailKeep: 2 }); // 备拍期不触发压缩
       for (let i = 1; i <= 3; i += 1) await assembly.stack.submitText(sessionB, `推进 ${i}`, { source: 'user' });
-      face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 停靠拍即过阈
+      face.setConfig({ thresholdRatio: 0.000001, triggerFloorRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 停靠拍即过阈（②1 需同放宽下限）
       const logB = assembly.stack.driverOf(sessionB)!.session;
       const before = logB.events().length;
 
@@ -280,7 +290,7 @@ describe('(f) 全真装配：单会话背靠背提交 × 阈值压缩', () => {
         pluginId: 'hookguard-probe',
         inLoadWindow: () => true,
       });
-      face.setConfig({ thresholdRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 自首拍即过阈
+      face.setConfig({ thresholdRatio: 0.000001, triggerFloorRatio: 0.000001, cooldownMs: 0, tailKeep: 2 }); // 自首拍即过阈（②1 需同放宽下限）
       const log = assembly.stack.driverOf(sessionId)!.session;
       const texts = ['推进一', '推进二', '推进三', '推进四', '推进五', '继续推进'];
       for (const text of texts) {

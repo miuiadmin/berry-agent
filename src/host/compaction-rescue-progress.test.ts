@@ -246,8 +246,23 @@ async function warmup(rig: Rig, rounds = 3): Promise<void> {
   }
 }
 
-/** 阈值压缩配置（恒触发）——预热后设定，触发轮才压 */
-const TRIGGER_THRESHOLD = { thresholdRatio: 0.000001, cooldownMs: 60_000, tailKeep: 2 };
+/** 合规测试摘要文本（通过 ②1 摘要质量闸：五段标题 + ≥500 字符） */
+const VALID_SUMMARY_TEXT = [
+  '1. 任务概述：救援摘要——整理当前会话的任务背景、核心目标与上下文边界，供续入轮次无缝承接。',
+  '2. 关键决策：维持前件失败后由溢出救援件接管态⑤的进度呈现律，确保完成行与任务行状态准确一致。',
+  '3. 未竟事项：继续验证救援完成后 resumed 不抹态⑤、续入 agent_start 丢弃错误快照及缓动复原。',
+  '4. 工具与文件痕迹：已检查会话日志、驱动溢出腿编排、压缩服务五步落账与 TUI 后端进度状态机。',
+  '5. 下一步建议：放行续入终值完成回归断言，确认事件账与界面渲染完全符合既定规范与工程纪律。',
+  '附注：本测试摘要正文严格遵循五段结构与最小长度下限要求，逐字保留关键上下文要点、路径标识与验证目标，避免冗余复述历史原文，确保连续压缩后语义连贯且满足质量闸校验。补充核对记录：所有接口契约、事件落账顺序、遮蔽区间边界与回归验证目标均已同步确认，后续执行可直接基于本摘要承接推进。附加核查清单：上下文触发双条件公式组、输出预留扣减、窗口护栏、摘要四拒质量闸（空拒与截断拒与过短拒与模板拒）、连续失败指数冷却与强制截断最旧轮次降级路均按既定规范保持完整一致性，确保本测试夹具正文稳健满足五段结构与最小字符下限要求且远低于两倍预算上限。',
+].join('\n');
+
+/** 阈值压缩配置（恒触发——②1 批需同时放宽 triggerFloorRatio 下限）——预热后设定，触发轮才压 */
+const TRIGGER_THRESHOLD = {
+  thresholdRatio: 0.000001,
+  triggerFloorRatio: 0.000001,
+  cooldownMs: 60_000,
+  tailKeep: 2,
+};
 /** 预热期阈值配置（恒不触发） */
 const NO_THRESHOLD = { thresholdRatio: 2, cooldownMs: 0, tailKeep: 2 };
 
@@ -295,7 +310,7 @@ describe('v16 ⑩(h) 救援形真驱动例（真 SessionLog + 真驱动 + 真压
     let releaseC2!: () => void;
     let c2Entered = false;
     const c2Gate = new Promise<PiAssistantMessage>((resolve) => {
-      releaseC2 = () => resolve(fauxMessage({ stopReason: 'stop', text: '救援摘要' }));
+      releaseC2 = () => resolve(fauxMessage({ stopReason: 'stop', text: VALID_SUMMARY_TEXT }));
     });
     const gatedC2 = () => {
       c2Entered = true;
@@ -411,7 +426,7 @@ describe('v16 ⑩(h) 救援形真驱动例（真 SessionLog + 真驱动 + 真压
     let releaseC1!: () => void;
     let c1Entered = false;
     const c1Gate = new Promise<PiAssistantMessage>((resolve) => {
-      releaseC1 = () => resolve(fauxMessage({ stopReason: 'stop', text: '暂存摘要' }));
+      releaseC1 = () => resolve(fauxMessage({ stopReason: 'stop', text: VALID_SUMMARY_TEXT }));
     });
     const gatedC1 = () => {
       c1Entered = true;

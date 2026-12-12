@@ -26,9 +26,21 @@ import {
 
 /* ---------------- 测试构造件 ---------------- */
 
-/** 可编程摘要通道：脚本项 = 文本 | Error（失败） | Promise（屏障——放行前阻塞） */
+/** 构造通过 ②1 摘要质量闸（五段标题 + ≥500 字符）的合规测试摘要，首段保留原 tag 供既有断言定位 */
+function validSummary(tag: string): string {
+  return [
+    `1. 任务概述：${tag}——整理当前会话的任务背景、核心目标与边界条件，便于后续轮次无缝承接与对账。`,
+    '2. 关键决策：维持契约单一真相源与模块单向依赖边界，所有变更均以确定性纯函数与回归锁覆盖，不引入隐式状态迁移。',
+    '3. 未竟事项：继续推进后续轮次验证与边界回归测试，核对异常恢复、跨窗触发与长期运行稳定性，并在收尾前复核门禁。',
+    '4. 工具与文件痕迹：已检查相关源码、配置与测试夹具，确认路径映射、接口契约与事件落账顺序一致，关键标识符逐字保留。',
+    '5. 下一步建议：按既定计划继续完成余下测试用例并执行类型检查、拓扑门禁与全仓测试，确保改动干净可追溯且符合全部工程纪律。',
+    '附注：本摘要严格遵循五段结构与保真纪律，逐字保留文件路径、错误码、配置键与关键决策要点以便后续轮次无缝续接，同时避免冗余复述大段原始日志输出，确保持续压缩后信息完整、语义连贯且体积严格受控。补充核对记录：所有接口契约、事件落账顺序、遮蔽区间边界与回归验证目标均已同步确认，后续执行可直接基于本摘要承接推进，无需重复回放已归档历史原文，必要时可通过检索工具按哈希精准取回。附加核查清单：上下文触发双条件、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按规范保持一致性，本测试夹具正文满足五段结构与最小长度下限要求。',
+  ].join('\n');
+}
+
+/** 可编程摘要通道：脚本项 = 文本 | Error（失败） | Promise（屏障——放行前阻塞）；非空短标签自动包装为合规五段长摘要，空串与超预算长串原样透传 */
 function makeChannel(scripts: (string | Error | Promise<void>)[] = []) {
-  const calls: { prompt: string; maxChars: number; sessionId?: string }[] = [];
+  const calls: { prompt: string; maxChars: number; maxTokens?: number; sessionId?: string }[] = [];
   let inFlight = 0;
   let maxInFlight = 0;
   const channel: SummaryChannel = {
@@ -37,10 +49,11 @@ function makeChannel(scripts: (string | Error | Promise<void>)[] = []) {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       try {
-        const item = scripts.length > 0 ? scripts.shift() : `摘要#${calls.length}`;
+        const item = scripts.length > 0 ? scripts.shift() : validSummary(`摘要#${calls.length}`);
         if (item instanceof Error) throw item;
         if (item instanceof Promise) await item; // 屏障：排队/在飞编舞的控制面
-        const text = typeof item === 'string' ? item : `摘要#${calls.length}`;
+        const raw = typeof item === 'string' ? item : validSummary(`摘要#${calls.length}`);
+        const text = raw.trim().length > 0 && raw.trim().length < 500 ? validSummary(raw) : raw;
         return { text };
       } finally {
         inFlight -= 1;
@@ -97,13 +110,12 @@ function chineseLog(sessionId = 's-cjk'): SessionLog {
 
 describe('handleRunSettled 五步两事件形', () => {
   it('批 C·④ 估算路供数 = 投影双道分道换算：无真值时 compaction/start basis.estTokens === estimateTokensOf(log.projectedCharCounts())（修前红：单道 chars/4——中文长会话判 below）', async () => {
-    const rig = makeRig(['压缩完成摘要'], { config: { fallbackWindowTokens: 10_000 } });
+    // 16_384 窗（≥ 12_000 窗口护栏）触发点 = 4_915（30% 下限）：分道估算 ~6_700 越过、修前单道 chars/4 ~3_100 未越
+    const rig = makeRig(['压缩完成摘要'], { config: { fallbackWindowTokens: 16_384 } });
     const log = chineseLog();
     const expected = estimateTokensOf(log.projectedCharCounts());
-    // 夹具自证：分道估算越过触发线、修前单道 chars/4 未越（10K 窗 × 50% = 5K 触发线）
-    const { thresholdRatio } = DEFAULT_COMPACTION_CONFIG;
-    expect(expected / 10_000).toBeGreaterThanOrEqual(thresholdRatio);
-    expect(Math.ceil(log.projectedChars() / 4) / 10_000).toBeLessThan(thresholdRatio);
+    expect(expected).toBeGreaterThanOrEqual(4_915);
+    expect(Math.ceil(log.projectedChars() / 4)).toBeLessThan(4_915);
     rig.service.handleRunSettled({ log }); // 不携真值 → 估算路
     await rig.service.drain();
     const start = log.events().find((event) => event.type === 'compaction/start');
@@ -111,7 +123,7 @@ describe('handleRunSettled 五步两事件形', () => {
       reason: 'threshold',
       basis: 'estimate',
       estTokens: expected,
-      effectiveWindow: 10_000,
+      effectiveWindow: 16_384,
     });
   });
 
@@ -143,7 +155,7 @@ describe('handleRunSettled 五步两事件形', () => {
     const surfaceData = surface!.data as { ccrHash: string; occludedChars: number };
     expect(summary!.data).toEqual({
       content:
-        `${SUMMARY_PREFIX} 压缩完成摘要\n\n` +
+        `${SUMMARY_PREFIX} ${validSummary('压缩完成摘要')}\n\n` +
         `<<ccr:${surfaceData.ccrHash}>> 原文已归档（4 条消息 / ${surfaceData.occludedChars} 字符）`,
       source: 'compaction',
     });
@@ -172,9 +184,9 @@ describe('handleRunSettled 五步两事件形', () => {
     expect(log.projectedChars()).toBeGreaterThan(0);
   });
 
-  it('判据兜底路：无真值时 chars/4 估算触发，basis=estimate 落账', async () => {
-    const rig = makeRig(['兜底摘要'], { config: { fallbackWindowTokens: 100 } }); // 小窗让小投影达阈
-    const log = sixTurnLog();
+  it('判据兜底路：无真值时估算触发，basis=estimate 落账', async () => {
+    const rig = makeRig(['兜底摘要'], { config: { fallbackWindowTokens: 16_384 } }); // ≥12K 窗口护栏下中文长日志越过触发点
+    const log = chineseLog('s-fallback-est');
     rig.service.handleRunSettled({ log }); // 无 usage 笔
     await rig.service.drain();
     const start = log.eventsOfType('compaction/start')[0]!;
@@ -338,7 +350,7 @@ describe('compactForOverflow', () => {
       .find((e) => e.type === 'user/message' && (e.data as { source?: string }).source === 'compaction')!;
     expect(summary.data).toEqual({
       content:
-        `${SUMMARY_PREFIX} 溢出摘要\n\n` +
+        `${SUMMARY_PREFIX} ${validSummary('溢出摘要')}\n\n` +
         `<<ccr:${surfaceData.ccrHash}>> 原文已归档（${surfaceData.occludedMessages} 条消息 / ${surfaceData.occludedChars} 字符）`,
       source: 'compaction',
     });
@@ -375,16 +387,21 @@ describe('compactForOverflow', () => {
     expect(log.eventsOfType('compaction/end')).toHaveLength(1); // 恰一次压缩
   });
 
-  it('对账锚只认 completed（failed 形）：等待期阈值路 end{failed} 不算他路已缩量——溢出腿诚实亲自尝试并报败（修前假阳性 compacted 烧掉重试名额）', async () => {
+  it('对账锚只认 completed（failed 形）：等待期阈值路 end{failed} 不算他路已缩量——溢出腿不假阳性 compacted；②1 批共享摘要失败冷却窗内先跳过一次、出窗后亲自尝试并报败', async () => {
     const rig = makeRig([new Error('阈值路通道败'), new Error('溢出路通道也败')]);
     const log = sixTurnLog();
-    rig.service.handleRunSettled({ log, usage: FIRE_USAGE }); // T1 阈值任务先入队（FIFO——同步紧随，锚仍 -1）
-    const outcome = await rig.service.compactForOverflow(log); // T2 排 T1 后
-    expect(outcome).toBe('failed'); // 修前：T1 落 end{failed} 推进锚 → 假阳性 'compacted'（红）
-    expect(rig.calls).toHaveLength(2); // 修前 1——溢出腿亲自尝试压缩（非坐享其成）
+    rig.service.handleRunSettled({ log, usage: FIRE_USAGE }); // T1 阈值任务先入队（失败计数=1，冷却 1 拍）
+    const outcomeInCooldown = await rig.service.compactForOverflow(log); // T2 排 T1 后：锚未动（不假阳性 compacted），共享失败冷却窗内跳过并返 failed
+    expect(outcomeInCooldown).toBe('failed');
+    expect(rig.calls).toHaveLength(1);
+    expect(rig.warns.join('\n')).toContain('COMPACTION_SUMMARY_COOLDOWN');
+    // 冷却 1 拍已耗尽：再次溢出调用亲自调通道并落第二条 end{failed}（对账锚仍未推进）
+    const outcomeAfterCooldown = await rig.service.compactForOverflow(log);
+    expect(outcomeAfterCooldown).toBe('failed');
+    expect(rig.calls).toHaveLength(2);
     expect(log.eventsOfType('compaction/surface')).toHaveLength(0); // 全程零遮蔽——缩量从未达成
     const ends = log.eventsOfType('compaction/end');
-    expect(ends).toHaveLength(2); // T1/T2 各落一条 end{failed}
+    expect(ends).toHaveLength(2); // T1 与出窗后的溢出调用各落一条 end{failed}
     expect(ends.map((e) => (e.data as { reason: string }).reason)).toEqual(['failed', 'failed']);
   });
 
@@ -877,7 +894,7 @@ describe('U4 接管缝', () => {
             pluginId: 'smart-summarizer',
             summarize: async (fnInput) => {
               inputs.push(fnInput);
-              return { text: '插件产出的摘要' };
+              return { text: validSummary('插件产出的摘要') };
             },
           },
         },
@@ -916,7 +933,7 @@ describe('U4 接管缝', () => {
             pluginId: 'taker',
             summarize: async (fnInput) => {
               received.push(fnInput.plan.start, fnInput.plan.end);
-              return { text: '接管摘要' };
+              return { text: validSummary('接管摘要') };
             },
           },
         },
@@ -973,7 +990,7 @@ describe('U4 回落三律 + 三振熔断', () => {
     const channel: SummaryChannel = {
       complete: async (req) => {
         calls.push({ ...req });
-        return { text: '超时回落摘要' };
+        return { text: validSummary('超时回落摘要') };
       },
     };
     const service = createCompactionService({
@@ -1050,7 +1067,7 @@ describe('U4 回落三律 + 三振熔断', () => {
       async () => {
         throw new Error('败2');
       },
-      async () => ({ text: '成功复位' }),
+      async () => ({ text: validSummary('成功复位') }),
       async () => {
         throw new Error('败3-重计第1次');
       },
@@ -1086,7 +1103,7 @@ describe('U4 provider 槽 + 配置槽', () => {
         pluginId: 'pro',
         fn: async () => {
           providerCalls.push(1);
-          return { text: 'provider 摘要' };
+          return { text: validSummary('provider 摘要') };
         },
       }),
     });
@@ -1112,11 +1129,14 @@ describe('U4 provider 槽 + 配置槽', () => {
         pluginId: 'pro',
         fn: async () => {
           providerCalls.push(1);
-          return { text: 'provider 摘要' };
+          return { text: validSummary('provider 摘要') };
         },
       }),
       onBeforeCompact: async (input) => ({
-        value: { ...input, takeover: { pluginId: 'taker', summarize: async () => ({ text: '接管摘要' }) } },
+        value: {
+          ...input,
+          takeover: { pluginId: 'taker', summarize: async () => ({ text: validSummary('接管摘要') }) },
+        },
       }),
     });
     const log = sixTurnLog();
@@ -1135,7 +1155,7 @@ describe('U4 provider 槽 + 配置槽', () => {
         pluginId: 'pro',
         fn: async () => {
           providerCalls.push(1);
-          return { text: 'provider 顶上摘要' };
+          return { text: validSummary('provider 顶上摘要') };
         },
       }),
       onBeforeCompact: async (input) => ({
@@ -1474,8 +1494,8 @@ describe('行为纪律三条（05 §2.1 吸收批——产物收益防线 + 素�
   });
 
   it('A2 宿主路：产物超预算两倍按通道失败拒收——end-failed（防「遮五千换一万二」负收益压缩落账）', async () => {
-    // sixTurnLog 区间 ≈ 1k 字符 → maxChars = min 帽 2000 → 两倍线 4000；产物 5000 超线
-    const rig = makeRig(['z'.repeat(5_000)]);
+    // sixTurnLog 区间 ≈ 1k 字符 → maxChars = min 帽 2000 → 两倍线 4000；含五段标题但 5000+ 字符超线（独立于模板拒）
+    const rig = makeRig([`${validSummary('超预算产物')}${'z'.repeat(4_500)}`]);
     const log = sixTurnLog();
     rig.service.handleRunSettled({ log, usage: FIRE_USAGE });
     await rig.service.drain();
@@ -1893,7 +1913,7 @@ describe('压缩批 E：生效窗口装配缝（05 §2.1 装配四件行尾 2026
       config: { cooldownMs: 0, tailKeep: 4 },
       contextWindowOf: (_log, path) => {
         seamCalls.push(path);
-        return path === 'threshold' ? 10_000 : 64_000;
+        return path === 'threshold' ? 16_384 : 64_000;
       },
     });
     // 阈值路：供笔携窗 128K、input 50K → 39% 不触发（若按缝值 64K 则 78% 触发）——供笔优先、缝不被咨询
@@ -1902,13 +1922,13 @@ describe('压缩批 E：生效窗口装配缝（05 §2.1 装配四件行尾 2026
     await rig.service.drain();
     expect(supplied.events().filter((event) => event.type.startsWith('compaction/'))).toEqual([]);
     expect(seamCalls).toEqual([]);
-    // 阈值路：供笔缺席（估算路）→ 缝（threshold 路）：判阈窗口 = 并集预算窗口 = 缝值 10K
+    // 阈值路：供笔缺席（估算路）→ 缝（threshold 路）：判阈窗口 = 并集预算窗口 = 缝值 16_384（≥12K 窗口护栏）
     const estimate = chineseLog('s-seam-estimate');
     rig.service.handleRunSettled({ log: estimate });
     await rig.service.drain();
     expect(estimate.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
       basis: 'estimate',
-      effectiveWindow: 10_000,
+      effectiveWindow: 16_384,
     });
     expect(seamCalls).toEqual(['threshold']);
     // 溢出路 = 缝（overflow 路）；手动路 = 缝（manual 路）
@@ -1919,20 +1939,20 @@ describe('压缩批 E：生效窗口装配缝（05 §2.1 装配四件行尾 2026
   });
 
   it('回落 warn 口径：未注入 = 零 warn；抛错 / 坏值（NaN / 负数 / 0 / Infinity）每次解析失败各一条 [COMPACTION_WINDOW_UNRESOLVED] 并回落配置槽（连失败两次 = 2 条——不做 warn-once；取值器恢复合法后不再计条、后续按缝值窗口）；返 undefined = 显式缺席回落不 warn', async () => {
-    // 抛错：每次解析失败各一条、回落配置槽（判阈窗口 = 配置 fallbackWindowTokens）
+    // 抛错：每次解析失败各一条、回落配置槽（判阈窗口 = 配置 fallbackWindowTokens；取 ≥12K 窗口护栏合法值 16_384）
     let broken = true;
     const throwing = makeRig([], {
-      config: { cooldownMs: 0, fallbackWindowTokens: 10_000 },
+      config: { cooldownMs: 0, fallbackWindowTokens: 16_384 },
       contextWindowOf: () => {
         if (broken) throw new Error('目录点查故障');
-        return 8_000; // 恢复合法：按缝值窗口（≠ 配置槽 10K——可辨）
+        return 14_000; // 恢复合法：按缝值窗口（≠ 配置槽 16_384——可辨，且 ≥ 12K 护栏）
       },
     });
     const first = chineseLog('s-seam-throw-1');
     throwing.service.handleRunSettled({ log: first });
     await throwing.service.drain();
     expect(first.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
-      effectiveWindow: 10_000,
+      effectiveWindow: 16_384,
     });
     const second = chineseLog('s-seam-throw-2');
     throwing.service.handleRunSettled({ log: second });
@@ -1949,14 +1969,14 @@ describe('压缩批 E：生效窗口装配缝（05 §2.1 装配四件行尾 2026
     await throwing.service.drain();
     expect(throwing.warns.filter((message) => message.startsWith(WINDOW_WARN))).toHaveLength(2);
     expect(third.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
-      effectiveWindow: 8_000,
+      effectiveWindow: 14_000,
     });
     // 坏值四形：每次解析失败各一条、回落配置槽——同一 rig 连失败两次 = 2 条（不做 warn-once；
     // 码面冷读清偿乙 R2：修前坏值四形各用新建 rig、每实例只失败一次，坏值支的「不做 warn-once」
     // 零判别力——只有抛错支被锁）
     for (const bad of [Number.NaN, -1, 0, Number.POSITIVE_INFINITY]) {
       const rig = makeRig([], {
-        config: { cooldownMs: 0, fallbackWindowTokens: 10_000 },
+        config: { cooldownMs: 0, fallbackWindowTokens: 16_384 },
         contextWindowOf: () => bad,
       });
       for (const round of [1, 2]) {
@@ -1964,7 +1984,7 @@ describe('压缩批 E：生效窗口装配缝（05 §2.1 装配四件行尾 2026
         rig.service.handleRunSettled({ log });
         await rig.service.drain();
         expect(log.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
-          effectiveWindow: 10_000,
+          effectiveWindow: 16_384,
         });
       }
       const warns = rig.warns.filter((message) => message.startsWith(WINDOW_WARN));
@@ -1977,7 +1997,7 @@ describe('压缩批 E：生效窗口装配缝（05 §2.1 装配四件行尾 2026
     // 同一 rig 两次坏值形各异（NaN → −1）：各一条、文本各载当次坏值（非只记首条）
     let badCalls = 0;
     const mixed = makeRig([], {
-      config: { cooldownMs: 0, fallbackWindowTokens: 10_000 },
+      config: { cooldownMs: 0, fallbackWindowTokens: 16_384 },
       contextWindowOf: () => ((badCalls += 1) === 1 ? Number.NaN : -1),
     });
     for (const round of [1, 2]) {
@@ -1992,7 +2012,7 @@ describe('压缩批 E：生效窗口装配缝（05 §2.1 装配四件行尾 2026
     expect(mixedWarns[1]).toContain('（-1，threshold 路）');
     // 返 undefined：显式缺席——回落、不 warn
     const absent = makeRig([], {
-      config: { cooldownMs: 0, fallbackWindowTokens: 10_000 },
+      config: { cooldownMs: 0, fallbackWindowTokens: 16_384 },
       contextWindowOf: () => undefined,
     });
     const absentLog = chineseLog('s-seam-absent');
@@ -2000,16 +2020,16 @@ describe('压缩批 E：生效窗口装配缝（05 §2.1 装配四件行尾 2026
     await absent.service.drain();
     expect(absent.warns.filter((message) => message.startsWith(WINDOW_WARN))).toEqual([]); // 显式缺席不 warn
     expect(absentLog.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
-      effectiveWindow: 10_000,
+      effectiveWindow: 16_384,
     });
     // 未注入：零行为变、零 warn（既有直装形——回落配置槽）
-    const plain = makeRig([], { config: { cooldownMs: 0, fallbackWindowTokens: 10_000 } });
+    const plain = makeRig([], { config: { cooldownMs: 0, fallbackWindowTokens: 16_384 } });
     const plainLog = chineseLog('s-seam-plain');
     plain.service.handleRunSettled({ log: plainLog });
     await plain.service.drain();
     expect(plain.warns.filter((message) => message.startsWith(WINDOW_WARN))).toEqual([]);
     expect(plainLog.events().find((event) => event.type === 'compaction/start')!.data).toMatchObject({
-      effectiveWindow: 10_000,
+      effectiveWindow: 16_384,
     });
   });
 
@@ -2321,7 +2341,7 @@ describe('压缩批 E：64K 窗回归夹具（每轮一 retry 长 run）——�
         const tokens = estimateTokensOf(splitCharCounts(request.prompt));
         requests.push(tokens);
         if (tokens > WINDOW) throw new Error(`窗模型：摘要请求估算 ${tokens} token 超窗 ${WINDOW}`);
-        return { text: `摘要#${requests.length}` };
+        return { text: validSummary(`摘要#${requests.length}`) };
       },
     };
     const service = createCompactionService({
@@ -2485,7 +2505,7 @@ describe('压缩批 E：接管缝——调整 = 收窄外缘（05 §2.1 接管�
         pluginId: 'p-e',
         fn: async (input) => {
           providerInput = { occluded: input.occluded, ranges: input.plan.ranges };
-          return { text: '插件摘要' };
+          return { text: validSummary('插件摘要') };
         },
       }),
       onBeforeCompact: async (input) => ({
@@ -2704,7 +2724,7 @@ describe('压缩批 E：接管缝——调整 = 收窄外缘（05 §2.1 接管�
       complete: async (request) => {
         calls.push(request.prompt);
         busy = true; // 摘要期间起跑 run
-        return { text: '摘要' };
+        return { text: validSummary('摘要') };
       },
     };
     const service = createCompactionService({

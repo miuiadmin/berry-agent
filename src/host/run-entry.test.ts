@@ -47,10 +47,10 @@ import { SETTINGS_BASENAME } from './settings-store.js';
 const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
 
 /** 组装指定终态的 assistant 消息（faux 响应脚本用——pi-ai 面形状） */
-function messageOf(stopReason: 'stop' | 'error' | 'aborted' = 'stop'): PiAssistantMessage {
+function messageOf(stopReason: 'stop' | 'error' | 'aborted' = 'stop', text = 'ok'): PiAssistantMessage {
   return {
     role: 'assistant',
-    content: stopReason === 'stop' ? [{ type: 'text', text: 'ok' }] : [],
+    content: stopReason === 'stop' ? [{ type: 'text', text }] : [],
     usage: NO_USAGE,
     stopReason,
     timestamp: 1,
@@ -422,12 +422,20 @@ describe('runRunEntry 输出三档（07 §5）', () => {
       errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum',
       timestamp: 1,
     } as unknown as PiAssistantMessage;
+    const validRescueSummary = [
+      '1. 任务概述：溢出自救压缩摘要——整理当前会话的任务背景、核心目标与边界条件，供续入轮次无缝承接。',
+      '2. 关键决策：维持溢出兜底路四件同步落账与 NDJSON 流直出 compaction_progress 进度帧的阶段序列。',
+      '3. 未竟事项：核对进度帧完整覆盖 planning、summarizing、writing 与 done 四阶段并落在 run 期内。',
+      '4. 工具与文件痕迹：已检查 run-entry 输出三档、溢出自救编舞与进度发射回调路径，确认行为一致。',
+      '5. 下一步建议：继续执行续入轮次响应并完成全部流式事件序断言，确保改动干净可追溯且符合纪律。',
+      '附注：本测试摘要正文严格遵循五段结构与最小长度下限要求，逐字保留关键上下文要点、路径标识与验证目标，避免冗余复述历史原文，确保连续压缩后语义连贯且满足质量闸校验。补充核对记录：上下文触发双条件公式组、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按既定规范保持一致性，本夹具正文满足五段结构与最小字符下限要求。扩展校验记录：上述五段结构覆盖任务背景、关键决策、未竟事项、工具与文件痕迹以及下一步行动建议，全文长度稳定高于过短拒阈值五百字符且远低于产物两倍预算防线，可用于全真装配链路稳定回归验证。',
+    ].join('\n');
     const { entry, out } = await rigRun({
       message: '触发溢出',
       flags: { outputFormat: 'stream', session: sessionId },
       dataDir,
       cwd,
-      responses: [overflow, messageOf(), messageOf()],
+      responses: [overflow, messageOf('stop', validRescueSummary), messageOf()],
     });
     await expect(entry).resolves.toBe(0); // 溢出自救续入 completed
     const events = out.lines.map((line) => JSON.parse(line) as AgentEvent);

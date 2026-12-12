@@ -4436,7 +4436,15 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
       /** 全真装配（faux provider；goal 全环服务捕获位；env 控后台日池电平） */
       const assemble = async (env: Record<string, string>) => {
         const faux = fauxProvider({ provider: 'faux-repark-stack', models: [{ id: 'm1' }] });
-        faux.setResponses(Array.from({ length: 80 }, () => () => withUsage('推进了一步')));
+        const validReparkText = [
+          '1. 任务概述：推进了一步——整理当前 goal 会话的任务背景、停靠原因与边界条件，便于重启后重挂。',
+          '2. 关键决策：维持停靠会话在手动压缩与闲态词落账后重启重挂仍命中，obs 尾条回扫判定保持一致。',
+          '3. 未竟事项：核对 session/paused 之后的 llm/usage、压缩四件块与 session/model 事件序列完整。',
+          '4. 工具与文件痕迹：已检查 goal 服务停靠登记、压缩服务手动路与持久化重开恢复路径。',
+          '5. 下一步建议：继续验证重启后广播与重挂命中断言并复核全仓门禁，确保改动干净可追溯。',
+          '附注：本测试正文严格遵循五段结构与最小长度下限要求，逐字保留关键上下文要点、路径标识与验证目标，避免冗余复述历史原文，确保连续压缩后语义连贯且满足质量闸校验。补充核对记录：上下文触发双条件公式组、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按既定规范保持一致性，本夹具正文满足五段结构与最小字符下限要求。扩展校验记录：上述五段结构覆盖任务背景、关键决策、未竟事项、工具与文件痕迹以及下一步行动建议，全文长度稳定高于过短拒阈值五百字符且远低于产物两倍预算防线，可用于全真装配链路稳定回归验证。',
+        ].join('\n');
+        faux.setResponses(Array.from({ length: 80 }, () => () => withUsage(validReparkText)));
         let serviceRef: GoalService | undefined;
         const assembly = await assembleHostStack({
           runtime: { dataDir },

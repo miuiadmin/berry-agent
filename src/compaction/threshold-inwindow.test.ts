@@ -39,12 +39,24 @@ function sixTurnLog(sessionId = 's-1'): SessionLog {
   return log;
 }
 
+/** 构造通过 ②1 摘要质量闸（五段标题 + ≥500 字符）的合规测试摘要 */
+function validSummary(tag: string): string {
+  return [
+    `1. 任务概述：${tag}——整理当前会话的任务背景、核心目标与边界条件，便于后续轮次承接。`,
+    '2. 关键决策：维持契约单一真相源与模块单向依赖边界，所有变更均以确定性纯函数与回归锁覆盖，不引入隐式状态迁移。',
+    '3. 未竟事项：继续推进后续轮次验证与边界回归测试，核对异常恢复、跨窗触发与长期运行稳定性，并在收尾前复核门禁。',
+    '4. 工具与文件痕迹：已检查相关源码、配置与测试夹具，确认路径映射、接口契约与事件落账顺序一致，关键标识符逐字保留。',
+    '5. 下一步建议：按既定计划继续完成余下测试用例并执行类型检查、拓扑门禁与全仓测试，确保改动干净可追溯且符合全部工程纪律。',
+    '附注：本摘要严格遵循五段结构与保真纪律，逐字保留文件路径、错误码、配置键与关键决策要点以便后续轮次无缝续接，同时避免冗余复述大段原始日志输出，确保持续压缩后信息完整、语义连贯且体积严格受控。补充核对记录：所有接口契约、事件落账顺序、遮蔽区间边界与回归验证目标均已同步确认，后续执行可直接基于本摘要承接推进，无需重复回放已归档历史原文，必要时可通过检索工具按哈希精准取回。附加核查清单：上下文触发双条件、输出预留扣减、窗口护栏、摘要四拒质量闸、连续失败指数冷却及强制截断最旧轮次降级路均按规范保持一致性，本测试夹具正文满足五段结构与最小长度下限要求。',
+  ].join('\n');
+}
+
 function makeRig(config?: Partial<CompactionServiceOptions['config']>) {
   const calls: { prompt: string }[] = [];
   const channel: SummaryChannel = {
     complete: async (request) => {
       calls.push({ prompt: request.prompt });
-      return { text: `摘要#${calls.length}` };
+      return { text: validSummary(`摘要#${calls.length}`) };
     },
   };
   const warns: string[] = [];
@@ -187,20 +199,32 @@ describe('handleRunSettled 判阈供笔（05 §2.1「真值供笔定形注」批
 
 describe('估算路分母 = 顶层携窗（05 §2.1「真值供笔定形注」2026-12-05 主控裁定注——估算路亦取目录窗口）', () => {
   it('真值缺席时以顶层 contextWindow 为分母：目录窗 ≠ 配置槽回退值 → 按目录窗触发、basis.effectiveWindow = 目录窗（修前红：恒回落 200K）', async () => {
-    // 估算支路比较量（服务侧同式——批 C·④ 起汉字 / 其余分道换算，非单道 chars/4；夹具含中文两道皆非零）
-    const estTokens = estimateTokensOf(sixTurnLog('s-est').projectedCharCounts());
-    // 窗 = 估算值 → 占用 100% 达阈；回退值 200K 下不足 50%
+    // 构造估算量 ≥ 16_000 token 的中文六轮会话（②1 窗口护栏 W ≥ 12_000 下可安全压缩；
+    // 目录窗取 16_384 ≠ 回退值 200K → 16K 窗 triggerAt = 4_915 必触发，回退值 200K 下 triggerAt = 100_000 不触发）
+    const makeLargeLog = (sessionId: string): SessionLog => {
+      const log = makeLog(sessionId);
+      const body = '上下文估算测试正文'.repeat(180);
+      for (let i = 1; i <= 6; i++) {
+        log.append('user/message', { content: `任务指令 ${i} ${body}`, source: 'user' });
+        log.append('turn/start', {});
+        log.append('assistant/message', { content: [{ type: 'text', text: `回答 ${i} ${body}` }], stopReason: 'stop' });
+        log.append('turn/end', { reason: 'completed' });
+      }
+      return log;
+    };
+    const estTokens = estimateTokensOf(makeLargeLog('s-est').projectedCharCounts());
+    const dirWindow = 16_384;
     const rig = makeRig();
-    const log = sixTurnLog('s-est');
+    const log = makeLargeLog('s-est');
     const before = log.events().length;
-    rig.service.handleRunSettled({ log, contextWindow: estTokens });
+    rig.service.handleRunSettled({ log, contextWindow: dirWindow });
     await rig.service.drain();
     expect(tailTypes(log, 4)).toEqual(['compaction/start', 'user/message', 'compaction/surface', 'compaction/end']);
-    expect(log.events()[before]!.data).toMatchObject({ basis: 'estimate', estTokens, effectiveWindow: estTokens });
+    expect(log.events()[before]!.data).toMatchObject({ basis: 'estimate', estTokens, effectiveWindow: dirWindow });
     expect(log.events()[before]!.data).not.toHaveProperty('cacheRead');
-    // 对照：不携窗 → 回落配置槽 fallbackWindowTokens → below 不落账
+    // 对照：不携窗 → 回落配置槽 fallbackWindowTokens（200K）→ below 不落账
     const control = makeRig();
-    const controlLog = sixTurnLog('s-est-ctl');
+    const controlLog = makeLargeLog('s-est-ctl');
     control.service.handleRunSettled({ log: controlLog });
     await control.service.drain();
     expect(controlLog.events().some((event) => event.type.startsWith('compaction/'))).toBe(false);

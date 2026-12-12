@@ -16,6 +16,7 @@ import {
   splitCharCounts,
 } from '../session/index.js';
 import type { CompactionConfig, SegmentPlan, SegmentRange, ThresholdBasis } from './types.js';
+import { DEFAULT_EFFECTIVE_MAX_TOKENS, MIN_COMPACTION_WINDOW_TOKENS } from './types.js';
 import { stripCcrSection } from './ccr.js';
 
 /** 摘要载体前缀（防注入标记：模型可辨框架文本与用户话语；提取前次摘要时剥除） */
@@ -64,17 +65,203 @@ export function estimateTokensOf(counts: ProjectedCharCounts): number {
   return Math.ceil(counts.han * HAN_CHARS_PER_TOKEN + counts.other / 4);
 }
 
+/** 图片整块估算 token（②1 批估算器扩尺项——05 §2.1「比较量」段：图片整块 1_000 token / 图） */
+export const IMAGE_TOKEN_ESTIMATE = 1_000;
+
+/** 六窗期望表锁用常量：输出预留按窗比例封顶（40%）与滚动预留下限封顶比例（25%）、摘要输出预留封顶（15%）、安全余量封顶（2%） */
+export const OUTPUT_RESERVE_WINDOW_RATIO = 0.4;
+export const RESERVE_MIN_WINDOW_RATIO = 0.25;
+export const SUMMARY_OUTPUT_WINDOW_RATIO = 0.15;
+export const SAFETY_MARGIN_WINDOW_RATIO = 0.02;
+
+/** 投影消息内图片块计数（image / image-ref 内容块——附件图文与工具图片输出同计；估算器扩尺项） */
+export function imageCountOf(messages: readonly ProjectedMessage[]): number {
+  let count = 0;
+  for (const message of messages) {
+    const blocks = message.type === 'toolResult' ? message.output : message.content;
+    if (!Array.isArray(blocks)) continue;
+    for (const block of blocks as readonly unknown[]) {
+      if (typeof block !== 'object' || block === null) continue;
+      const type = (block as { type?: unknown }).type;
+      if (type === 'image' || type === 'image-ref') count += 1;
+    }
+  }
+  return count;
+}
+
 /**
- * 阈值判定：真 token 计量主判，投影字符数仅作无真值时的保守兜底（估算换算
- * estimateTokensOf——汉字 / 其余分道；换算不稳定，真值可用时不猜）。
- * 返回 fire（是否触发）+ basis 三件（阈值路落 compaction/start 的判据快照）。
- *
- * 真值比较量 = **在窗四桶全和**（05 篇 §2.1 阈值段 2026-12-05 批注【批 A·①】——
- * 调用方以契约面 `inWindowTokensOf` 求和后传入；修前只比 `input` 单桶：pi-ai
- * 归一化后 input 不含缓存两桶，缓存命中越高判阈看到的数越小、100% 命中时
- * input = 0——「底栏满格仍不触发」即此缝）。判据式 `在窗全和 / 生效窗口 ≥
- * thresholdRatio`——原始窗口比，与呈现的百分比换算（12K 基线剩余率）分账：
- * 同已用值、同窗口值，百分比不进判阈（主控裁定注读法甲）。
+ * 估算安全系数与扩尺两件的乘加单源（估算路全量与锚后边际共用）：
+ * base = 分道估算 + 图片整块 × 1_000 + 锚后新增工具定义 token；乘 estimateSafetyFactor 后上取整。
+ */
+export function estimateScaled(
+  counts: ProjectedCharCounts,
+  imageCount: number,
+  extraToolTokens: number,
+  config: Pick<CompactionConfig, 'estimateSafetyFactor'>,
+): number {
+  const base = estimateTokensOf(counts) + imageCount * IMAGE_TOKEN_ESTIMATE + Math.max(0, Math.floor(extraToolTokens));
+  return Math.ceil(base * config.estimateSafetyFactor);
+}
+
+/**
+ * 触发双条件公式组（05 §2.1「触发双条件」段单源——各分项一律整数 floor 截断）。
+ * W = effectiveWindow；生效 maxTokens = 渠道声明解析值（按模型覆盖 > 渠道级 > 占位 8_192）。
+ */
+export function computeTriggerPoint(input: {
+  readonly effectiveWindow: number;
+  readonly config: CompactionConfig;
+  readonly effectiveMaxTokens?: number;
+}): {
+  readonly ratioLimit: number;
+  readonly capacityLimit: number;
+  readonly triggerAt: number;
+  readonly outputReserve: number;
+  readonly summaryOutputTokens: number;
+  readonly safetyMarginTokens: number;
+  readonly reserveTokens: number;
+} {
+  const W = Math.max(0, Math.floor(input.effectiveWindow));
+  const cfg = input.config;
+  const maxTokens =
+    input.effectiveMaxTokens !== undefined && Number.isFinite(input.effectiveMaxTokens) && input.effectiveMaxTokens > 0
+      ? Math.floor(input.effectiveMaxTokens)
+      : DEFAULT_EFFECTIVE_MAX_TOKENS;
+  const ratioLimit = Math.floor(W * cfg.thresholdRatio);
+  const outputReserve = Math.min(maxTokens, Math.floor(W * OUTPUT_RESERVE_WINDOW_RATIO));
+  const summaryOutputTokens = Math.min(
+    Math.floor(cfg.summaryOutputTokens),
+    Math.floor(W * SUMMARY_OUTPUT_WINDOW_RATIO),
+  );
+  const safetyMarginTokens = Math.min(Math.floor(cfg.safetyMarginTokens), Math.floor(W * SAFETY_MARGIN_WINDOW_RATIO));
+  const reserveMinEffective = Math.min(Math.floor(cfg.reserveMinTokens), Math.floor(W * RESERVE_MIN_WINDOW_RATIO));
+  const reserveTokens = Math.max(Math.floor(W * cfg.reserveRatio), reserveMinEffective);
+  const capacityLimit = W - reserveTokens - outputReserve - summaryOutputTokens - safetyMarginTokens;
+  const triggerAt = Math.max(Math.floor(W * cfg.triggerFloorRatio), Math.min(ratioLimit, capacityLimit));
+  return {
+    ratioLimit,
+    capacityLimit,
+    triggerAt,
+    outputReserve,
+    summaryOutputTokens,
+    safetyMarginTokens,
+    reserveTokens,
+  };
+}
+
+/**
+ * 窗口护栏（05 §2.1 ②1 批）：四类预留合计 ≥ 窗（capacityLimit ≤ 0）或生效窗口 < 12_000
+ * ——窗口小到无法安全压缩，阈值路显式跳过（调用方出一次 warn，不落 start / skip 词）。
+ */
+export function windowGuardBlocked(point: { capacityLimit: number }, effectiveWindow: number): boolean {
+  return point.capacityLimit <= 0 || effectiveWindow < MIN_COMPACTION_WINDOW_TOKENS;
+}
+
+/**
+ * 锚后新增工具定义 token 估算（②1 批估算器扩尺项——05 §2.1「比较量」段）：
+ * 比较锚点之前最近一条 request/header 的 toolSchemas 与锚点之后末条 request/header 的
+ * toolSchemas——按稳定指纹（优先 name、无 name 按序列化文本）识别锚后新增的工具定义与
+ * 同名工具 schema 扩容净增量：新工具按整条序列化分道估算，同名旧工具扩容按 token 净增量
+ * `max(0, afterTokens - beforeTokens)` 计入。锚点缺席或锚后无新 request/header 或零新增 = 0。纯函数。
+ */
+export function addedToolSchemaTokensOf(events: readonly SessionEvent[], anchorSeq: number | undefined): number {
+  if (anchorSeq === undefined) return 0;
+  let beforeSchemas: readonly unknown[] | undefined;
+  let afterSchemas: readonly unknown[] | undefined;
+  for (const event of events) {
+    if (event.type !== 'request/header') continue;
+    const data = event.data as { toolSchemas?: unknown } | null;
+    if (data === null || typeof data !== 'object' || !Array.isArray(data.toolSchemas)) continue;
+    if (event.seq <= anchorSeq) beforeSchemas = data.toolSchemas;
+    else afterSchemas = data.toolSchemas;
+  }
+  if (afterSchemas === undefined || afterSchemas.length === 0) return 0;
+  const keyOf = (schema: unknown): string => {
+    if (typeof schema === 'object' && schema !== null && typeof (schema as { name?: unknown }).name === 'string') {
+      return `name:${(schema as { name: string }).name}`;
+    }
+    return `json:${JSON.stringify(schema)}`;
+  };
+  const beforeTokensByKey = new Map<string, number>();
+  for (const schema of beforeSchemas ?? []) {
+    const key = keyOf(schema);
+    const tokens = estimateTokensOf(splitCharCounts(JSON.stringify(schema)));
+    beforeTokensByKey.set(key, Math.max(beforeTokensByKey.get(key) ?? 0, tokens));
+  }
+  let addedTokens = 0;
+  const newSchemas: unknown[] = [];
+  for (const schema of afterSchemas) {
+    const key = keyOf(schema);
+    const prev = beforeTokensByKey.get(key);
+    if (prev === undefined) {
+      newSchemas.push(schema);
+    } else {
+      const next = estimateTokensOf(splitCharCounts(JSON.stringify(schema)));
+      if (next > prev) addedTokens += next - prev;
+    }
+  }
+  if (newSchemas.length > 0) {
+    addedTokens += estimateTokensOf(splitCharCounts(JSON.stringify(newSchemas)));
+  }
+  return addedTokens;
+}
+
+/**
+ * 降级路「最旧一个完整可遮 turn」区间提取（05 §2.1 ②1 批「连续 8 次失败 → 降级路」）：
+ * 按序遍历规划案各区间 `plan.ranges`，跳过仅含 `source:'compaction'` 摘要载体的纯载体段
+ * （块首段 `[compaction/start, carrier]` / 单点段——降级不得仅销毁前次摘要载体而不释放
+ * 任何真实对话 turn）。在首个含真实非载体消息的段中，取首个满足「含 ≥ 1 条非载体投影
+ * 消息、不含摘要载体且不切 tool 配对」的 `turn/end`，终点经 `guardEndAgainstBlockHead`
+ * 以 `bound = event.seq` 守卫（只进到紧随块首前一位的零投影尾，绝不越过块首把前次摘要
+ * 载体吞入空降级占位而销毁前史摘要）。若全部区间均无合法真实 turn（纯载体段或空段）
+ * 返回 null（调用方判降级不可执行并停机告警）。纯函数。
+ */
+export function oldestTurnRangeOf(
+  plan: Pick<SegmentPlan, 'ranges'>,
+  events: readonly SessionEvent[],
+  messages: readonly ProjectedMessage[],
+): SegmentRange | null {
+  const realCountIn = (start: number, end: number): number => {
+    let count = 0;
+    for (const message of messages) {
+      if (message.seq > end) break;
+      if (message.seq >= start && !isSummaryCarrier(message)) count += 1;
+    }
+    return count;
+  };
+  const hasCarrierIn = (start: number, end: number): boolean => {
+    for (const message of messages) {
+      if (message.seq > end) break;
+      if (message.seq >= start && isSummaryCarrier(message)) return true;
+    }
+    return false;
+  };
+
+  for (const range of plan.ranges) {
+    if (realCountIn(range.start, range.end) < 1) continue; // 跳过纯载体块首段 / 单点段
+    for (const event of events) {
+      if (event.seq < range.start || event.type !== 'turn/end') continue;
+      if (event.seq > range.end) break;
+      if (realCountIn(range.start, event.seq) < 1) continue;
+      if (endCutsToolPairing(event.seq, events)) continue;
+      // bound = event.seq：遇紧随块首时最多推进到块首前一位（零投影尾），绝不吞入前次摘要载体
+      const guarded = Math.min(guardEndAgainstBlockHead(events, event.seq, event.seq), range.end);
+      if (guarded >= range.start && realCountIn(range.start, guarded) >= 1 && !hasCarrierIn(range.start, guarded)) {
+        return { start: range.start, end: guarded };
+      }
+    }
+    // 该段内无符合条件的 turn/end：仅当整段不含摘要载体且含真实消息时取整段（单 turn / 合成形）
+    if (!hasCarrierIn(range.start, range.end)) {
+      return { start: range.start, end: range.end };
+    }
+  }
+  return null;
+}
+
+/**
+ * 阈值判定（05 §2.1「触发双条件」段——②1 批判据换文）：判据式 `estTokens >= triggerAt`。
+ * usage 路 estTokens = anchorTokens + trailingTokens（锚后边际）；estimate 路 = 全投影估算
+ * （分道 + 图片整块 + 锚后新增工具定义）× estimateSafetyFactor。返回 fire + basis 十二件
+ * （阈值路落 compaction/start 的判据快照）。入队判定与锁内复评同式同源。
  */
 export function evaluateThreshold(input: {
   /** 主 loop 真 token 笔——在窗四桶全和（null = 无真值——兜底路） */
@@ -83,19 +270,68 @@ export function evaluateThreshold(input: {
   contextWindow?: number;
   /** 投影字符双道计数（log.projectedCharCounts()——兜底路换算源；批 C·④ 分道） */
   projectedChars: ProjectedCharCounts;
+  /** 锚后边际估算 token（usage 路：采用笔之后全部投影消息分道估算〔含图片整块与锚后新增工具定义〕已乘安全系数；由调用方按采用笔 seq 切分投影后供入） */
+  trailingTokens?: number;
+  /** estimate 路扩尺件：投影内图片块数（usage 路不取——图片计入锚后边际） */
+  imageCount?: number;
+  /** 锚后新增工具定义 token（估算器扩尺项——两路均可供；已随 trailingTokens 计入者不重复供） */
+  extraToolTokens?: number;
+  /** 生效 maxTokens（渠道声明解析值；缺席回落占位 8_192） */
+  effectiveMaxTokens?: number;
   config: CompactionConfig;
 }): (ThresholdBasis & { fire: boolean }) | null {
   // 无真值且投影为零（空会话）——无从判阈，null = 不触发也无判据可记
-  if (input.usageTokens === null && input.projectedChars.han === 0 && input.projectedChars.other === 0) return null;
+  if (
+    input.usageTokens === null &&
+    input.projectedChars.han === 0 &&
+    input.projectedChars.other === 0 &&
+    (input.imageCount ?? 0) === 0 &&
+    (input.extraToolTokens ?? 0) <= 0
+  ) {
+    return null;
+  }
   const effectiveWindow = input.contextWindow ?? input.config.fallbackWindowTokens;
   if (effectiveWindow <= 0) return null; // 防御：非正窗口无从比较
-  // 真值可用时不猜——估算仅兜底（汉字 × 0.6 + 其余 / 4——批 C·④ 分道换算）
-  const estTokens = input.usageTokens !== null ? input.usageTokens : estimateTokensOf(input.projectedChars);
-  return {
-    basis: input.usageTokens !== null ? 'usage' : 'estimate',
-    estTokens,
+  const point = computeTriggerPoint({
     effectiveWindow,
-    fire: estTokens / effectiveWindow >= input.config.thresholdRatio,
+    config: input.config,
+    ...(input.effectiveMaxTokens !== undefined ? { effectiveMaxTokens: input.effectiveMaxTokens } : {}),
+  });
+  // 真值可用时不猜——估算仅兜底（汉字 × 0.6 + 其余 / 4——批 C·④ 分道换算 + ②1 扩尺两件）
+  const shared = {
+    estTokens: 0,
+    effectiveWindow,
+    ratioLimit: point.ratioLimit,
+    capacityLimit: point.capacityLimit,
+    triggerAt: point.triggerAt,
+    outputReserve: point.outputReserve,
+    summaryOutputTokens: point.summaryOutputTokens,
+  };
+  if (input.usageTokens !== null) {
+    // usage 路：锚 + 锚后边际（锚 = 末条 assistant 四桶全和；锚后 = 其后全部投影估算 × 安全系数）
+    const trailingTokens = Math.max(0, Math.ceil(input.trailingTokens ?? 0));
+    const estTokens = input.usageTokens + trailingTokens;
+    return {
+      basis: 'usage',
+      ...shared,
+      estTokens,
+      anchorTokens: input.usageTokens,
+      trailingTokens,
+      fire: estTokens >= point.triggerAt,
+    };
+  }
+  // estimate 路：整个投影分道估算 × estimateSafetyFactor（扩尺两件并入后乘系数）
+  const estTokens = estimateScaled(
+    input.projectedChars,
+    input.imageCount ?? 0,
+    input.extraToolTokens ?? 0,
+    input.config,
+  );
+  return {
+    basis: 'estimate',
+    ...shared,
+    estTokens,
+    fire: estTokens >= point.triggerAt,
   };
 }
 

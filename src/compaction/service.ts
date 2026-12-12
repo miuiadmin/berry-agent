@@ -30,7 +30,8 @@
  * 事件的窗口以活体帧呈现。
  */
 import { inWindowTokensOf } from '../contracts/index.js';
-import type { ProjectedMessage, SessionLog } from '../session/index.js';
+import { splitCharCounts } from '../session/index.js';
+import type { ProjectedCharCounts, ProjectedMessage, SessionLog } from '../session/index.js';
 import type {
   BeforeCompactResult,
   CompactionConfig,
@@ -45,25 +46,36 @@ import type {
   SessionBeforeCompactInput,
   SummarizerFn,
   SummaryChannel,
+  SummaryCompleteOptions,
+  SummaryFinishReason,
+  SummaryQualityReason,
   ThresholdBasis,
   CompactionProgressEvent,
 } from './types.js';
-import { DEFAULT_COMPACTION_CONFIG } from './types.js';
+import { DEFAULT_COMPACTION_CONFIG, DEFAULT_EFFECTIVE_MAX_TOKENS } from './types.js';
 import {
+  addedToolSchemaTokensOf,
   buildSummaryPrompt,
   clipRangesToOuterBounds,
+  computeTriggerPoint,
   degradeImageRefsForMaterial,
   dropProjectionEmptyRanges,
+  estimateScaled,
   estimateTokensOf,
   evaluateThreshold,
+  imageCountOf,
   normalizeClippedRanges,
+  oldestTurnRangeOf,
+  planFromRange,
   planFromRanges,
   planSegment,
   prepareTranscript,
   previousSummaryText,
   SUMMARY_PREFIX,
   summaryBudgetFor,
+  SUMMARY_OUTPUT_WINDOW_RATIO,
   UNION_BUDGET_RATIO,
+  windowGuardBlocked,
   validateAdjustedRange,
   type CompactionReason,
 } from './policy.js';
@@ -88,6 +100,75 @@ interface SessionCompactionState {
    * 入口），任一入口先兑现——同会话至多一件（兑现先于该会话一切后续压缩动作）。
    */
   parked: ParkedCompaction | null;
+  /**
+   * 摘要连续失败计数（05 §2.1 ②1 批——进程内态，重启清零、不 durable）：阈值路与溢出
+   * 兜底路共享同一计数；成功一次或用户新输入重置；达 8 即达降级线。
+   */
+  summaryFailures: number;
+  /**
+   * 摘要失败冷却窗（以 run 结算拍计的剩余拍数；0 = 无冷却）：第 k 次连续失败后冷却
+   * min(2^(k−1), 8) 个 run。阈值路与溢出兜底路共享同一计数与冷却。
+   */
+  summaryCooldownRunsLeft: number;
+  /** 摘要失败冷却 warn 账（每窗至多一条——出窗复位） */
+  summaryCooldownWarned: boolean;
+  /** 降级不可执行后停止自动摘要尝试（真用户新输入落账后恢复） */
+  autoCompactionStopped: boolean;
+  /** 降级不可执行告警已落（每会话至多一条——05 §2.1 降级路段） */
+  degradeStopWarned: boolean;
+  /** 最近一次计入摘要失败时的末条真用户 user/message seq（-1 = 当时无；用于真用户新输入自动重置判定） */
+  failureWatermarkUserSeq: number;
+}
+
+/** 摘要失败降级线（连续失败达此数即走「强制截断最旧 turn」降级路——05 §2.1 ②1 批 Q3 默认执行） */
+const SUMMARY_FAILURE_DEGRADE_AT = 8;
+
+/** 摘要失败冷却拍数上限（指数退避 min(2^(k−1), 8) 的封顶——序列 1 / 2 / 4 / 8 / 8 …） */
+const SUMMARY_COOLDOWN_RUNS_CAP = 8;
+
+/** 过短拒长度下限（防小配置把阈值压得过低——05 §2.1 摘要质量闸 ③） */
+const SUMMARY_TOO_SHORT_FLOOR = 500;
+
+/** 宿主缺省算法五段标题（模板拒判据——命中不足一半即不中；nudge 重试一次） */
+const SUMMARY_SECTION_HEADINGS = ['任务概述', '关键决策', '未竟事项', '工具与文件痕迹', '下一步建议'] as const;
+
+/** nudge 重试时追加的格式提醒块（随本次在飞的第二次 complete 调用、不落 durable） */
+const SUMMARY_FORMAT_NUDGE =
+  '\n\n## 格式纠正（上一次产出未满足结构要求）\n请严格按五段结构重新输出摘要，每段以如下标题行开头：\n1. 任务概述：\n2. 关键决策：\n3. 未竟事项：\n4. 工具与文件痕迹：\n5. 下一步建议：\n只输出摘要正文，不要输出其他说明。';
+
+/**
+ * 摘要质量闸（05 §2.1「摘要质量闸」段——纯函数校验节点）：返回首个命中的拒收分型
+ * （undefined = 通过）。受查面：①空拒与③过短拒全算法路；②截断拒仅宿主通道
+ * （finishReason 位——SummarizerFn 无此位、契约不扩）；④模板拒仅宿主缺省算法。
+ */
+function summaryQualityReject(
+  text: string,
+  input: { finishReason?: SummaryFinishReason; summaryMinChars: number; checkFormat: boolean },
+): SummaryQualityReason | undefined {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return 'summary-empty';
+  if (input.finishReason === 'length') return 'summary-truncated';
+  if (trimmed.length < Math.max(SUMMARY_TOO_SHORT_FLOOR, Math.floor(input.summaryMinChars / 4))) {
+    return 'summary-too-short';
+  }
+  if (input.checkFormat) {
+    const hits = SUMMARY_SECTION_HEADINGS.filter((heading) => trimmed.includes(heading)).length;
+    if (hits < Math.ceil(SUMMARY_SECTION_HEADINGS.length / 2)) return 'summary-format';
+  }
+  return undefined;
+}
+
+/** 过短拒阈值（导出供回归锁断言——与 summaryQualityReject 同源） */
+export function summaryTooShortFloor(summaryMinChars: number): number {
+  return Math.max(SUMMARY_TOO_SHORT_FLOOR, Math.floor(summaryMinChars / 4));
+}
+
+/**
+ * 压缩失败 error 位取值（05 §1.1 compaction/end ②1 批注）：质量闸拒收取稳定四型分型串
+ * （观测面断言精确串）；其余失败维持人读收形（既有「产物超 maxChars × 2」与通道级失败不变）。
+ */
+function compactionErrorMessage(err: unknown): string {
+  return err instanceof SummaryQualityError ? err.message : String(err);
 }
 
 /**
@@ -179,6 +260,9 @@ class AlgoEmptyTextError extends Error {}
 /** 插件路产物超预算标记（05 §2.1 行为纪律三条之②——stage='rejected' 计三振，与空文本同族） */
 class AlgoOverrunError extends Error {}
 
+/** 摘要质量闸拒收（05 §2.1 ②1 批——四型分型串；message 即稳定分型串，落 compaction/end.error） */
+class SummaryQualityError extends Error {}
+
 /** 组装选项（host 装配面） */
 export interface CompactionServiceOptions {
   /** 摘要通道（complete 单发注入；缺省缺席——阈值路停用、溢出面恒报 failed） */
@@ -248,6 +332,13 @@ export interface CompactionServiceOptions {
    * 本路无窗可取的显式缺席——回落、不 warn。
    */
   readonly contextWindowOf?: (log: SessionLog, path: 'threshold' | 'overflow' | 'manual') => number | undefined;
+  /**
+   * 生效 maxTokens 取值器（②1 批——04 §5「摘要请求的输出预算覆盖例外」与 05 §2.1 触发公式组
+   * 「输出预留」件的供数位）：返回会话当前模型的渠道声明输出上限解析值（按模型覆盖 > 渠道级 >
+   * 占位 8_192）；缺席 = 无声明信息（输出预留回落占位 8_192、摘要请求预算仅按窗封顶）。
+   * host 装配注入；异常/坏值视同缺席。入参路别同 contextWindowOf（溢出路取触发请求的实录模型）。
+   */
+  readonly effectiveMaxTokensOf?: (log: SessionLog, path: 'threshold' | 'overflow' | 'manual') => number | undefined;
   /** 时钟注入（缺省 Date.now——测试假钟面） */
   readonly now?: () => number;
   /** 失败可观测面（缺省 stderr 直写；装配根接 logger.warn） */
@@ -272,7 +363,7 @@ function appendFallback(
 
 /**
  * obs-b 五门 skip 统一落账形（05 §1.1 compaction/skip + §2.1 判序定形注）：
- * fire 而被门挡才落（below 恒不落）；basis 五件 = fire 判据快照（与 start
+ * fire 而被门挡才落（below 恒不落）；basis 十二件（②1 批扩形）= fire 判据快照（与 start
  * 同律——触发时刻判据素材）；remainMs 仅 cooldown 门随行（窗余值）；五门
  * 均不动冷却锚（skip 非 completed——下轮触发照常参与判阈）。
  */
@@ -350,6 +441,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
   const idleStatesCap = options.idleStatesCap ?? IDLE_STATES_CAP;
   const isBusy = options.isBusy;
   const contextWindowOf = options.contextWindowOf;
+  const effectiveMaxTokensOf = options.effectiveMaxTokensOf;
   const now = options.now ?? Date.now;
   const warn = options.warn ?? ((message: string) => process.stderr.write(`${message}\n`));
   // 配置晚绑定：getConfig seam 优先（U4 配置槽）；缺省 = 装配时常量合并。装配覆盖
@@ -410,12 +502,24 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         for (const [key, value] of states) {
           if (states.size < idleStatesCap) break;
           if (value.pending || value.manualQueued !== null || value.parked !== null) continue; // 在飞/排队/暂存态不逐
-          // 冷却窗内锚持态不逐（锚存续位保护——77 轮批注）
+          // 冷却窗内锚持态 / 摘要失败冷却与降级停机态不逐（锚存续位保护——77 轮批注 + ②1 批）
           if (value.lastCompactAt !== null && nowMs - value.lastCompactAt < cooldownMs) continue;
+          if (value.summaryFailures > 0 || value.summaryCooldownRunsLeft > 0 || value.autoCompactionStopped) continue;
           states.delete(key);
         }
       }
-      state = { lastCompactAt: null, pending: false, manualQueued: null, parked: null };
+      state = {
+        lastCompactAt: null,
+        pending: false,
+        manualQueued: null,
+        parked: null,
+        summaryFailures: 0,
+        summaryCooldownRunsLeft: 0,
+        summaryCooldownWarned: false,
+        autoCompactionStopped: false,
+        degradeStopWarned: false,
+        failureWatermarkUserSeq: -1,
+      };
       states.set(sessionId, state);
     }
     return state;
@@ -428,6 +532,141 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
    */
   function usageTokensOf(usage: RunUsageFact | undefined): number | null {
     return usage === undefined ? null : inWindowTokensOf(usage);
+  }
+
+  /**
+   * 真用户输入源白名单（与 persist/store.ts isRealUserSource / contracts EventSource 闭集同源）：
+   * 仅认缺省（旧日志/直调形）、'user' 与 'channel:*'；排除 compaction 载体以及 schedule /
+   * budget-extended / subagent-settled / subagent-approval-pending / plugin:* / session:* 等
+   * 一切无人值守机器注入源（防无人值守机器轮自动清零失败冷却与 8 次降级计数）。
+   */
+  function isRealUserSource(source: unknown): boolean {
+    return source === undefined || source === 'user' || (typeof source === 'string' && source.startsWith('channel:'));
+  }
+
+  /** 末条真用户 user/message 的 seq（仅认 isRealUserSource 白名单——排除机器注入与压缩载体）；无则 -1 */
+  function lastRealUserMessageSeq(log: SessionLog): number {
+    const events = log.events();
+    for (let i = events.length - 1; i >= 0; i--) {
+      const event = events[i]!;
+      if (event.type !== 'user/message') continue;
+      const data = event.data as { source?: unknown } | null;
+      const source = data !== null && typeof data === 'object' ? data.source : undefined;
+      if (!isRealUserSource(source)) continue;
+      return event.seq;
+    }
+    return -1;
+  }
+
+  /** 末条 compaction/surface 的 seq（无则 -1——用于判断排队期他路压缩是否已使压前 usage 过期） */
+  function lastCompactionSurfaceSeq(log: SessionLog): number {
+    const surfaces = log.eventsOfType('compaction/surface');
+    return surfaces.length > 0 ? surfaces[surfaces.length - 1]!.seq : -1;
+  }
+
+  /**
+   * 用户新输入重置（05 §2.1 ②1 批「摘要失败冷却与降级路」段）：自上次失败后若有真用户
+   * user/message 落账（仅认 isRealUserSource 白名单——非真用户机器注入源与压缩载体不计），
+   * 即重置失败计数、冷却拍数与停机态（自动摘要路恢复尝试；degradeStopWarned 维持每会话至多一条）。
+   */
+  function maybeResetOnRealUserInput(log: SessionLog): void {
+    const state = states.get(log.sessionId);
+    if (state === undefined) return;
+    if (state.summaryFailures === 0 && state.summaryCooldownRunsLeft === 0 && !state.autoCompactionStopped) return;
+    if (lastRealUserMessageSeq(log) <= state.failureWatermarkUserSeq) return;
+    state.summaryFailures = 0;
+    state.summaryCooldownRunsLeft = 0;
+    state.summaryCooldownWarned = false;
+    state.autoCompactionStopped = false;
+  }
+
+  /**
+   * 摘要步失败计入（05 §2.1 ②1 批「摘要失败冷却与降级路」段）：仅自动两路（threshold /
+   * overflow）喂入——手动路失败即时回执、不计入。连续失败计数 +1 并置冷却拍数
+   * min(2^(k−1), 8)；计数达 8 即达降级线、不再排冷却（紧接着走降级五步）。
+   * watermarkUserSeq = 本次压缩开工时的末条真用户 user/message seq（只增不退）：若上轮异步
+   * 阈值压缩在飞期间用户已发出新输入并触发新 run，该新输入晚于上轮开工水位，可在新 run
+   * 入口按「用户新输入重置」恢复尝试；无新用户输入时两自动路共享同一失败计数与冷却。
+   */
+  function noteSummaryFailure(log: SessionLog, reason: 'threshold' | 'overflow', watermarkUserSeq: number): void {
+    void reason; // 两自动路同账——参数仅供调用点自证射程（手动路不调）
+    const state = stateOf(log.sessionId);
+    state.summaryFailures += 1;
+    state.summaryCooldownWarned = false;
+    state.failureWatermarkUserSeq = Math.max(state.failureWatermarkUserSeq, watermarkUserSeq);
+    state.summaryCooldownRunsLeft =
+      state.summaryFailures >= SUMMARY_FAILURE_DEGRADE_AT
+        ? 0
+        : Math.min(2 ** (state.summaryFailures - 1), SUMMARY_COOLDOWN_RUNS_CAP);
+  }
+
+  /** 摘要成功一次即重置失败计数、冷却与停机态（降级成功 / 手动成功 / 暂存兑现成功同调） */
+  function noteSummarySuccess(log: SessionLog): void {
+    const state = states.get(log.sessionId);
+    if (state === undefined) return;
+    state.summaryFailures = 0;
+    state.summaryCooldownRunsLeft = 0;
+    state.summaryCooldownWarned = false;
+    state.autoCompactionStopped = false;
+  }
+
+  /** 降级不可执行 → 停止本会话自动摘要尝试并出一次告警（每会话至多一条） */
+  function stopAutoCompactionWithWarn(sessionId: string, why: string): void {
+    const state = stateOf(sessionId);
+    state.autoCompactionStopped = true;
+    state.summaryCooldownRunsLeft = 0;
+    if (state.degradeStopWarned) return;
+    state.degradeStopWarned = true;
+    warn(
+      `[COMPACTION_DEGRADE_STOPPED] ${sessionId}: 摘要连续失败达 ${SUMMARY_FAILURE_DEGRADE_AT} 次且降级不可执行（${why}）——停止自动摘要尝试，待用户新输入恢复`,
+    );
+  }
+
+  /**
+   * 降级路「强制截断最旧 turn」（05 §2.1 ②1 批——连续 8 次摘要失败后、接着的一次新的五步
+   * 执行）：不调摘要模型，从本次规划区间中取最旧的一个完整可遮 turn（oldestTurnRangeOf），
+   * 过正门干跑后以宿主固定占位 user/message（source='compaction'，writeCompaction 自动加
+   * SUMMARY_PREFIX 与 CCR 目录段）同步落账四件（start / 占位载体 / surface / end{completed}）。
+   * summarizer 记 'host'（闭集不扩）；降级成功即重置失败计数并推进冷却锚。
+   * 返回：'written' 同步落账成功 / 'deferred' 在飞静默期暂存 / 'unexecutable' 降级不可执行
+   * （无最旧完整 turn 或干跑不过）/ 'failed' 落账抛错（writeCompaction 已落 end{failed}）。
+   */
+  function degradeOldestTurn(
+    log: SessionLog,
+    plan: SegmentPlan,
+    basis: ThresholdBasis | undefined,
+    reason: 'threshold' | 'overflow',
+  ): 'written' | 'deferred' | 'unexecutable' | 'failed' {
+    const messages = log.projection();
+    const singleRange = oldestTurnRangeOf(plan, log.events(), messages);
+    if (singleRange === null) return 'unexecutable';
+    const degradePlan = planFromRange(singleRange.start, singleRange.end, messages);
+    if (degradePlan.occludedMessages < 1) return 'unexecutable';
+    if (gateRejectOf(log, degradePlan) !== undefined) return 'unexecutable';
+    // 注意：不带 SUMMARY_PREFIX——writeCompaction 统一拼前缀与 CCR 标记段（防双前缀）
+    const text =
+      `[降级占位] 摘要连续失败达 ${SUMMARY_FAILURE_DEGRADE_AT} 次——已按「强制截断最旧 turn」` +
+      `降级处理：本段未生成模型摘要，直接遮蔽最旧一个完整轮次（事件区间 seq ${degradePlan.start}–${degradePlan.end}，` +
+      `共 ${degradePlan.occludedMessages} 条消息 / ${degradePlan.occludedChars} 字符）。原文可经 ccr_retrieve 回取。`;
+    // 落账静默期律：阈值路在飞期落账破坏 timeline 活数组——走暂存，兑现时落账并重置计数
+    if (reason === 'threshold' && isBusy !== undefined && isBusy(log)) {
+      park(log.sessionId, { reason, plan: degradePlan, basis, text, summarizer: 'host' });
+      return 'deferred';
+    }
+    try {
+      writeCompaction(log, {
+        reason,
+        plan: degradePlan,
+        basis,
+        text,
+        summarizer: 'host',
+      });
+    } catch (err) {
+      warn(`[COMPACTION_DEGRADE_FAILED] ${log.sessionId}: 降级五步落账异常：${compactionErrorMessage(err)}`);
+      return 'failed'; // writeCompaction 已落 end-failed 闭段
+    }
+    noteSummarySuccess(log);
+    return 'written';
   }
 
   /**
@@ -523,34 +762,112 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         `[COMPACTION_MATERIAL_DEGRADED] ${log.sessionId}: stage=${material.stage} reason=${reason}（摘要素材超预算已降级——按序四级：工具结果截断保头 → 长文本消息截断保头 → 旧结果折叠 → 旧消息折叠〔先残余剥离、再折叠旧的非工具结果消息；级④只属溢出兜底路〕；重度溢出时防自救调用自身溢出）`,
       );
     }
-    const response = await channel!.complete(
-      {
-        prompt: buildSummaryPrompt({
-          occluded: material.messages,
-          previousSummary: previousSummaryText(log.events()),
-          maxChars,
-          // 补充指引（手动路 /compact 尾参——指引作用于摘要生成非区间规划；
-          // 空白视为缺席，自动两路恒 undefined）
-          ...(instructions !== undefined && instructions.trim().length > 0 ? { instructions } : {}),
-        }),
-        maxChars,
-        // 归因穿线（04 §5 单发计量批 mq）：压缩会话 id 供通道真身落 llm/usage——
-        // 「压缩本就是该会话的压缩」归因就近诚实
-        sessionId: log.sessionId,
-      },
-      // 增量回调（04 §3.7 2026-12-09 同日批注 ①——complete 第二参）：进度发射器在场才接
-      // （回调全文计长钳于本次调用预算 maxChars——与下方终值截断同尺）；seam 缺席形
-      // 通道零回调
-      progress === undefined ? undefined : { onProgress: (text) => progress.text(text, maxChars) },
-    );
-    // 空摘要 = 通道质量异常——按通道失败收口（把内容遮在空摘要后是静默信息丢失）
-    if (response.text.trim().length === 0) throw new Error('摘要通道返回空文本');
+    // 摘要请求输出预算（04 §5「摘要请求的输出预算覆盖例外」——②1 批）：min(摘要输出预留
+    // 生效值, 生效 maxTokens)；只作用于本摘要请求的 maxTokens 请求参数、不参与主请求预算核算
+    const maxTokens = summaryRequestMaxTokens(log, reason, windowTokens);
+    const basePrompt = buildSummaryPrompt({
+      occluded: material.messages,
+      previousSummary: previousSummaryText(log.events()),
+      maxChars,
+      // 补充指引（手动路 /compact 尾参——指引作用于摘要生成非区间规划；
+      // 空白视为缺席，自动两路恒 undefined）
+      ...(instructions !== undefined && instructions.trim().length > 0 ? { instructions } : {}),
+    });
+    // 增量回调（04 §3.7 2026-12-09 同日批注 ①——complete 第二参）：进度发射器在场才接
+    // （回调全文计长钳于本次调用预算 maxChars——与下方终值截断同尺）；seam 缺席形
+    // 通道零回调
+    const callOptions: SummaryCompleteOptions | undefined =
+      progress === undefined ? undefined : { onProgress: (text) => progress.text(text, maxChars) };
+    const cfg = getConfig();
+    let response = await callSummaryChannel(log, basePrompt, maxChars, maxTokens, callOptions);
+    // 摘要质量闸（05 §2.1 ②1 批——四拒；宿主通道四型全查）：①空 / ②截断 / ③过短 即拒；
+    // ④模板拒追加一次 nudge 重试（本次在飞的第二次 complete 调用、不落 durable、不入三振
+    // 计数），二次仍不中才落 summary-format
+    let rejected = summaryQualityReject(response.text, {
+      finishReason: response.finishReason ?? 'stop',
+      summaryMinChars: cfg.summaryMinChars,
+      checkFormat: false,
+    });
+    if (rejected === undefined) {
+      const formatOnly = summaryQualityReject(response.text, {
+        finishReason: 'stop',
+        summaryMinChars: cfg.summaryMinChars,
+        checkFormat: true,
+      });
+      if (formatOnly === 'summary-format') {
+        // nudge 重试：原 prompt 追加格式纠正块重发一次
+        response = await callSummaryChannel(log, basePrompt + SUMMARY_FORMAT_NUDGE, maxChars, maxTokens, callOptions);
+        rejected = summaryQualityReject(response.text, {
+          finishReason: response.finishReason ?? 'stop',
+          summaryMinChars: cfg.summaryMinChars,
+          checkFormat: true,
+        });
+      }
+    }
+    if (rejected !== undefined) throw new SummaryQualityError(rejected);
     // 显著超预算 = 通道质量异常同族——负收益压缩拒收（遮蔽量 < 摘要量时照常
-    // 落账即「压缩越压越长」，两倍线是容忍带而非许可带）
+    // 落账即「压缩越压越长」，两倍线是容忍带而非许可带）；维持人读收形不入四型串
     if (response.text.length > maxChars * 2) {
       throw new Error(`摘要产物超预算两倍（${response.text.length} > ${maxChars * 2} 字符）——按通道失败拒收`);
     }
     return response.text;
+  }
+
+  /**
+   * 摘要请求输出预算（04 §5 覆盖例外）：min(summaryOutputTokens(生效), 生效 maxTokens)。
+   * 生效 maxTokens 取值器缺席 / 抛错 / 坏值时回落占位 8_192（DEFAULT_EFFECTIVE_MAX_TOKENS——
+   * 与 computeTriggerPoint 触发公式组同源）。
+   */
+  function summaryRequestMaxTokens(log: SessionLog, reason: CompactionReason, windowTokens: number): number {
+    const cfg = getConfig();
+    const capped = Math.min(
+      Math.floor(cfg.summaryOutputTokens),
+      Math.floor(windowTokens * SUMMARY_OUTPUT_WINDOW_RATIO),
+    );
+    let effective: number | undefined;
+    if (effectiveMaxTokensOf !== undefined) {
+      const path = reason === 'threshold' ? 'threshold' : reason === 'overflow' ? 'overflow' : 'manual';
+      try {
+        effective = effectiveMaxTokensOf(log, path);
+      } catch (err) {
+        warn(
+          `[COMPACTION_MAX_TOKENS_UNRESOLVED] ${log.sessionId}: 生效输出上限取值器抛错——摘要请求预算回落占位值：${String(err)}`,
+        );
+      }
+    }
+    const resolvedMaxTokens =
+      effective !== undefined && Number.isFinite(effective) && effective > 0
+        ? Math.floor(effective)
+        : DEFAULT_EFFECTIVE_MAX_TOKENS;
+    return Math.max(1, Math.min(capped, resolvedMaxTokens));
+  }
+
+  /**
+   * 通道调用单点（nudge 重试同调）：异常原样上抛；返回 finishReason='error' 按通道失败收形
+   * （05 §2.1 / 04 §3.7 ②1 批注——同抛错落 compaction/end{failed}，不入四型质量串）。
+   */
+  async function callSummaryChannel(
+    log: SessionLog,
+    prompt: string,
+    maxChars: number,
+    maxTokens: number,
+    callOptions: SummaryCompleteOptions | undefined,
+  ): Promise<{ text: string; finishReason?: SummaryFinishReason }> {
+    const response = await channel!.complete(
+      {
+        prompt,
+        maxChars,
+        maxTokens,
+        // 归因穿线（04 §5 单发计量批 mq）：压缩会话 id 供通道真身落 llm/usage——
+        // 「压缩本就是该会话的压缩」归因就近诚实
+        sessionId: log.sessionId,
+      },
+      callOptions,
+    );
+    if (response.finishReason === 'error') {
+      throw new Error('摘要通道返回 finishReason=error——按通道失败收形');
+    }
+    return response;
   }
 
   /** 算法执行段预算帽（超时后原 promise 仍在跑——SummarizerFn 无 abort 面，产物弃用不采信） */
@@ -604,8 +921,12 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         }),
         algoTimeoutMs,
       );
-      // 空文本产物同宿主通道失败律（fiveStep 既有）——计入三振
+      // 空文本 / 过短产物同宿主通道失败律（fiveStep 既有）——计入三振（①空拒与③过短拒
+      // 全算法路：插件 ①③ 拒收按 rejected 落 fallback 计次，与空文本 / 超线产物同一计数机制）
       if (response.text.trim().length === 0) throw new AlgoEmptyTextError('插件算法返回空文本');
+      if (response.text.trim().length < summaryTooShortFloor(getConfig().summaryMinChars)) {
+        throw new AlgoEmptyTextError('插件算法产物过短（summary-too-short——低于过短拒阈值）');
+      }
       // 产物收益防线（行为纪律三条之②）全算法路执法：插件产物同查超线——
       // 防插件「照抄原文」式超长产物绕过预算（素材自治 ≠ 产物无界）
       if (response.text.length > maxChars * 2) {
@@ -660,7 +981,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
    */
   function writeCompaction(log: SessionLog, produced: ProducedCompaction): void {
     const { reason, plan, basis, text, summarizer } = produced;
-    // 步 1：压缩意图与判据快照（basis 五件仅阈值路落账——RP4 扩值含 cache 两桶）+ 归因位
+    // 步 1：压缩意图与判据快照（basis 十二件仅阈值路落账——②1 批扩形含公式组中间量与 cache 两桶）+ 归因位
     log.append('compaction/start', {
       reason,
       willRetry: reason === 'threshold',
@@ -784,6 +1105,7 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       return 'dropped';
     }
     state.lastCompactAt = now();
+    noteSummarySuccess(log);
     emitIfManual({
       outcome: 'compacted',
       occludedMessages: parked.plan.occludedMessages,
@@ -919,7 +1241,10 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         ...(basis ?? {}),
         summarizer: 'host',
       });
-      log.append('compaction/end', { reason: 'failed', error: String(err) });
+      log.append('compaction/end', {
+        reason: 'failed',
+        error: compactionErrorMessage(err),
+      });
       throw err;
     }
     if (reason !== 'overflow' && isBusy !== undefined && isBusy(log)) {
@@ -1057,8 +1382,9 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     } catch {
       return { outcome: 'failed' }; // fiveStep 已落 end-failed 闭段——诚实报败
     }
-    // 成功推进冷却锚（与溢出路同律——'nothing'/'failed' 分支已提前返回不动锚）
+    // 成功推进冷却锚并复位摘要失败计数（手动路失败不计入、成功一次即复位）
     stateOf(log.sessionId).lastCompactAt = now();
+    noteSummarySuccess(log);
     return { outcome: 'compacted', occludedMessages: plan.occludedMessages, occludedChars: plan.occludedChars };
   }
 
@@ -1162,33 +1488,125 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     return input.contextWindow ?? input.usage?.contextWindow;
   }
 
-  function runThresholdEvaluation(input: { log: SessionLog; usage?: RunUsageFact; contextWindow?: number }): void {
+  /**
+   * 窗口护栏 warn 账（05 §2.1 ②1 批）：每会话每窗口值至多一条——key = sessionId:window；
+   * 设进程级上限帽（FIFO 逐出最旧条目，防长跑 daemon 进程多会话下无界累积）。
+   */
+  const WINDOW_GUARD_WARN_CAP = 1_024;
+  const windowGuardWarned = new Set<string>();
+
+  function noteWindowGuardWarned(sessionId: string, windowTokens: number): void {
+    const key = `${sessionId}:${windowTokens}`;
+    if (windowGuardWarned.has(key)) return;
+    if (windowGuardWarned.size >= WINDOW_GUARD_WARN_CAP) {
+      const oldest = windowGuardWarned.values().next().value;
+      if (oldest !== undefined) windowGuardWarned.delete(oldest);
+    }
+    windowGuardWarned.add(key);
+    warn(
+      `[COMPACTION_WINDOW_GUARD] ${sessionId}: 生效窗口 ${windowTokens} 过小或四类预留合计已占满（capacityLimit ≤ 0）——无法安全压缩，阈值路跳过；请核对模型窗口与输出上限声明`,
+    );
+  }
+
+  /** 锚后投影消息的字符合计（usage 路 trailingTokens 素材——采用笔 seq 之后的全部投影消息） */
+  function trailingCharCounts(messages: readonly ProjectedMessage[], anchorSeq: number): ProjectedCharCounts {
+    let han = 0;
+    let other = 0;
+    for (const message of messages) {
+      if (message.seq <= anchorSeq) continue;
+      const counts = splitCharCounts(JSON.stringify(message));
+      han += counts.han;
+      other += counts.other;
+    }
+    return { han, other };
+  }
+
+  /**
+   * 生效 maxTokens 取值（②1 批——触发公式组「输出预留」件供数）：供笔显式位优先，缺席回落
+   * 装配缝取值器（抛错 / 坏值视同缺席 → 占位 8_192，由 computeTriggerPoint 回落）。
+   */
+  function effectiveMaxTokensValue(
+    log: SessionLog,
+    supplied?: number,
+    path: 'threshold' | 'overflow' | 'manual' = 'threshold',
+  ): number | undefined {
+    if (supplied !== undefined && Number.isFinite(supplied) && supplied > 0) return supplied;
+    if (effectiveMaxTokensOf === undefined) return undefined;
+    try {
+      const value = effectiveMaxTokensOf(log, path);
+      return value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined;
+    } catch (err) {
+      warn(
+        `[COMPACTION_MAX_TOKENS_UNRESOLVED] ${log.sessionId}: 生效输出上限取值器抛错——输出预留回落占位值：${String(err)}`,
+      );
+      return undefined;
+    }
+  }
+
+  function runThresholdEvaluation(input: {
+    log: SessionLog;
+    usage?: RunUsageFact;
+    contextWindow?: number;
+    maxTokens?: number;
+    extraToolTokens?: number;
+  }): void {
+    // 用户新输入重置（05 §2.1 ②1 批——先于停机 / 冷却门检查：本拍前若有真用户 user/message
+    // 落账即恢复自动摘要尝试、清计数与冷却；非真用户机器注入源与压缩载体不计）
+    maybeResetOnRealUserInput(input.log);
+    if (states.get(input.log.sessionId)?.autoCompactionStopped === true) return;
     // —— obs-b 判序定形（05 §2.1）：阈值评估先行（纯函数零副作用）——
-    //    below 不落任何账（判据素材可后算，不为 below 防 durable 膨胀落
-    //    skip）；fire 而被门挡才落 compaction/skip（五门词 05 §1.1）。
-    // 判阈双源：真 token 主判、投影字符兜底（批 C·④ 分道换算：汉字 × 0.6 + 其余 / 4）。
-    // 真值比较量 = 在窗四桶
-    // 全和（05 §2.1 阈值段 2026-12-05 批注【批 A·①】——修前只比 input 单桶：
-    // pi-ai 归一化后 input 不含缓存两桶，缓存命中高时判阈看到的数远小于底栏读数）
+    //    below 不落任何账；fire 而被门挡才落 compaction/skip（五门词 05 §1.1）。
+    // 判阈双源（②1 批 estTokens 换形）：usage 路 = 锚 + 锚后边际；estimate 路 = 全投影估算 × 安全系数。
     const cfg = getConfig();
     // 生效窗口（装配缝）：阈值路 = 判阈同一窗口（供笔携窗优先、缺席回落装配缝 / 配置槽）——
     // 并集预算 U 与降级序判据预算同取此窗
     const windowTokens = windowOf(input.log, 'threshold', denominatorOf(input));
+    const usageTokens = usageTokensOf(input.usage);
+    const anchorSeq = input.usage?.anchorSeq;
+    const projection = input.log.projection();
+    const addedTools = usageTokens !== null ? addedToolSchemaTokensOf(input.log.events(), anchorSeq) : 0;
+    const trailingExtraTools = (input.extraToolTokens ?? 0) + addedTools;
+    // 锚后边际：采用笔之后全部投影消息（含图片整块 1_000/图 + 锚后新增工具定义）× 安全系数；
+    // 无 anchorSeq 时若显式供入 extraToolTokens 亦经 estimateScaled 折算为边际
+    const trailingTokens =
+      usageTokens !== null && (anchorSeq !== undefined || trailingExtraTools > 0)
+        ? estimateScaled(
+            anchorSeq !== undefined ? trailingCharCounts(projection, anchorSeq) : { han: 0, other: 0 },
+            anchorSeq !== undefined ? imageCountOf(projection.filter((message) => message.seq > anchorSeq)) : 0,
+            trailingExtraTools,
+            cfg,
+          )
+        : undefined;
+    const effectiveMaxTokens = effectiveMaxTokensValue(input.log, input.maxTokens, 'threshold');
     const verdict = evaluateThreshold({
-      usageTokens: usageTokensOf(input.usage),
+      usageTokens,
       contextWindow: windowTokens,
       projectedChars: input.log.projectedCharCounts(),
+      ...(trailingTokens !== undefined ? { trailingTokens } : {}),
+      imageCount: usageTokens !== null ? 0 : imageCountOf(projection),
+      extraToolTokens: usageTokens !== null ? 0 : input.extraToolTokens,
+      ...(effectiveMaxTokens !== undefined ? { effectiveMaxTokens } : {}),
       config: cfg,
     });
-    if (verdict === null || !verdict.fire) return;
-    // basis 五件（RP4 扩值）：fire 判据快照——触发时刻判据素材（与 start
-    // 同律；estTokens = 在窗四桶全和〔usage 路〕或分道估算值〔estimate 路〕，
-    // effectiveWindow = 目录窗口或回退窗口；cache 两桶从主 loop 真值笔同笔
-    // 透传——全和中的缓存占比，estimate 兜底路恒缺省不落）
+    if (verdict === null) return;
+    // 窗口护栏（05 §2.1 ②1 批——先于 fire 判定：capacityLimit ≤ 0 或 W < 12_000 时窗口小到
+    // 无法安全压缩，阈值路显式跳过并出一次 warn〔每会话每窗口值至多一条〕，不落 start / skip 词；
+    // 溢出兜底路不受影响）
+    if (windowGuardBlocked(verdict, verdict.effectiveWindow)) {
+      if ((states.get(input.log.sessionId)?.summaryFailures ?? 0) >= SUMMARY_FAILURE_DEGRADE_AT) {
+        stopAutoCompactionWithWarn(input.log.sessionId, `窗口护栏阻断（W=${verdict.effectiveWindow}）`);
+      } else {
+        noteWindowGuardWarned(input.log.sessionId, verdict.effectiveWindow);
+      }
+      return;
+    }
+    if (!verdict.fire) return;
+    // basis 十二件（②1 批扩形）：fire 判据快照——触发时刻判据素材（与 start / skip 同律；
+    // 剥离 fire 布尔位——只落 ThresholdBasis 十二件；cache 两桶从主 loop 真值笔同笔透传，
+    // estimate 兜底路恒缺省不落）
+    const { fire: _fire, ...basisFields } = verdict;
     const basis: ThresholdBasis = {
-      basis: verdict.basis,
-      estTokens: verdict.estTokens,
-      effectiveWindow: verdict.effectiveWindow,
+      ...basisFields,
       ...(input.usage?.cacheRead !== undefined ? { cacheRead: input.usage.cacheRead } : {}),
       ...(input.usage?.cacheWrite !== undefined ? { cacheWrite: input.usage.cacheWrite } : {}),
     };
@@ -1208,29 +1626,96 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
       appendSkip(input.log, 'pending', basis);
       return;
     }
-    // 门③ cooldown：冷却窗挡（判据与 policy.inCooldown 同式就地展开——
-    // remainMs 窗余值需要差值，单一 now() 采样点保证两值同账。2026-09-13
-    // 复盘发现 ⑰：修前判据与余值各采一次——挂钟跨采样推进可出负余值
-    // （判据说「窗内」而回执窗余为负，不同账），就此单采样）
+    // 门③ cooldown：冷却窗挡（判据与 policy.inCooldown 同式就地展开——单一 now() 采样点
+    // 保证判据与余值同账，2026-09-13 复盘发现 ⑰）
     const nowMs = now();
-    if (state.lastCompactAt !== null && nowMs - state.lastCompactAt < cfg.cooldownMs) {
-      appendSkip(input.log, 'cooldown', basis, cfg.cooldownMs - (nowMs - state.lastCompactAt));
+    const debounceCooldownLeft =
+      state.lastCompactAt !== null ? Math.max(0, cfg.cooldownMs - (nowMs - state.lastCompactAt)) : 0;
+    // 摘要失败冷却（②1 批——阈值路与溢出路共享同一计数与冷却；防「摘要失败 → 下轮又压 →
+    // 再失败」死循环）：冷却拍数余量 > 0 即窗内，复用既有 cooldown 门（五门闭集不扩）；
+    // remainMs 取防抖冷却与摘要失败冷却两源余量的较大者；每窗至多一条 warn（不刷屏）。
+    if (state.summaryCooldownRunsLeft > 0) {
+      const summaryCooldownRemainMs = Math.max(1, state.summaryCooldownRunsLeft * cfg.cooldownMs);
+      state.summaryCooldownRunsLeft -= 1;
+      if (!state.summaryCooldownWarned) {
+        state.summaryCooldownWarned = true;
+        warn(
+          `[COMPACTION_SUMMARY_COOLDOWN] ${input.log.sessionId}: 摘要连续失败 ${state.summaryFailures} 次——冷却窗内跳过摘要步（本次跳过后余 ${state.summaryCooldownRunsLeft} 个结算拍）`,
+        );
+      }
+      appendSkip(input.log, 'cooldown', basis, Math.max(debounceCooldownLeft, summaryCooldownRemainMs));
+      return;
+    }
+    state.summaryCooldownWarned = false;
+    if (debounceCooldownLeft > 0) {
+      appendSkip(input.log, 'cooldown', basis, debounceCooldownLeft);
       return;
     }
     state.pending = true;
+    // 采下本次阈值任务开工时的真用户消息水位与已落遮蔽水位（排队期他路压缩落 surface 后，压前 usage 过期）
+    const startUserSeq = lastRealUserMessageSeq(input.log);
+    const surfaceSeqAtEntry = lastCompactionSurfaceSeq(input.log);
     // fire-and-forget：排队体内部全收口（不外抛）；冷却锚只在成功时推进
     void enqueue(async () => {
       try {
-        // 锁内复评（幻影触发闸）：全局串行链排队期间判据面可能已变（投影
-        // 被他路压缩改写 / 配置槽翻值）；原 usage 笔不重放——真 token 计量
-        // 是请求事实非投影派生，token-basis 复评不受投影影响
+        // 排队期间若有真用户新输入落账，复位失败/冷却/停机态
+        maybeResetOnRealUserInput(input.log);
+        if (state.autoCompactionStopped) return;
+        // 锁内复评（幻影触发闸）：全局串行链排队期间判据面可能已变（投影被他路压缩
+        // 改写 / 配置槽翻值）；现取 lockConfig 与 lockEffectiveMaxTokens。
+        // 窗口取值严守批 E 既定契约（单次触发只咨询 contextWindowOf 一次，避免重复 warn）：
+        // 仅当供笔与装配缝皆缺席（回落配置槽形）时在锁内重读 lockConfig.fallbackWindowTokens。
+        // 若排队期间已有新 compaction/surface 落账（或晚于采用笔 anchorSeq），压前 usage 读数
+        // 已失效（05 §2.1 回溯界律）——退回按锁内新投影走 estimate 路复评，避免重复压缩。
+        const lockConfig = getConfig();
+        const lockWindowTokens =
+          denominatorOf(input) === undefined && contextWindowOf === undefined
+            ? typeof lockConfig.fallbackWindowTokens === 'number' &&
+              Number.isFinite(lockConfig.fallbackWindowTokens) &&
+              lockConfig.fallbackWindowTokens > 0
+              ? lockConfig.fallbackWindowTokens
+              : DEFAULT_COMPACTION_CONFIG.fallbackWindowTokens
+            : windowTokens;
+        const lockEffectiveMaxTokens = effectiveMaxTokensValue(input.log, input.maxTokens, 'threshold');
+        const lockProjection = input.log.projection();
+        const surfaceSeqNow = lastCompactionSurfaceSeq(input.log);
+        const usageStale =
+          surfaceSeqNow !== surfaceSeqAtEntry || (anchorSeq !== undefined && surfaceSeqNow > anchorSeq);
+        const lockUsageTokens = usageStale ? null : usageTokens;
+        const lockAddedTools = lockUsageTokens !== null ? addedToolSchemaTokensOf(input.log.events(), anchorSeq) : 0;
+        const lockExtraTools = (input.extraToolTokens ?? 0) + lockAddedTools;
+        const lockTrailing =
+          lockUsageTokens !== null && (anchorSeq !== undefined || lockExtraTools > 0)
+            ? estimateScaled(
+                anchorSeq !== undefined ? trailingCharCounts(lockProjection, anchorSeq) : { han: 0, other: 0 },
+                anchorSeq !== undefined ? imageCountOf(lockProjection.filter((message) => message.seq > anchorSeq)) : 0,
+                lockExtraTools,
+                lockConfig,
+              )
+            : undefined;
         const freshVerdict = evaluateThreshold({
-          usageTokens: usageTokensOf(input.usage),
-          contextWindow: windowTokens,
+          usageTokens: lockUsageTokens,
+          contextWindow: lockWindowTokens,
           projectedChars: input.log.projectedCharCounts(),
-          config: getConfig(),
+          ...(lockTrailing !== undefined ? { trailingTokens: lockTrailing } : {}),
+          imageCount: lockUsageTokens !== null ? 0 : imageCountOf(lockProjection),
+          extraToolTokens: lockUsageTokens !== null ? 0 : input.extraToolTokens,
+          ...(lockEffectiveMaxTokens !== undefined ? { effectiveMaxTokens: lockEffectiveMaxTokens } : {}),
+          config: lockConfig,
         });
-        if (freshVerdict === null || !freshVerdict.fire) {
+        if (freshVerdict === null) {
+          appendSkip(input.log, 'retracted', basis);
+          return;
+        }
+        if (windowGuardBlocked(freshVerdict, freshVerdict.effectiveWindow)) {
+          if (state.summaryFailures >= SUMMARY_FAILURE_DEGRADE_AT) {
+            stopAutoCompactionWithWarn(input.log.sessionId, `窗口护栏阻断（W=${freshVerdict.effectiveWindow}）`);
+          } else {
+            noteWindowGuardWarned(input.log.sessionId, freshVerdict.effectiveWindow);
+          }
+          return;
+        }
+        if (!freshVerdict.fire) {
           // 门④ retracted：入队时 fire、锁内已不 fire——幻影触发可查（basis
           // 用原 verdict 快照——触发时刻判据，非复评时刻）
           appendSkip(input.log, 'retracted', basis);
@@ -1238,19 +1723,34 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         }
         // 锁内新投影（全局串行链 = 互斥锁——排队期间他路压缩可能已改写投影，
         // 规划与落账同账零迟滞窗）
-        const messages = input.log.projection();
-        // 阈值路的宿主原案先经并集预算裁案、再派发接管缝（监听器见到的是预算案——
+        const messages = lockProjection;
+        // 阈值路的宿主原案先经并集预算裁案、再派发接管缝（监听者见到的是预算案——
         // 留待段不在案内、够不到；05 §2.1 接管缝第 3 条 2026-12-06 批注〔续二〕）
         const plan = planSegment({
           events: input.log.events(),
           messages,
-          tailKeep: getConfig().tailKeep,
-          unionBudgetTokens: unionBudgetOf(windowTokens),
+          tailKeep: lockConfig.tailKeep,
+          unionBudgetTokens: unionBudgetOf(lockWindowTokens),
         });
         if (plan === null) {
+          if (state.summaryFailures >= SUMMARY_FAILURE_DEGRADE_AT) {
+            stopAutoCompactionWithWarn(input.log.sessionId, 'no-segment');
+          }
           // 门⑤ no-segment：fire 但区间规划无合法段（head+tail 全兜的薄会话形）
           appendSkip(input.log, 'no-segment', basis);
           return; // 不动冷却锚——诚实无操作可观测
+        }
+        // 已达降级线重入形（如前次降级暂存被丢弃或溢出路推到 8 次后由阈值路接手）：直接走降级五步
+        if (state.summaryFailures >= SUMMARY_FAILURE_DEGRADE_AT) {
+          const degraded = degradeOldestTurn(input.log, plan, basis, 'threshold');
+          if (degraded === 'written') state.lastCompactAt = now();
+          else if (degraded === 'unexecutable' || degraded === 'failed') {
+            stopAutoCompactionWithWarn(
+              input.log.sessionId,
+              degraded === 'failed' ? '降级落账失败' : '无合法最旧 turn 或正门干跑不过',
+            );
+          }
+          return;
         }
         // —— 宿主原案干跑（派发之前——05 §2.1 五步骨架主控裁定注读法甲）：不过即
         // start + end(failed) 闭段、不派发（当轮无合法区间可让渡——veto / 调整 /
@@ -1282,14 +1782,33 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
           }
         }
         // 落账静默期律：暂存形（摘要期间起跑 run）冷却锚不动——兑现时才推进
-        if (
-          (await fiveStep(input.log, 'threshold', effectivePlan, windowTokens, basis, algo, undefined)) === 'written'
-        ) {
-          state.lastCompactAt = now();
+        try {
+          if (
+            (await fiveStep(input.log, 'threshold', effectivePlan, lockWindowTokens, basis, algo, undefined)) ===
+            'written'
+          ) {
+            state.lastCompactAt = now();
+            noteSummarySuccess(input.log);
+          }
+        } catch (err) {
+          // fiveStep 已落 end-failed 闭段——此处计入摘要失败冷却（阈值路喂入——与溢出路共享同一计数；
+          // 手动路不计入）；达 8 次连续失败即接着执行一次新的降级五步（取宿主原案 plan，不受插件裁窄影响）
+          noteSummaryFailure(input.log, 'threshold', startUserSeq);
+          warn(`[COMPACTION_FAILED] ${input.log.sessionId}: ${compactionErrorMessage(err)}`);
+          if (state.summaryFailures >= SUMMARY_FAILURE_DEGRADE_AT) {
+            const degraded = degradeOldestTurn(input.log, plan, basis, 'threshold');
+            if (degraded === 'written') state.lastCompactAt = now();
+            else if (degraded === 'unexecutable' || degraded === 'failed') {
+              stopAutoCompactionWithWarn(
+                input.log.sessionId,
+                degraded === 'failed' ? '降级落账失败' : '无合法最旧 turn 或正门干跑不过',
+              );
+            }
+          }
         }
       } catch (err) {
-        // fiveStep 已落 end-failed 闭段——此处只兜五步之外的意外（可观测不静默）
-        warn(`[COMPACTION_FAILED] ${input.log.sessionId}: ${String(err)}`);
+        // 五步之外的意外（如规划 / 干跑 / 接管缝抛错）——可观测不静默
+        warn(`[COMPACTION_FAILED] ${input.log.sessionId}: ${compactionErrorMessage(err)}`);
       } finally {
         state.pending = false;
       }
@@ -1297,15 +1816,20 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
   }
 
   return {
-    handleRunSettled(input: { log: SessionLog; usage?: RunUsageFact; contextWindow?: number }): void {
+    handleRunSettled(input: {
+      log: SessionLog;
+      usage?: RunUsageFact;
+      contextWindow?: number;
+      maxTokens?: number;
+      extraToolTokens?: number;
+    }): void {
       // 排干路径（05 §2.2 第 2 条）：settle 时先排干手动排队位（用户显式动作
       // 优先）再进阈值判定——手动压缩成功推进冷却锚 → 紧随阈值判定自然被冷却
       // 门挡下（冷却是「值不值得」裁量而手动已裁，锚推进防重复开工非否决用户
       // 意志）。排干缺席时走同步判定路径零扰动（below/skip 词同步落账时序不变）。
       // 暂存兑现（05 §2.1 触发两段式段 2026-12-05 落账静默期律批注③）：本钩子 = run 终态
       // 结算拍（run 体已收场、排队后继尚未起跑——宿主装配的忙判定在此拍豁免）——先兑现
-      // 暂存件，后排干手动位、
-      // 再判阈；兑现成功推进冷却锚 → 紧随的判阈自然被冷却门挡下
+      // 暂存件，后排干手动位、再判阈；兑现成功推进冷却锚 → 紧随的判阈自然被冷却门挡下
       flushParked(input.log);
       const state = states.get(input.log.sessionId);
       if (state !== undefined && state.manualQueued !== null) {
@@ -1321,6 +1845,8 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
     async compactForOverflow(log: SessionLog): Promise<OverflowOutcome> {
       // 门三道之三（归驱动执法面）：通道不可用直接终态——无摘要则无压缩
       if (channel === undefined) return 'failed';
+      // 用户新输入重置（先于队列——保证入口与锁内同律）
+      maybeResetOnRealUserInput(log);
       // 入队锚：等待期间他路压缩若已落账（end reason=completed），缩量已达成
       // （归因不问路——恢复目标是「缩了可续入」，谁压的不重要；FIFO 链保证本任务
       // 在他路之后执行；failed/vetoed 闭段不算缩量达成——锚不动，见 lastEndSeq）
@@ -1330,6 +1856,24 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
         // 暂存件先兑现（落账静默期律）：在飞 run 溢出时，其起跑前结算暂存的压缩正是
         // 所需缩量——零摘要调用即达；驱动在自身结算序内调用（调用期不落账），越过忙判定
         if (flushParked(log, { force: true }) === 'compacted') return 'compacted';
+        maybeResetOnRealUserInput(log);
+        const startUserSeq = lastRealUserMessageSeq(log);
+        const state = stateOf(log.sessionId);
+        // 降级不可执行已停止本会话自动摘要尝试（待真用户新输入恢复）
+        if (state.autoCompactionStopped) return 'failed';
+        // 摘要失败冷却（05 §2.3 ②1 批注——阈值路与溢出路共享同一计数与冷却；「应急档不等冷却」
+        // 仅指触发防抖冷却，不含本冷却）：冷却窗内跳过摘要步、返 'failed'（每窗至多一条 warn）
+        if (state.summaryCooldownRunsLeft > 0) {
+          state.summaryCooldownRunsLeft -= 1;
+          if (!state.summaryCooldownWarned) {
+            state.summaryCooldownWarned = true;
+            warn(
+              `[COMPACTION_SUMMARY_COOLDOWN] ${log.sessionId}: 摘要连续失败 ${state.summaryFailures} 次——冷却窗内溢出自救跳过摘要步（本次跳过后余 ${state.summaryCooldownRunsLeft} 个结算拍）`,
+            );
+          }
+          return 'failed';
+        }
+        state.summaryCooldownWarned = false;
         // 溢出路 = 触发请求的窗口（装配缝——末条响应实录模型的窗口、缺席回落会话现模型）；
         // 不设并集预算——一次自救覆盖全部可压消息是溢出路的既有完成形（05 §2.3 第 2 步），
         // 入窗靠降级序四级 + 判据预算随窗；上限 MAX_SEGMENT_RANGES 仍是结构性背stop
@@ -1339,7 +1883,40 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
           messages: log.projection(),
           tailKeep: getConfig().tailKeep, // 两路同生效（数值系宿主机制参数非策略算法）
         });
-        if (plan === null) return 'nothing'; // 区间不足（应急档也压无可压）
+        if (plan === null) {
+          if (state.summaryFailures >= SUMMARY_FAILURE_DEGRADE_AT) {
+            stopAutoCompactionWithWarn(log.sessionId, 'no-segment');
+            return 'failed';
+          }
+          return 'nothing'; // 区间不足（应急档也压无可压）
+        }
+        /** 溢出路降级前窗口护栏判定（05 §2.3 ②1 批：正常溢出路不受护栏影响，仅降级路受护栏约束） */
+        const tryOverflowDegrade = (): OverflowOutcome => {
+          const cfg = getConfig();
+          const point = computeTriggerPoint({
+            effectiveWindow: windowTokens,
+            config: cfg,
+            effectiveMaxTokens: effectiveMaxTokensValue(log, undefined, 'overflow'),
+          });
+          if (windowGuardBlocked(point, windowTokens)) {
+            stopAutoCompactionWithWarn(log.sessionId, `窗口护栏阻断（W=${windowTokens}）`);
+            return 'failed';
+          }
+          const degraded = degradeOldestTurn(log, plan, undefined, 'overflow');
+          if (degraded === 'written') {
+            state.lastCompactAt = now();
+            return 'compacted';
+          }
+          if (degraded === 'unexecutable' || degraded === 'failed') {
+            stopAutoCompactionWithWarn(
+              log.sessionId,
+              degraded === 'failed' ? '降级落账失败' : '无合法最旧 turn 或正门干跑不过',
+            );
+          }
+          return 'failed';
+        };
+        // 已达降级线重入形：溢出路直接走降级路（成功返 'compacted' 接重播种重试恰一次；不可执行停机返 'failed'）
+        if (state.summaryFailures >= SUMMARY_FAILURE_DEGRADE_AT) return tryOverflowDegrade();
         // 规划案即定案处的正门干跑（溢出路一次——与手动路同位）：不过即闭段、
         // 不调摘要通道；失败可观测与下方五步失败同律（warn 一条）
         const gateReject = gateRejectOf(log, plan);
@@ -1352,13 +1929,16 @@ export function createCompactionService(options: CompactionServiceOptions = {}):
           // 溢出 路：恒宿主缺省算法、不派发接管缝（应急自救通道不让渡策略层）
           await fiveStep(log, 'overflow', plan, windowTokens, undefined, { kind: 'host' }, undefined);
         } catch (err) {
-          // 溢出路失败可观测（05 §2.3 批注【批 B·④】——与阈值路失败 warn 对称）：
-          // 修前溢出路失败零 warn，只在内存态收口 'failed'——自救失败不可查
-          warn(`[COMPACTION_OVERFLOW_FAILED] ${log.sessionId}: ${String(err)}`);
+          // 溢出路失败可观测（05 §2.3 批注【批 B·④】）+ 计入摘要失败冷却（与阈值路共享计数）；
+          // 计数达 8 紧接着走降级五步（成功 = 返 'compacted' 接重播种与重试恰一次）
+          noteSummaryFailure(log, 'overflow', startUserSeq);
+          warn(`[COMPACTION_OVERFLOW_FAILED] ${log.sessionId}: ${compactionErrorMessage(err)}`);
+          if (state.summaryFailures >= SUMMARY_FAILURE_DEGRADE_AT) return tryOverflowDegrade();
           return 'failed'; // fiveStep 已落 end-failed 闭段——诚实报败，重试编舞归驱动
         }
-        // 溢出压缩同样推进冷却锚：防紧随的阈值触发对刚压过的区间重复开工
-        stateOf(log.sessionId).lastCompactAt = now();
+        // 溢出压缩同样推进冷却锚并重置摘要失败计数
+        state.lastCompactAt = now();
+        noteSummarySuccess(log);
         return 'compacted';
       });
     },

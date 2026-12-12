@@ -162,8 +162,16 @@ describe('会话级宿主通知面 notice · append + collect（conversation 件
   it('首次压缩后血缘 notice 仍在（07 篇 L283 追注回归锁形：前缀一轮 + end-seed + 血缘 notice + 续写数轮触发首次压缩）：真 createCompactionService 阈值路规划越过非 turn 体事件（end-seed 与血缘 notice 不被遮蔽——2026-12-05 第五形批注「非 turn 体事件」勘正），collect 保留该条（转录重建腿经 noticesOf 消费本读面——血缘块重画仍在；修前红：collect 归 []；遮蔽覆盖血缘位的形由上一例（同件直接构造例）锁住）', async () => {
     const { log, lineageSeq, seedLength } = forkedLogWithContinuation('s-nt-forked');
     expect(lineageSeq).toBe(seedLength); // 05 §5.2 露头契约：血缘 notice 是种子后首条新事件
+    const validSummaryText = [
+      '1. 任务概述：整理当前分叉会话的背景、目标与边界条件，确保血缘通知与续写上下文清晰可追溯。',
+      '2. 关键决策：维持非 turn 体事件不入遮蔽区间的规划纪律，压缩块起点越过 end-seed 与血缘 notice。',
+      '3. 未竟事项：核对压缩落账后 collectSessionNotices 仍保留血缘通知并正确还原父会话标识。',
+      '4. 工具与文件痕迹：已验证会话日志事件序列、遮蔽区间起止 seq 及转录重建消费读面保持一致。',
+      '5. 下一步建议：继续执行后续回归断言并确认全仓测试与门禁全绿，确保变更无任何隐式漂移。',
+      '附注：本测试摘要正文严格遵循五段结构与最小长度下限要求，逐字保留关键上下文要点、路径标识与验证目标，避免冗余复述历史原文，确保连续压缩后语义连贯且满足质量闸校验。补充核对记录：所有接口契约、事件落账顺序、遮蔽区间边界与回归验证目标均已同步确认，后续执行可直接基于本摘要承接推进。附加核查清单：上下文触发双条件公式组、输出预留扣减、窗口护栏、摘要四拒质量闸（空拒与截断拒与过短拒与模板拒）、连续失败指数冷却与强制截断最旧轮次降级路均按既定规范保持完整一致性，确保本测试夹具正文稳健满足五段结构与最小字符下限要求且远低于两倍预算上限。',
+    ].join('\n');
     const service = createCompactionService({
-      channel: { complete: async () => ({ text: '压缩摘要' }) },
+      channel: { complete: async () => ({ text: validSummaryText }) },
       config: { cooldownMs: 0 },
       warn: () => undefined,
     });
