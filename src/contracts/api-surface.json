@@ -9,7 +9,7 @@
       "since": "1.0",
       "desc": "AgentEvent 联合（04 §2——开放词汇表：E-1 起 12 型基线、E-4 批 13 型、2026-12-03 ACP 挂账清零批丁③ 14 型——增 `tool_execution_admitted` 守门放行型、2026-12-09 上下文压缩进度呈现批 15 型——增 `compaction_progress` 压缩进度型）",
       "kind": "type",
-      "sig": "520eff767d32f285"
+      "sig": "681b9bb695b4dfdb"
     },
     {
       "symbol": "AgentEventSink",
@@ -174,6 +174,15 @@
       "sig": "0184da7e5cf9412b"
     },
     {
+      "symbol": "CLOSURE_WORD_STATUSES",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "收口词行三态闭集： - confirmed：有证据核实； - ruled_out：有证据排除； - open_proof_gap：明示证据缺口",
+      "kind": "const",
+      "sig": "f45deadd8e81487a"
+    },
+    {
       "symbol": "CORE_EVENT_TYPE_NAMES",
       "module": "berry-agent",
       "tier": "stable",
@@ -208,6 +217,15 @@
       "desc": "时制（完成时刻段消费——系统钟设置探测单源；取消形不涉）",
       "kind": "type",
       "sig": "9e4c7e7294b65c72"
+    },
+    {
+      "symbol": "ClosureWordStatus",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "收口词三态联合",
+      "kind": "type",
+      "sig": "9777ac865d184622"
     },
     {
       "symbol": "CommandArgSpec",
@@ -369,6 +387,114 @@
       "desc": "执行段 waterfall 载荷（around-dispatch：T = 执行闭包，监听者包装后经 next 传播）",
       "kind": "type",
       "sig": "88e0e02b4f8d31ab"
+    },
+    {
+      "symbol": "FINISH_CHECK_NAMES",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "finish gate 五项核对名称闭集",
+      "kind": "const",
+      "sig": "9c1cf3beb7d36db8"
+    },
+    {
+      "symbol": "FINISH_EVIDENCE_KINDS",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "收口证据锚四型闭集： - tool：tool:<toolCallId>； - file：file:<path>； - cmd：cmd:<command>#exit0； - job：job:<name>",
+      "kind": "const",
+      "sig": "e08ead8be8ead56b"
+    },
+    {
+      "symbol": "FinishCheckName",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "finish gate 核对项名称联合",
+      "kind": "type",
+      "sig": "a2556d4e04180947"
+    },
+    {
+      "symbol": "FinishCheckOutcome",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "单项核对结果状态",
+      "kind": "type",
+      "sig": "6e96727e021c22e3"
+    },
+    {
+      "symbol": "FinishCheckResult",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "单项核对结果条目",
+      "kind": "interface",
+      "sig": "51c982ec43ef842b"
+    },
+    {
+      "symbol": "FinishEvidenceKind",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "收口证据锚类型联合",
+      "kind": "type",
+      "sig": "fbbfd6c91e796a3e"
+    },
+    {
+      "symbol": "FinishGateClosureEntry",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "从末条回复解析出的一条收口词记录",
+      "kind": "interface",
+      "sig": "e23457132623efb7"
+    },
+    {
+      "symbol": "FinishGateEvidenceAnchor",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "从收口词行解析出的证据锚及其机器核验结果",
+      "kind": "interface",
+      "sig": "6c63fcfe8b4ea371"
+    },
+    {
+      "symbol": "FinishGateGap",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "缺口与提示条目",
+      "kind": "interface",
+      "sig": "69c41f1eb859ab83"
+    },
+    {
+      "symbol": "FinishGateInFlightJob",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "收口时仍在运行的后台任务摘要",
+      "kind": "interface",
+      "sig": "c0029f66efc73c8f"
+    },
+    {
+      "symbol": "FinishGateReport",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "finish gate 报告（随 completed 终态 agent_end 可选带出）",
+      "kind": "interface",
+      "sig": "193e27523622f77e"
+    },
+    {
+      "symbol": "FinishGateUndeliveredJob",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "已结算但尚未交付父模型的子代理结果摘要",
+      "kind": "interface",
+      "sig": "564a1e62e3b1f123"
     },
     {
       "symbol": "GateAction",
@@ -1436,6 +1562,15 @@
       "desc": "收尾行耗时格式（R29/spec-95——对标来源 separators.rs:112-120 `Worked for` 形）：亚秒 `<1s` / `Ns` / `Nm Ns` / `Nh Nm Ns`——秒位**不补零**（1m 2s）、整分秒位 0 仍在场（1m 0s）、进时档分位不补零（1h 0m 5s）",
       "kind": "function",
       "sig": "c97dafe8e3e927a8"
+    },
+    {
+      "symbol": "formatFinishGateGapSummary",
+      "module": "berry-agent",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "将 finish gate 报告中的异常或 warn 级缺口格式化为单行摘要供界面展示",
+      "kind": "function",
+      "sig": "241f83982d4863f5"
     },
     {
       "symbol": "getErrorCodeInfo",

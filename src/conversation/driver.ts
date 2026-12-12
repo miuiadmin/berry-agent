@@ -98,7 +98,8 @@ import {
 } from './types.js';
 import { reseedTimeline } from './reseed.js';
 import { assertModelVisibleTimeline, degradationMask } from './model-visible.js';
-import { todoSnapshotMessage } from './todo.js';
+import { foldTodoTable, todoSnapshotMessage } from './todo.js';
+import { evaluateFinishGate, FINISH_GATE_CLOSURE_INSTRUCTION } from './finish-gate.js';
 import { notifyRunSettled } from './agent-service.js';
 
 /**
@@ -216,6 +217,15 @@ export class ConversationDriver {
    * agent_end 补 durationMs（run 累计口径——重试续入不清零）。
    */
   private runTurnsStartedAt: number | null = null;
+  /**
+   * finish gate 窗口起点 seq（runTurns 入口捕获、finally 清空——限定本轮核对窗口；
+   * 空会话为 -1 使首条 seq=0 也能入窗）。
+   */
+  private runFinishSeqAtLaunch: number | null = null;
+  /** 本次模型请求是否已把收口指令压入 pendingReminders 提醒槽（onTransformContext 取清） */
+  private pendingFinishInstruction = false;
+  /** 本轮 run 是否至少有一次请求实际把收口指令送入模型消息尾瞬态层 */
+  private runFinishInstructionInjected = false;
   /**
    * 连续 failed 续发计数（R59 终裁 38① 熔断 1 次）：
    * 首次非配置类 failed 续发队首候跑件时 +1；同批链第二次连续 failed 即熔断留队并 warn；
@@ -920,11 +930,96 @@ export class ConversationDriver {
    * 的中间态 end 也携带「至此刻」累计值，消费端只认终态 end 的值；上游已
    * 携带〔测试注入形〕不覆写）。
    */
-  /** agent_end 的 durationMs 补全（常规发射位与崩溃路径补偿发射位共用——上注的供源逻辑） */
-  private enrichLiveEvent(event: AgentEvent): AgentEvent {
-    return event.type === 'agent_end' && event.durationMs === undefined && this.runTurnsStartedAt !== null
+  /** 解析当前 finishGate 会话启用态（异常传播交外层评估兜底） */
+  private resolveFinishGateEnabled(): boolean {
+    const opt = this.options.finishGate?.enabled;
+    if (opt === undefined) return true;
+    return typeof opt === 'function' ? opt() : opt;
+  }
+
+  /** 解析当前是否应向请求尾瞬态注入收口指令（异常折 false 并告警，不阻断正常请求） */
+  private resolveFinishGateInjectInstruction(): boolean {
+    const fg = this.options.finishGate;
+    if (fg === undefined) return false;
+    try {
+      if (!this.resolveFinishGateEnabled()) return false;
+      const opt = fg.injectInstruction;
+      if (opt === undefined) return false;
+      return typeof opt === 'function' ? opt() : opt;
+    } catch (err) {
+      this.warnFace(`收口指令注入开关求值失败（已降级为未注入）：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  }
+
+  /**
+   * 在 completed 终态落定后执行只读 finish gate 核对（04 §10 / §2）：
+   * 绝不抛错、绝不改变 run 终态；任意异常写入 report.error。
+   */
+  private evaluateRunFinishGate(): NonNullable<Extract<AgentEvent, { type: 'agent_end' }>['finishGate']> {
+    const fg = this.options.finishGate!;
+    const instructionInjected = this.runFinishInstructionInjected;
+    try {
+      const enabled = this.resolveFinishGateEnabled();
+      const events = this.session.events();
+      const seqAtLaunch = this.runFinishSeqAtLaunch ?? -1;
+      // 活跃 goal open 项读面：优先调用方显式注入，否则自动复用 goalScopeFor + foldTodoTable 推导
+      const listOpenGoalItems =
+        fg.listOpenGoalItems ??
+        (() => {
+          const goalScope = this.options.goalScopeFor?.(this.session.sessionId);
+          if (goalScope === undefined) return [];
+          return foldTodoTable(events, goalScope)
+            .filter((item) => item.status !== 'completed')
+            .map((item) => ({ content: item.content, status: item.status }));
+        });
+      return evaluateFinishGate({
+        enabled,
+        instructionInjected,
+        events,
+        seqAtLaunch,
+        ...(fg.listInFlightJobs !== undefined ? { listInFlightJobs: fg.listInFlightJobs } : {}),
+        ...(fg.listUndeliveredJobs !== undefined ? { listUndeliveredJobs: fg.listUndeliveredJobs } : {}),
+        ...(fg.listJobs !== undefined ? { listJobs: fg.listJobs } : {}),
+        listOpenGoalItems,
+        ...(fg.workspaceRoot !== undefined ? { workspaceRoot: fg.workspaceRoot } : {}),
+      });
+    } catch (err) {
+      return {
+        enabled: true,
+        instructionInjected,
+        checks: [],
+        inFlightJobs: [],
+        undelivered: [],
+        closure: [],
+        gaps: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /** agent_end 的 durationMs 补全（常规发射位与崩溃路径补偿发射位共用） */
+  private enrichDuration(event: AgentEvent): AgentEvent {
+    if (event.type !== 'agent_end') return event;
+    return event.durationMs === undefined && this.runTurnsStartedAt !== null
       ? { ...event, durationMs: Math.max(0, Date.now() - this.runTurnsStartedAt) }
       : event;
+  }
+
+  /**
+   * completed 终态落定后的 finishGate 挂载（04 §2 / §10——紧随 wiring.onEvent 落账
+   * turn/end 安全网之后调用；aborted / failed 绝不运行且字段不出现）。
+   */
+  private attachFinishGate(event: AgentEvent): AgentEvent {
+    if (
+      event.type === 'agent_end' &&
+      event.status === 'completed' &&
+      event.finishGate === undefined &&
+      this.options.finishGate !== undefined
+    ) {
+      return { ...event, finishGate: this.evaluateRunFinishGate() };
+    }
+    return event;
   }
 
   /**
@@ -951,18 +1046,20 @@ export class ConversationDriver {
   private segmentObserver: ((event: AgentEvent) => void) | undefined;
 
   private readonly onLiveEvent = (event: AgentEvent): void => {
-    const enriched = this.enrichLiveEvent(event);
+    const withDuration = this.enrichDuration(event);
     try {
-      this.wiring.onEvent(enriched);
+      this.wiring.onEvent(withDuration);
     } catch (err) {
       // 终态事件（agent_end / retry_wait_end）的活体腿不因 durable 腿失败而饿死（04 §3.3 2026-12-03
       // 落码冷读二轮批注）：崩溃因 = 写链熔断时 turn 安全网落 turn/end 再抛——消费端（TUI 在飞计数 /
       // 忙态、⚠ 持有档、ACP 挂起桶）只认终态离场，活体腿不发即永悬。先把终态事件发往活体腿
-      // （隔离形），再沿 durable 腿语义原样重抛（fail-loud 不变）
-      if (enriched.type === 'agent_end' || enriched.type === 'retry_wait_end')
-        this.emitExternalLegIsolated(enriched, '终态事件落账失败后仍推送事件订阅者');
+      // （隔离形；completed 终态同附 finishGate），再沿 durable 腿语义原样重抛（fail-loud 不变）
+      if (withDuration.type === 'agent_end' || withDuration.type === 'retry_wait_end')
+        this.emitExternalLegIsolated(this.attachFinishGate(withDuration), '终态事件落账失败后仍推送事件订阅者');
       throw err;
     }
+    // completed 终态 durable 落定后再执行只读 finish gate 核对（04 §2 / §10 严格时序）
+    const enriched = this.attachFinishGate(withDuration);
     // 外部汇异步腿兜底（59 轮件 A-2——浮动 promise 收口）：AgentEventSink
     // 契约容 Promise 返值，裸 void 弃置 = 异步拒面无人接 → unhandledRejection
     // → 崩溃编舞 exit(1) 连坐 daemon 在飞会话。只兜异步腿——调用求值在
@@ -982,7 +1079,7 @@ export class ConversationDriver {
    * 再抛；活体腿无条件发出（隔离形）——消费端的终态揭示不依赖落盘成功。
    */
   private readonly emitCompensation = (event: AgentEvent): void => {
-    const enriched = this.enrichLiveEvent(event);
+    const enriched = this.enrichDuration(event);
     try {
       this.wiring.onEvent(enriched);
     } catch (err) {
@@ -1008,7 +1105,16 @@ export class ConversationDriver {
       this.warnFace(`agent_pre_step 刹停（${out.stop.reason}）——本 turn 不起模型请求`);
       return 'stop';
     }
-    if (out.reminders.length > 0) this.pendingReminders = out.reminders;
+    const nextReminders = out.reminders.length > 0 ? [...out.reminders] : [];
+    // finish gate 收口指令瞬态注入位（04 §10——经 preModelRequest 提醒槽进消息尾，不落 durable、不破缓存前缀）
+    if (this.resolveFinishGateInjectInstruction()) {
+      nextReminders.push(FINISH_GATE_CLOSURE_INSTRUCTION);
+      this.pendingFinishInstruction = true;
+    } else {
+      this.pendingFinishInstruction = false;
+    }
+    // 无条件覆写当次待发提醒槽（清空前次未消费残留，防收口指令跨请求错位注入）
+    this.pendingReminders = nextReminders;
     // 请求边界差量对账（pi-3 件 A——04 §4 装配接线义务）：瀑布收口后、请求
     // 组装前——本位即「到达窗分面」的对账位（03 §2.1 定形注/03 §2.8）：钩内
     // 携带注册的到达先于本位落册 → 当轮即见；在飞工具执行期注册的到达在本
@@ -1147,7 +1253,9 @@ export class ConversationDriver {
     // 组装失败的请求其暂存随栈丢弃（一次 pre_step 暂存对应一次请求组装，
     // 组装失败即弃——下个请求的提醒由其自身 pre_step 重新推送）
     const reminders = this.pendingReminders;
+    const finishInstructionPending = this.pendingFinishInstruction;
     this.pendingReminders = [];
+    this.pendingFinishInstruction = false;
     const preTransformMessages = transformed.messages;
     try {
       const payload: ContextTransformInput = {
@@ -1157,6 +1265,8 @@ export class ConversationDriver {
       const out = await this.options.dispatch.waterfall<ContextTransformInput>(CONTEXT_TRANSFORM_EVENT, payload);
       transformed = { ...transformed, messages: out.messages };
     } catch (err) {
+      // 瀑布抛错导致本次请求未送达模型，重置注入态不沿用前次请求状态
+      this.runFinishInstructionInjected = false;
       throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
         originalMessages: [...preTransformMessages],
       });
@@ -1201,6 +1311,8 @@ export class ConversationDriver {
     if (reminders.length > 0) {
       transientTail.push({ role: 'user', content: reminders.join('\n'), timestamp: Date.now() });
     }
+    // 按本次实际发往模型的请求实情覆写注入状态（重试/多轮切换开关时准确反映产出末条回复那一拍）
+    this.runFinishInstructionInjected = finishInstructionPending;
     // 预算预警注入（04 §5 三档软着陆——瞬态 UserMessage；分族判据 = origin
     // 会话级两判 + 当前 run 后台道声明位〔修复批 run 级后台性〕，装配位闭包
     // 铸造，本层只管注入位与序）
@@ -1524,6 +1636,12 @@ export class ConversationDriver {
     };
     // runTurns 起点墙钟（agent_end durationMs 供源——重试续入不重置，run 累计口径）
     this.runTurnsStartedAt = Date.now();
+    // finish gate 本轮窗口锚与注入旗标复位（空会话记 -1 使首条 seq=0 入窗）
+    const eventsAtRunStart = this.session.events();
+    this.runFinishSeqAtLaunch = eventsAtRunStart.length > 0 ? eventsAtRunStart[eventsAtRunStart.length - 1]!.seq : -1;
+    this.runFinishInstructionInjected = false;
+    this.pendingFinishInstruction = false;
+    this.pendingReminders = [];
     try {
       // 入口重播种：对齐投影（上次失败收场可能已遮蔽尾部——镜像先重建再起跑）
       this.context.messages = this.reseededTimeline();
@@ -1842,6 +1960,10 @@ export class ConversationDriver {
       }
       // 起点墙钟随 run 收口清空（后续散点 agent_end 不再补 durationMs）
       this.runTurnsStartedAt = null;
+      this.runFinishSeqAtLaunch = null;
+      this.runFinishInstructionInjected = false;
+      this.pendingFinishInstruction = false;
+      this.pendingReminders = [];
       // run 终态 = 结算边界（04 §3）：审批对收口（04 §9 turn 界闭合——未决
       // ask 统一 unavailable；run 打断的在身 ask 已由 signal 链先收 cancel）
       this.options.settleApprovals?.();

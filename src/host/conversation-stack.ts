@@ -37,6 +37,8 @@ import type {
   AgentMessage,
   AgentTool,
   ApprovalAskRequest,
+  FinishGateInFlightJob,
+  FinishGateUndeliveredJob,
   StreamFn,
   ThinkingLevel,
   ToolDefinition,
@@ -91,6 +93,9 @@ import type {
   ControlCaller,
   ControlUsedRecord,
   DriverFactory,
+  DriverFinishGateOptions,
+  FinishGateObservedJob,
+  FinishGateOpenGoalItem,
   FoldedApprovalDecision,
   ModelChangeEntry,
   NoticeEntry,
@@ -140,6 +145,22 @@ import { DEFAULT_APPROVAL_POLICY, matchToolPolicy } from '../safety/index.js';
 import { deriveMessages, effectiveSummarySeqsOf } from '../session/index.js';
 import type { SessionLog } from '../session/index.js';
 import type { WorktreeService } from '../tools/index.js';
+
+/** 栈级 finish gate 按会话装配提供面（宿主装配根注入 Job/策略读面，零新 DAG 边） */
+export interface StackFinishGateOptions {
+  /** 会话级启用判定（默认 true） */
+  readonly enabled?: boolean | ((sessionId: string) => boolean);
+  /** 会话级是否向请求尾注入收口指令（默认 false） */
+  readonly injectInstruction?: boolean | ((sessionId: string) => boolean);
+  /** 指定会话仍在运行的后台任务只读查询 */
+  readonly listInFlightJobs?: (sessionId: string) => readonly FinishGateInFlightJob[];
+  /** 指定会话已结算尚未交付的子代理结果只读查询 */
+  readonly listUndeliveredJobs?: (sessionId: string) => readonly FinishGateUndeliveredJob[];
+  /** 指定会话全部已知任务只读查询（含终态，供 job:<name> 锚核验） */
+  readonly listJobs?: (sessionId: string) => readonly FinishGateObservedJob[];
+  /** 指定会话活跃 goal 未完成项只读覆盖（缺省由 driver 复用 goalScopeFor 自动推导） */
+  readonly listOpenGoalItems?: (sessionId: string) => readonly FinishGateOpenGoalItem[];
+}
 
 import type { HostRuntime } from './runtime.js';
 import { readModelResolutionContext } from './settings-store.js';
@@ -316,6 +337,13 @@ export interface ConversationStackOptions {
     readonly getOpensFor: (caller: ControlCaller) => ReadonlySet<string>;
     readonly onCapabilityUsed?: (record: ControlUsedRecord) => void;
   };
+  /**
+   * finish gate 栈级观察源与策略开关（04 §10 finish gate 报告 v1——①A 批）：
+   * 会话装配时按 sessionId 绑定为 DriverFinishGateOptions。缺省时每会话默认
+   * 启用只读核对（enabled=true、injectInstruction=false，工作区根取会话锚、
+   * goal open 项由 goalScopeFor 自动推导）。
+   */
+  readonly finishGate?: StackFinishGateOptions;
   /** 警示面（缺省 stderr——驱动护栏与压缩 warn 的落点） */
   readonly warn?: (message: string) => void;
   /**
@@ -2176,6 +2204,28 @@ export function createConversationStack(options: ConversationStackOptions): Conv
         else void channels.notify(sessionId, message, { level: 'warn' });
       },
       ...(settleApprovals !== undefined ? { settleApprovals } : {}),
+      // finish gate 会话级绑定（04 §10——①A 批：仅 completed 终态运行，只读不改判；
+      // 默认 enabled=true、injectInstruction=false，工作区根取本会话锚）
+      finishGate: ((): DriverFinishGateOptions => {
+        const fg = options.finishGate;
+        const enabledOpt = fg?.enabled;
+        const injectOpt = fg?.injectInstruction;
+        return {
+          ...(enabledOpt !== undefined
+            ? { enabled: typeof enabledOpt === 'function' ? () => enabledOpt(sessionId) : enabledOpt }
+            : {}),
+          ...(injectOpt !== undefined
+            ? { injectInstruction: typeof injectOpt === 'function' ? () => injectOpt(sessionId) : injectOpt }
+            : {}),
+          ...(fg?.listInFlightJobs !== undefined ? { listInFlightJobs: () => fg.listInFlightJobs!(sessionId) } : {}),
+          ...(fg?.listUndeliveredJobs !== undefined
+            ? { listUndeliveredJobs: () => fg.listUndeliveredJobs!(sessionId) }
+            : {}),
+          ...(fg?.listJobs !== undefined ? { listJobs: () => fg.listJobs!(sessionId) } : {}),
+          ...(fg?.listOpenGoalItems !== undefined ? { listOpenGoalItems: () => fg.listOpenGoalItems!(sessionId) } : {}),
+          workspaceRoot: sessionWorkspace,
+        };
+      })(),
       warn,
       onEvent: emitLive,
       retry: DEFAULT_RETRY_POLICY,
