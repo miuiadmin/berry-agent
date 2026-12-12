@@ -17,13 +17,13 @@ berry --plugin-file ./examples/telegram-channel
 ```
 
 `--plugin-file` 为纯内存注入（装载计划 `_quick_test` 行，退出即消失）；
-**试件形仅自动授予 `grants.node-builtins`**——试跑下 `node:https` 免开（正式
-装机才须在 `opens` 里声明）。但 `channels.ui-backend` 与
-`triggers.start-run` 不在自动授予面：试跑前须在 `enabled.yaml` 顶层 `doors`
-段开门（如 `doors: [channels.ui-backend, triggers.start-run]`，或 TUI
-`/doors open` 后重启试跑）——未开门 apply 会以
-`PLUGIN_CAPABILITY_DOOR_CLOSED` 拒载。试跑下没有录入 token 时，装载期即见
-缺凭证 warn（降级语义自证——收发循环不起）。
+**试件形仅自动授予 `grants.node-builtins`**（`node:https` 免开）。但本件另需
+`channels.ui-backend` 与 `triggers.start-run` 两门——两者属插件道、只能由
+装机行 `opens` 授予（顶层 `doors` 段值域仅两枚 sessions 门、不含此两门；
+`/doors open` 会遭值域拒；`_quick_test` 行结构性无 `opens`）——故本件
+**不能以 `--plugin-file` 试跑**：请走正式装机，在本件行 `opens` 开两门后再
+mount（见下节）。装机后没有录入 token 时，装载期即见缺凭证 warn（降级语义
+自证——收发循环不起）。
 
 ## 装机（两形）
 
@@ -41,12 +41,13 @@ berry marketplace install telegram-channel@berry-agent-examples
 
 ## 开门义务清单（装机后、mount 前）
 
-本件消费三门 + 一条零开门注记（恰四项）——前三项在启用清单
-`~/.berry-agent/enabled.yaml` 的本件行 `opens` 里开（默认全关；开门路两门
-分立：`channels.ui-backend` / `triggers.start-run` 进程级另可走顶层 `doors`
-段 / TUI `/doors open` 两源任一含即门开，而 `grants.node-builtins` 系插件
-道独面——**只行 `opens` 一源**；试件形 `--plugin-file` 仅自动授予本维
-（`grants.node-builtins`），上面两门仍须行 `opens` 或顶层 `doors` 段）：
+本件消费三门——三项**全部**在启用清单 `~/.berry-agent/enabled.yaml` 的
+本件行 `opens` 里开（默认全关）：`channels.ui-backend` / `triggers.start-run`
+两门属插件道，**只行 `opens` 一源**（顶层 `doors` 段值域仅
+`sessions.observe-cross` / `sessions.control-cross` 两枚，写其他值会让
+`enabled.yaml` 整体校验失败、宿主 fail-loud 拒启；`/doors open` 对这两门
+同样以值域拒）；`grants.node-builtins` 亦只行 `opens`（试件形 `--plugin-file`
+自动授予，装机态须声明）：
 
 ```yaml
 plugins:

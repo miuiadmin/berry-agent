@@ -23,7 +23,7 @@ English is fine too — the maintainer translates before merge. See CONTRIBUTING
 
      npm run typecheck && npm test && npm run lint:topology && npm run format:check
 
-     纯文档改动可只写「纯文档改动」——此类 PR 的 CI 自动跳过四门禁（docs-only 降级）。 -->
+     纯文档改动可只写「纯文档改动」——仅当改动**只**落在 CI `paths-ignore` 覆盖的文件（`docs/**`、`README*.md`、`CONTRIBUTING.md`、`AGENTS.md`、`packages/**/*.md`）时四门禁才自动跳过；`SECURITY.md` 与 `.github/` 模板不在降级列，仍全量跑四门禁。 -->
 
 ## 自检清单
 

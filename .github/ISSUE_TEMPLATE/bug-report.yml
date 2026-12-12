@@ -41,11 +41,12 @@ body:
   - type: dropdown
     id: install
     attributes:
-      label: 安装方式
+      label: 安装/启动方式
       options:
         - npm 全局
         - 安装脚本
         - 源码构建
+        - npx（免安装试跑）
     validations:
       required: true
   - type: textarea

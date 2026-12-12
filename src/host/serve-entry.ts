@@ -81,7 +81,7 @@ export interface ServeEntryOptions {
   readonly io?: ServeIo;
   /** 新会话工作区根锚点（缺省 process.cwd()——落库前经 canonicalWorkspaceRoot canonical 化〔CL-A2〕） */
   readonly cwd?: string;
-  /** 数据目录（HostRuntimeOptions 透传；缺省 resolveDataDir() 三级梯子） */
+  /** 数据目录（HostRuntimeOptions 透传；缺省 resolveDataDir()（env > 缺省两级）） */
   readonly dataDir?: string;
   /** :memory: 同构形态（诊断测试） */
   readonly memory?: boolean;

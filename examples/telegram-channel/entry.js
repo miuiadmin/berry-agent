@@ -7,9 +7,11 @@
  * 变第二 TUI，拍板档 N3 维持界外）。
  *
  * 试跑（零装机——装载计划纯内存注入 `_quick_test` 行，退出即消失；试件形
- * 动作即授予：node: 内建生效集 = 清单声明全集，零开门即可装载）：
+ * 仅自动授予 `grants.node-builtins`；但本件所需 `channels.ui-backend` 与
+ * `triggers.start-run` 属插件道、只能由装机行 `opens` 授予——故本件不能以
+ * `--plugin-file` 试跑，请走正式装机（见 README）：
  *
- *     berry --plugin-file ./examples/telegram-channel
+ *     berry plugins install local:$(pwd)/examples/telegram-channel
  *
  * 装机（正式安装进数据目录——enabled.yaml + 装机账本两源落盘）：
  *

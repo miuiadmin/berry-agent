@@ -100,7 +100,7 @@ export interface ExitSequenceBudget {
 
 /** 运行时选项（12c 分派层/12e TUI 装配的消费面） */
 export interface HostRuntimeOptions {
-  /** 数据目录（缺省 resolveDataDir() 三级梯子；memory 形下显式传入 = 同构诊断形——见 memory 行） */
+  /** 数据目录（缺省 resolveDataDir()（env > 缺省两级）；memory 形下显式传入 = 同构诊断形——见 memory 行） */
   readonly dataDir?: string;
   /** :memory: 同构形态（dump-config 类——不开真库不占标记）。显式携 dataDir
    *  = 同构诊断形（07 §5 dump-config 纪律：真数据目录读侧〔enabled.yaml/
@@ -353,7 +353,7 @@ export function appendCrashLog(dataDir: string, error: unknown): void {
   }
 }
 
-/** 数据目录缺省解析（persist 三级梯子真源——BERRY_AGENT_DATA_DIR > ~/.berry-agent） */
+/** 数据目录缺省解析（persist 两级 env 解析真源——BERRY_AGENT_DATA_DIR > ~/.berry-agent；库文件完整梯子见 resolveDatabasePath / resolveDatabasePathIn） */
 function defaultDataDir(): string {
   return resolveDataDir();
 }

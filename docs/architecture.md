@@ -77,7 +77,7 @@ bin (berry) → host/main
 
 ## 会话与存储
 
-- **单库单文件**：`<数据目录>/sessions.db`（SQLite；数据目录默认 `~/.berry-agent`，`--data-dir` > `BERRY_AGENT_DATA_DIR` > 默认；库文件另走 `BERRY_AGENT_DB_PATH` 三级梯子可独立重定位），0600 权限自检；
+- **单库单文件**：`<数据目录>/sessions.db`（SQLite；数据目录默认 `~/.berry-agent`，`--data-dir` > `BERRY_AGENT_DATA_DIR` > 默认；库文件另走 `BERRY_AGENT_DB_PATH` 单文件覆盖（恒赢）可独立重定位），0600 权限自检；
 - **durable 事件流**：会话内 `seq` 单调、append-only；投影（transcript / todo / 快照）全是 fold 派生物——坏投影可由事件流重建；
 - **FTS**：`session_fts` 全文索引（trigram、bm25）跨会话检索——派生物不修不补，`sessions reindex` 重建即修复；
 - **fork**：边界快照分叉（种子事件只随种子走，活体优先事实源）；

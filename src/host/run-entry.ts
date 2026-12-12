@@ -75,7 +75,7 @@ export interface RunEntryOptions {
   readonly flags: RunFlags;
   /** 工作区锚（缺省 process.cwd()；tick 用户行 cwd 优先于此位） */
   readonly cwd?: string;
-  /** 数据目录（HostRuntimeOptions 透传；缺省 resolveDataDir() 三级梯子） */
+  /** 数据目录（HostRuntimeOptions 透传；缺省 resolveDataDir()（env > 缺省两级）） */
   readonly dataDir?: string;
   /** 初始 provider 集（测试注入 faux provider） */
   readonly providers?: readonly Provider[];

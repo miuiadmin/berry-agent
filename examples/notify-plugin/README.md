@@ -40,10 +40,10 @@ berry marketplace install notify-plugin@berry-agent-examples
 ## 开门义务清单（装机后、mount 前）
 
 本件消费两枚门——都在启用清单 `~/.berry-agent/enabled.yaml` 的本件行
-`opens` 里开（默认全关；开门路两门分立：`sessions.observe-cross` 进程级
-另可走顶层 `doors` 段 / TUI `/doors open` 两源任一含即门开，而
-`grants.node-builtins` 系插件道独面——**只行 `opens` 一源**，doors 段值域
-不含此门、`/doors open` 会遭值域拒；试件形 `--plugin-file` 动作即授予除外）：
+`opens` 里开（默认全关；`sessions.observe-cross` 另可走顶层 `doors` 段 /
+TUI `/doors open`——两源任一含即此门开；而 `grants.node-builtins` 系插件道
+独面——**只行 `opens` 一源**，doors 段值域不含此门、`/doors open` 会遭
+值域拒；试件形 `--plugin-file` 仅自动授予本维）：
 
 ```yaml
 plugins:

@@ -404,7 +404,7 @@ plugins:
   - id: my-plugin # 必填
     config: { ... } # 可选——宿主默认值的行级整值覆盖（非合并；字段判据见 manifest configSchema，secret 型键明文拒）
     disabled: true # 可选——行级禁用
-    opens: [...] # 可选——高危面开门授予集（默认全关；进程级开门另走顶层 doors 段 / TUI /doors open——两源任一含即门开）
+    opens: [...] # 可选——高危面开门授予集（默认全关；仅 sessions.observe-cross / sessions.control-cross 两枚可另走顶层 doors 段 / TUI /doors open，插件道门只认本行 opens）
 ```
 
 用户行与 `core:` 同名行字段级后写胜出（可覆盖官方件 config 或禁用单件）。
@@ -522,7 +522,7 @@ if (!report.ok) throw new Error(formatMatrixReceipt(report)); // 回执即失败
 - testkit 是**作者侧 devDep 消费面**——只在你的测试文件里 import；插件入口运行时 import `berry-agent/testkit` 不在装载器虚拟面六键闭集内，会被 `PLUGIN_IMPORT_FORBIDDEN` 拒载（见上[import 白名单](#import-白名单插件可-import-什么)）；
 - **TS 作者的类型现状**：`berry-agent/testkit` v1 无类型锚——这是已拍板权衡（`.d.ts` 发射闭包与发布物收口纪律冲突——类型声明文件不在宿主包发布物白名单内、testkit 面随包发射即破白名单收口律，类型锚随后续批立题接入）；TS 项目 import 需自持模块声明（`declare module 'berry-agent/testkit'`）或容忍 implicit any（无处理时实测报 TS7016）；
 - install 行内置 **npm pack 完整性预检**（`--dry-run` 零 tarball 落盘）：发布物缺 `entry` 入口、`skills`/`agents` 声明目录文件当场红；npm 缺席的环境该行落 skipped（环境位如实呈现，非放行；`packCheck: false` 可显式关）；
-- 假宿主已注入 **channels-ui 受局面**（`ctx.ui` 消费腿可证）：apply 期 `ctx.ui.notify(...)` 装载成功且收件经 harness 的 `ui.notifies()` 可断言（`notify` 无会话位恒可）；`hasAudience` 恒 `false`（假宿主无真人观众），假宿主零已注册会话——阻塞三件按真判序拒（装载期无锚 `UI_ASK_UNANCHORED`）、单向原语无锚 no-op warn（降级 warn 走 harness `warn` 出口，默认静默）；
+- 假宿主已注入 **channels-ui 受局面**（`ctx.ui` 消费腿可证）：apply 期 `ctx.ui.notify(...)` 装载成功且收件经 harness 的 `ui.notifies()` 可断言（`notify` 无会话位恒可）；`hasAudience` 恒 `false`（假宿主无真人观众），假宿主零已注册会话——阻塞四件 confirm/select/input/questions 按真判序拒（装载期无锚 `UI_ASK_UNANCHORED`）、单向原语无锚 no-op warn（降级 warn 走 harness `warn` 出口，默认静默）；
 - 首版锁假宿主层 + 真装载器两层——真宿主层断言（真模型行为）随后续版本随金样轨并轨。
 
 ## 生态状态
@@ -598,6 +598,6 @@ export default async function apply(ctx, config) {
 
 ## 下一步
 
-- [examples/](../examples/)——四形示例件（最小代码插件 / 纯技能包两模板 + notify 单向通知 / Telegram 双向渠道两范式件），`--plugin-file` 直接试跑；
+- [examples/](../examples/)——四形示例件（最小代码插件 / 纯技能包两模板可用 `--plugin-file` 直接试跑；notify 范式件试跑需先以顶层 doors 段开 `sessions.observe-cross`；Telegram 双向渠道范式件两门只能经装机行 `opens` 授予、不能 `--plugin-file` 试跑）；
 - [开发指南](./development.md)——本仓开发约定与门禁；
 - [运维手册](./operations.md)——enabled.yaml 运维与插件故障排查。

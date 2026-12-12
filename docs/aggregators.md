@@ -31,6 +31,8 @@ berry run -- -                           # 字面 "-" 作消息（`--` 终结符
 | 降流量     | `--no-delta`（退订 `message_update`——run stream 剥的是累计快照，serve 线面剥的是增量帧；整消息事件仍在）；`--ephemeral`（零落盘单发——不留会话痕，聚合器自管留档时用）                                                                                                                                                                                                    |
 | 审批通道   | run 无交互应答者：未预填时审批类原语 fail-closed（不挂死）——无人值守预填用 `--answers "tool=answer,..."`（approve/reject/always 三值、全等或 `前缀*` 通配；**always 只做会话内粘性、不落跨会话策略表**；默认审批策略 `on-request` 下工作区内的文件写入与命令执行免问直跑——预填「拒」不再拦它们，预填只对宿主侧工具与已知危险命令的问询生效；要什么都不执行用 `--read-only` / `--preset conservative`）；交互审批转发走 serve 面的 `decide`（B1 决策袋：approve 伴 `updatedInput` 改写 / always 伴 `suggestionIndex` 选定） |
 
+- **互斥组**：`--read-only` 与 `--preset` 二选一；`--ephemeral` 与 `--answers` / 续接族（`--session` / `--continue` / `--fork`）/ `--tick` / `--background` 二选一——同给即用法错退 2。
+
 ## 三、常驻服务面：`berry serve`（多会话 / 流式 / 审批双向）
 
 ```bash

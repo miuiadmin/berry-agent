@@ -54,7 +54,7 @@ export interface AcpEntryOptions {
    * 不影响 stack.workspaceAnchor() 与 session/list 无根行的 cwd（均取进程 cwd 归一）。
    */
   readonly cwd?: string;
-  /** 数据目录（缺省 resolveDataDir() 三级梯子） */
+  /** 数据目录（缺省 resolveDataDir()（env > 缺省两级）） */
   readonly dataDir?: string;
   /** :memory: 同构形态（诊断测试） */
   readonly memory?: boolean;

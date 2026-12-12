@@ -39,7 +39,7 @@ export type McpManageSub =
 
 /** 入口选项（main 分派接线 + 测试注入面——fs 注入零真盘依赖） */
 export interface McpManageEntryOptions {
-  /** 数据目录（缺省 resolveDataDir() 三级梯子） */
+  /** 数据目录（缺省 resolveDataDir()（env > 缺省两级）） */
   readonly dataDir?: string;
   /** 输出面（缺省 process.stdout——测试注入） */
   readonly writeOut?: (text: string) => void;

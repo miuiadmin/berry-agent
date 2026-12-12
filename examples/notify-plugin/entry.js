@@ -5,7 +5,8 @@
  * run 收口（run-settled）时把终态推到人面通道——run 起拍不打扰、只报收口。
  *
  * 试跑（零装机——装载计划纯内存注入 `_quick_test` 行，退出即消失；试件形
- * 动作即授予：node: 内建生效集 = 清单声明全集，零开门即可装载）：
+ * 仅自动授予 `grants.node-builtins`；`sessions.observe-cross` 仍须在
+ * enabled.yaml 顶层 doors 段打开（如 `doors: [sessions.observe-cross]`））：
  *
  *     berry --plugin-file ./examples/notify-plugin
  *

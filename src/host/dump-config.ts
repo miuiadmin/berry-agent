@@ -31,7 +31,7 @@ export interface DumpConfigEntryOptions {
   readonly flags: DumpConfigFlags;
   /** 宿主版本（readVersion 产物） */
   readonly version: string;
-  /** 数据目录（缺省 resolveDataDir() 三级梯子——真盘读侧） */
+  /** 数据目录（缺省 resolveDataDir()（env > 缺省两级）——真盘读侧） */
   readonly dataDir?: string;
   /** env 面（缺省 process.env） */
   readonly env?: Record<string, string | undefined>;

@@ -227,7 +227,7 @@ export interface TuiEntryOptions {
   readonly cwd?: string;
   /** 版本串（OSC title 基线——批 12 真值挂账兑现位；缺席 = 裸名基线） */
   readonly version?: string;
-  /** 数据目录（HostRuntimeOptions 透传；缺省 resolveDataDir() 三级梯子） */
+  /** 数据目录（HostRuntimeOptions 透传；缺省 resolveDataDir()（env > 缺省两级）） */
   readonly dataDir?: string;
   /** :memory: 同构形态（诊断测试） */
   readonly memory?: boolean;
