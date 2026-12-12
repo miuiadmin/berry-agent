@@ -192,9 +192,77 @@ export function messageShapeGate(events: readonly SessionEvent[]): void {
       if (Array.isArray(content)) {
         assertContentBlocks(event, 'tool/result', content);
       }
+    } else if (event.type === 'plan/mode') {
+      // 计划准入态载荷形状校（05 §5.1 ③B 批：导入文件内 plan/* 事件照常经词汇闸与形状校载入——
+      // 禁坏 state 词落库后致打开会话 foldPlanMode 永久抛错无法恢复）
+      if (!isJsonObject(event.data)) {
+        throw new BaseError(
+          'SESSION_IMPORT_BAD_FORMAT',
+          `导入事件 seq#${event.seq} plan/mode 的 data 须为对象（实得 ${describeValue(event.data)}）`,
+        );
+      }
+      const state = (event.data as { state?: unknown }).state;
+      if (state !== 'inactive' && state !== 'pending' && state !== 'active' && state !== 'exit-pending') {
+        throw new BaseError(
+          'SESSION_IMPORT_BAD_FORMAT',
+          `导入事件 seq#${event.seq} plan/mode 的 data.state 须为四值闭集之一（实得 ${describeValue(state)}）`,
+        );
+      }
+    } else if (event.type === 'plan/reviewed') {
+      if (!isJsonObject(event.data)) {
+        throw new BaseError(
+          'SESSION_IMPORT_BAD_FORMAT',
+          `导入事件 seq#${event.seq} plan/reviewed 的 data 须为对象（实得 ${describeValue(event.data)}）`,
+        );
+      }
+      const outcome = (event.data as { outcome?: unknown }).outcome;
+      if (outcome !== 'approve' && outcome !== 'keep' && outcome !== 'unknown') {
+        throw new BaseError(
+          'SESSION_IMPORT_BAD_FORMAT',
+          `导入事件 seq#${event.seq} plan/reviewed 的 data.outcome 须为三值闭集之一（实得 ${describeValue(outcome)}）`,
+        );
+      }
+    } else if (event.type === 'plan/approved') {
+      if (!isJsonObject(event.data)) {
+        throw new BaseError(
+          'SESSION_IMPORT_BAD_FORMAT',
+          `导入事件 seq#${event.seq} plan/approved 的 data 须为对象（实得 ${describeValue(event.data)}）`,
+        );
+      }
+      const sha256 = (event.data as { sha256?: unknown }).sha256;
+      if (typeof sha256 !== 'string' || !PLAN_SHA256_RE.test(sha256)) {
+        throw new BaseError(
+          'SESSION_IMPORT_BAD_FORMAT',
+          `导入事件 seq#${event.seq} plan/approved 的 data.sha256 须为 64 位小写 hex（实得 ${describeValue(sha256)}）`,
+        );
+      }
+    } else if (event.type === 'plan/frozen-snapshot') {
+      if (!isJsonObject(event.data)) {
+        throw new BaseError(
+          'SESSION_IMPORT_BAD_FORMAT',
+          `导入事件 seq#${event.seq} plan/frozen-snapshot 的 data 须为对象（实得 ${describeValue(event.data)}）`,
+        );
+      }
+      const sha256 = (event.data as { sha256?: unknown }).sha256;
+      const bytes = (event.data as { bytes?: unknown }).bytes;
+      if (typeof sha256 !== 'string' || !PLAN_SHA256_RE.test(sha256)) {
+        throw new BaseError(
+          'SESSION_IMPORT_BAD_FORMAT',
+          `导入事件 seq#${event.seq} plan/frozen-snapshot 的 data.sha256 须为 64 位小写 hex（实得 ${describeValue(sha256)}）`,
+        );
+      }
+      if (typeof bytes !== 'number' || !Number.isInteger(bytes) || bytes < 0) {
+        throw new BaseError(
+          'SESSION_IMPORT_BAD_FORMAT',
+          `导入事件 seq#${event.seq} plan/frozen-snapshot 的 data.bytes 须为非负整数（实得 ${describeValue(bytes)}）`,
+        );
+      }
     }
   }
 }
+
+/** 计划快照 64 位小写十六进制 SHA-256 校验正则（05 §1.1 载荷闭集） */
+const PLAN_SHA256_RE = /^[0-9a-f]{64}$/;
 
 /**
  * 块数组元素细校（user/message 第十轮补笔 + assistant/tool-result 第十一轮

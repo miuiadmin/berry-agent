@@ -373,6 +373,20 @@ export interface SafetyGateOptions {
    * 过期由引擎逐调用判定）。缺省无 = 功能关闭。
    */
   readonly toolPolicy?: readonly ToolPolicyEntry[];
+  /**
+   * 计划准入态写门回调（③B 批，04 §9 ⑧——插入评估序 (2) carve-out 之后、(3) read 放行之前）：
+   *  - 返回 `{ action: 'exempt', allowReason }`：计划专用工具按 id 白名单豁免写门且不入审批队列；
+   *  - 返回 `{ action: 'block', reason }`：非 Inactive 态拦截 write / exec 及未申报 effect 工具
+   *    （YOLO 与各审批档不豁免，硬拒落 `gate/decision`）；
+   *  - 返回 `undefined`：不干预，继续走 (3) read 放行及后续审批序。
+   */
+  readonly planWriteGate?: (input: {
+    readonly tool: ToolDefinition;
+    readonly sessionId?: string;
+  }) =>
+    | { readonly action: 'exempt'; readonly allowReason: string }
+    | { readonly action: 'block'; readonly reason: string }
+    | undefined;
 }
 
 /**
@@ -519,7 +533,19 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
     // 让棒后：fence 以空根拒全量写、bash 受只读围禁；携升权申请的 bash 交工具腿
     // 审批照问。(2) carve-out / (5) fence 前核对围禁面在 read-only 下不在本序内
     // 跑（交棒后由工具腿与 fence 自己拒）——保持零审批交互。
-    if (mode === 'read-only' && isSandboxConfinedTool(tool.name)) return next(input);
+    if (mode === 'read-only' && isSandboxConfinedTool(tool.name)) {
+      // 计划准入态防绕过（04 §9 ⑧）：read-only 让棒的正当性来自「fence 空根 / 只读围禁替用户拦着」；
+      // 携升权申请的围禁面调用（如 read-only 下 bash 携 sandbox_permissions 试图升权写）意图离开
+      // read-only 围禁，不得借让棒绕过计划写门
+      if (opts.planWriteGate !== undefined && carriesEscalationRequest(input.args)) {
+        const planVerdict = opts.planWriteGate({ tool, sessionId: input.sessionId });
+        if (planVerdict?.action === 'block') {
+          input.outcome = { action: 'block', reason: planVerdict.reason };
+          return input;
+        }
+      }
+      return next(input);
+    }
 
     /* ---- (2) carve-out 判定（fs 族写路径；任何档含 danger 照走——硬拒） ---- */
     // 授予根 .git 动态 carve-out 节点（wt 挂账批——授予根 .git 同律遮蔽）：
@@ -572,6 +598,22 @@ export function installSafetyGate(dispatch: EventDispatch, opts: SafetyGateOptio
           };
           return input; // 不调 next：短路整链（守门段 block 语义）
         }
+      }
+    }
+
+    /* ---- (2.5) 计划准入态写门（04 §9 ⑧ ③B 批——评估序 (2) carve-out 之后、(3) read 放行之前） ---- */
+    // (3) read 放行与 (5′) 沙箱内免问位均在它之后，均不能绕过计划门；硬 deny 与 carve-out 仍优先。
+    // 计划专用工具按白名单返回 exempt（不入审批队列，审计仍落 gate/decision）；其余 write/exec/未申报
+    // effect 在非 Inactive 三态硬拒 block（YOLO 与各审批档不豁免）。
+    if (opts.planWriteGate !== undefined) {
+      const planVerdict = opts.planWriteGate({ tool, sessionId: input.sessionId });
+      if (planVerdict !== undefined) {
+        if (planVerdict.action === 'exempt') {
+          input.allowReason = planVerdict.allowReason;
+          return next(input);
+        }
+        input.outcome = { action: 'block', reason: planVerdict.reason };
+        return input; // 不调 next：短路整链（计划写门硬拒，不进入审批队列）
       }
     }
 

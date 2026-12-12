@@ -10,6 +10,8 @@
  * 模型批接线）——本文件只提供 flush/close 两个编舞原语。
  */
 import { randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { BaseError, type SessionEvent, type SessionOrigin } from '../contracts/index.js';
 import { SessionLog } from '../session/index.js';
 import type { MigrationSpec } from './migrations.js';
@@ -105,6 +107,8 @@ export class Persistence {
   private readonly registrations = new Map<string, SessionRegistration>();
   /** 时钟注入存柄（53 轮件 B——archiveSession 归档时刻取同源 clock） */
   private readonly clock: () => number;
+  /** 数据目录根（③B 计划文件域随删用——deleteSession 库事务提交后清理 `<dataDir>/sessions/<sessionId>/`） */
+  private readonly dataDir: string;
   private closed = false;
 
   private constructor(
@@ -113,12 +117,14 @@ export class Persistence {
     warn: (message: string) => void,
     onDurableEvent: (payload: { sessionId: string; event: SessionEvent }) => void,
     clock: () => number,
+    dataDir: string,
   ) {
     this.store = store;
     this.writeBehind = writeBehind;
     this.warn = warn;
     this.onDurableEvent = onDurableEvent;
     this.clock = clock;
+    this.dataDir = dataDir;
   }
 
   /**
@@ -127,9 +133,10 @@ export class Persistence {
    */
   static open(options: PersistenceOptions = {}): Persistence {
     const warn = options.warn ?? ((message) => console.error(message));
+    const dataDir = options.dataDir ?? resolveDataDir();
     const store = openStore({
       dbPath: options.dbPath ?? resolveDatabasePath(),
-      dataDir: options.dataDir ?? resolveDataDir(),
+      dataDir,
       migrations: options.migrations,
       warn,
       clock: options.clock,
@@ -149,6 +156,7 @@ export class Persistence {
       warn,
       options.onDurableEvent ?? (() => undefined),
       options.clock ?? (() => Date.now()),
+      dataDir,
     );
   }
 
@@ -320,6 +328,18 @@ export class Persistence {
     this.writeBehind.dropSession(sessionId);
     const gone = this.store.deleteSession(sessionId);
     this.registrations.delete(sessionId);
+    // 计划文件域随删（05 §2.5 ③B 批）：先库行（事实主账）后目录清（补偿步），
+    // 清 `<dataDir>/sessions/<sessionId>/` 整目录（含 plan.md 与 plan-blobs/）；
+    // 校验 sessionId 为合法单路径段防目录逃逸，fs 异常隔离告警不回滚库删
+    if (gone && !this.store.inMemory && isSafeSessionDirSegment(sessionId)) {
+      try {
+        rmSync(join(this.dataDir, 'sessions', sessionId), { recursive: true, force: true });
+      } catch (err) {
+        this.warn(
+          `会话目录清理失败（${sessionId}，库行已删、残留目录留待 GC）：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
     return gone;
   }
 
@@ -491,4 +511,14 @@ export class Persistence {
   get inMemory(): boolean {
     return this.store.inMemory;
   }
+}
+
+/** 会话目录名合法单路径段判据（非空、禁 `.` / `..`、禁斜杠与 NUL/控制字符——防 rmSync 路径逃逸） */
+function isSafeSessionDirSegment(sessionId: string): boolean {
+  if (sessionId.length === 0 || sessionId === '.' || sessionId === '..') return false;
+  for (let i = 0; i < sessionId.length; i++) {
+    const code = sessionId.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || sessionId[i] === '/' || sessionId[i] === '\\') return false;
+  }
+  return true;
 }

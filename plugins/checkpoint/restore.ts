@@ -34,7 +34,13 @@ import { BaseError } from '../../src/contracts/index.js';
 import { createCapture } from './capture.js';
 import { contentHash, type CheckpointStore } from './store.js';
 import type { CheckpointManifest, RewindForkFace, SessionContextFace } from './types.js';
-import { readWorkspaceFile, walkWorkspaceFiles } from './walk.js';
+import {
+  expandExcludePrefixes,
+  isExcludedByPrefix,
+  normalizePathWithRealpath,
+  readWorkspaceFile,
+  walkWorkspaceFiles,
+} from './walk.js';
 
 /** restore 依赖（fork 面与预览时钟注入——组合根装配） */
 export interface RewindRestoreDeps {
@@ -91,9 +97,9 @@ function restoreFailed(detail: string): BaseError {
   return new BaseError('CHECKPOINT_RESTORE_FAILED', `[CHECKPOINT_RESTORE_FAILED] 恢复执行失败：${detail}`);
 }
 
-/** 当前 walk 域哈希清单（preview/restore 共用对账基线——单遍读+哈希） */
-async function currentHashes(root: string): Promise<Map<string, string>> {
-  const walked = await walkWorkspaceFiles(root);
+/** 当前 walk 域哈希清单（preview/restore 共用对账基线——单遍读+哈希；按前缀显式排除 <dataDir>） */
+async function currentHashes(root: string, excludePrefixes: readonly string[] = []): Promise<Map<string, string>> {
+  const walked = await walkWorkspaceFiles(root, undefined, undefined, excludePrefixes);
   const out = new Map<string, string>();
   for (const file of walked) {
     out.set(file.path, contentHash(await readWorkspaceFile(file.absPath)));
@@ -122,8 +128,9 @@ async function atomicWriteFile(absPath: string, content: Buffer, mode?: number):
   }
 }
 
-/** 空目录自底向上清剪（删除步的后置——根自身不删；非空/竞态吞错继续） */
-async function pruneEmptyDirs(root: string, dir: string): Promise<void> {
+/** 空目录自底向上清剪（删除步的后置——根自身与显式排除前缀不删；非空/竞态吞错继续） */
+async function pruneEmptyDirs(root: string, dir: string, expandedExcludes: readonly string[] = []): Promise<void> {
+  if (isExcludedByPrefix(dir, expandedExcludes)) return;
   let entries: Dirent[];
   try {
     entries = await readdir(dir, { withFileTypes: true });
@@ -134,7 +141,7 @@ async function pruneEmptyDirs(root: string, dir: string): Promise<void> {
   // 恒 false 不入——不 rmdir 间接层
   for (const entry of [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     if (!entry.isDirectory()) continue;
-    await pruneEmptyDirs(root, join(dir, entry.name));
+    await pruneEmptyDirs(root, join(dir, entry.name), expandedExcludes);
   }
   if (dir === root) return; // 根不删（删根 = 删工作区本身）
   try {
@@ -147,7 +154,9 @@ async function pruneEmptyDirs(root: string, dir: string): Promise<void> {
 /** 段一：preview（只读对账——恢复 N / 删除 M / 不动 U；不写不删不 fork） */
 export async function previewRewind(store: CheckpointStore, id: string): Promise<RewindPreviewResult> {
   const manifest = await store.loadManifest(id); // NOT_FOUND / STORE_CORRUPT 直通
-  const current = await currentHashes(manifest.workspaceRoot);
+  const excludePrefixes = store.dataDir !== undefined ? [store.dataDir] : [];
+  const expandedExcludes = expandExcludePrefixes(excludePrefixes);
+  const current = await currentHashes(manifest.workspaceRoot, excludePrefixes);
   const manifestMap = new Map(manifest.files.map((f) => [f.path, f.hash]));
   let restoreCount = 0;
   let deleteCount = 0;
@@ -158,8 +167,9 @@ export async function previewRewind(store: CheckpointStore, id: string): Promise
     else if (want === hash) untouchedCount += 1;
     else restoreCount += 1;
   }
-  // manifest 有而当前缺席（删过/现为 gitignore 域外）——同入恢复账
+  // manifest 有而当前缺席（删过/现为 gitignore 域外）——同入恢复账（历史 manifest 中残留的 <dataDir> 条目与 restore 同滤）
   for (const f of manifest.files) {
+    if (isExcludedByPrefix(join(manifest.workspaceRoot, ...f.path.split('/')), expandedExcludes)) continue;
     if (!current.has(f.path)) restoreCount += 1;
   }
   return { manifest, restoreCount, deleteCount, untouchedCount };
@@ -202,37 +212,44 @@ export async function restoreRewind(deps: RewindRestoreDeps, id: string): Promis
     });
 
     /* ---- ② 文件恢复（walk 域内真恢复：改/补 manifest 条目 + 删域外文件 + 清空目录） ---- */
-    const current = await currentHashes(manifest.workspaceRoot);
+    const rawExcludes = deps.store.dataDir !== undefined ? [deps.store.dataDir] : [];
+    const expandedExcludes = expandExcludePrefixes(rawExcludes);
+    const current = await currentHashes(manifest.workspaceRoot, rawExcludes);
     const manifestMap = new Map(manifest.files.map((f) => [f.path, f.hash]));
     let restoredCount = 0;
     let deletedCount = 0;
     let untouchedCount = 0;
 
     // ②a 逐 manifest 条目：哈希同不动（保 mtime）；异/缺席读 blob 原子写回
-    // （mode 位在场时写回后按位 chmod 还原——65 轮件D；缺席回落现状形）
+    // （mode 位在场时写回后按位 chmod 还原——65 轮件D；缺席回落现状形；显式排除前缀兜底跳过）
     for (const entry of manifest.files) {
+      const targetPath = join(manifest.workspaceRoot, ...entry.path.split('/'));
+      if (isExcludedByPrefix(targetPath, expandedExcludes)) continue;
       if (current.get(entry.path) === entry.hash) {
         untouchedCount += 1;
         continue;
       }
       const content = await deps.store.readBlob(entry.hash); // STORE_CORRUPT fail-loud 直通
-      await atomicWriteFile(join(manifest.workspaceRoot, ...entry.path.split('/')), content, entry.mode);
+      await atomicWriteFile(targetPath, content, entry.mode);
       restoredCount += 1;
     }
 
     // ②b walk 域内 manifest 外文件删除（真恢复——不留快照后新增物）
     for (const path of current.keys()) {
       if (manifestMap.has(path)) continue;
+      const targetPath = join(manifest.workspaceRoot, ...path.split('/'));
+      if (isExcludedByPrefix(targetPath, expandedExcludes)) continue;
       try {
-        await rm(join(manifest.workspaceRoot, ...path.split('/')), { force: true });
+        await rm(targetPath, { force: true });
       } catch (err) {
         throw restoreFailed(`删 ${path}（${err instanceof Error ? err.message : String(err)}）`);
       }
       deletedCount += 1;
     }
 
-    // ②c 空目录自底向上清剪（删除步后置；根不删）
-    await pruneEmptyDirs(manifest.workspaceRoot, manifest.workspaceRoot);
+    // ②c 空目录自底向上清剪（删除步后置；根与排除前缀不删，含符号链别称归一）
+    const normalizedRoot = normalizePathWithRealpath(manifest.workspaceRoot);
+    await pruneEmptyDirs(normalizedRoot, normalizedRoot, expandedExcludes);
 
     /* ---- ③ fork（旧史保留——新会话净边界起跑；veto 不回滚文件恢复） ---- */
     // 第③腿抛错折 veto 形回执（data-integrity L1——崩溃窗收口）：② 文件恢复

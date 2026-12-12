@@ -315,7 +315,7 @@
       "since": "1.0",
       "desc": "错误码前缀族明列——文档性常量，供注册面校验与 CI 目录生成； 'HOST_' 系装配根码族",
       "kind": "const",
-      "sig": "13b7aea88782d668"
+      "sig": "c54bb9558c67e5ae"
     },
     {
       "symbol": "EVENT_CATEGORIES",
@@ -357,9 +357,9 @@
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "user/message 的 source 归因词汇闭集（05 §3.1 表全列）：六字面量 ∪ 三前缀模板串",
+      "desc": "user/message 的 source 归因词汇闭集（05 §3.1 表全列）：七字面量 ∪ 三前缀模板串",
       "kind": "type",
-      "sig": "4b762ab725c557f8"
+      "sig": "4033977388cc5f18"
     },
     {
       "symbol": "EventSourceKind",
@@ -368,7 +368,7 @@
       "since": "1.0",
       "desc": "source 归一化种类（前缀型归并到 kind；字面量一一对应）",
       "kind": "type",
-      "sig": "8cfb9fde8b34bf8d"
+      "sig": "49d22de4a588b33b"
     },
     {
       "symbol": "EventTypeMeta",
@@ -2514,6 +2514,34 @@
       "tier": "stable",
       "since": "1.0",
       "desc": "marketplace 源添加 provenance 审计（硬伤处置第三批·⑤辅件B笔 2026-10-16——05 §1.1 铸族注升格；立题档辅件 B 节源添加 durable 审计件）：载荷 {action（v1 值域 add 单值——remove/update 源管理动词随其落码批扩值、悬空枚举值不入值域）, name, sourceType（github|git|url|local）, sourceUri, commit?（git 源锁定 catalog commit——字段集与源清单账本同源）}；写点 = 源管理命令面 add 成功尾恰一笔（add 三腿——local 快照拷贝 / git·github clone 提升 / url 平铺 JSON——共汇位）、失败路径零落账（拒路径零审计律）；装源动作不挂 door（door 防插件/模型道，装源是显式用户动作）；写入者 = host 装配根源管理命令面（audit 流单写者律）；载体 = audit_events"
+    },
+    {
+      "symbol": "plan/approved",
+      "module": "session-events",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "计划批准事实与注入依据（③B 批，05 §1.1 / 03 §10.5：载荷 {sha256}；用户批准后按该哈希自不可变快照 blob 读出正文并以 source=approved-plan-injection 注入实现轮，保证批准字节与注入字节严格一致；永不进模型上下文）"
+    },
+    {
+      "symbol": "plan/frozen-snapshot",
+      "module": "session-events",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "退出冻结快照元数据记录（③B 批，05 §1.1 / 03 §10.5：载荷 {sha256, bytes}；冻结正文落盘于内容寻址 blob 域 <dataDir>/sessions/<sessionId>/plan-blobs/<sha256>、不进事件账；超帽直接拒 ExitPlanMode 且不截断；永不进模型上下文）"
+    },
+    {
+      "symbol": "plan/mode",
+      "module": "session-events",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "计划准入态 fold 真源（③B 批，05 §1.1 / 03 §10.5：载荷 {state: inactive|pending|active|exit-pending} 四值闭集，append 即切换、重放即恢复、无旁路文件真源；canonical 计划文件路径按当前 sessionId 派生、不进载荷；永不进模型上下文）"
+    },
+    {
+      "symbol": "plan/reviewed",
+      "module": "session-events",
+      "tier": "stable",
+      "since": "1.0",
+      "desc": "计划退出审阅问卷结果留账（③B 批，05 §1.1 / 03 §10.5：载荷 {outcome: approve|keep|unknown} 三值闭集；approve 与 plan/approved 同组连续落账，keep/unknown 迁回 active；永不进模型上下文）"
     },
     {
       "symbol": "plugin/grants",

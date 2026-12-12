@@ -88,7 +88,10 @@ import {
   SessionManager,
   appendSessionNotice,
   appendForkLineageNotice,
+  evaluatePlanWriteGate,
+  PLAN_SNAPSHOT_DEFAULT_MAX_TOKENS,
 } from '../conversation/index.js';
+import { createPlanController, type PlanController } from './plan-tools.js';
 import type {
   ControlCaller,
   ControlUsedRecord,
@@ -374,6 +377,13 @@ export interface ConversationStackOptions {
     readonly log: SessionLog;
     readonly driver: ConversationDriver;
   }) => void;
+  /**
+   * 计划准入态入口策略（③B 批，04 §9 ⑥ / 03 §10.5 ⑨）：缺省 `'manual'`；
+   * v1 生产由 settings-store 读侧仅产 `'manual' | 'off'`（`'agent'` 仅作扩展/单测注入位）。
+   */
+  readonly planModeEntry?: 'manual' | 'off' | 'agent';
+  /** 退出冻结计划快照 token 上限声明（③B 批，04 §9 ⑥：缺省 12_000、下限 2_000） */
+  readonly planSnapshotMaxTokens?: number;
 }
 
 /** 启动会话回执（07 §5 启动会话策略的产物面） */
@@ -426,6 +436,8 @@ export interface ConversationStack {
   readonly llmRuntime: LlmRuntime;
   readonly scope: Scope;
   readonly dispatch: EventDispatch;
+  /** 计划准入态控制器（③B 批，03 §10.5；内存模式无数据目录时诚实缺席 undefined） */
+  readonly plan: PlanController | undefined;
   readonly model: string;
   /**
    * 附件库读面（03 §10.4 ③ 剪贴板附件批）：受理链（装配桥 submitPrompt
@@ -1888,6 +1900,44 @@ export function createConversationStack(options: ConversationStackOptions): Conv
   };
 
   /**
+   * 计划准入态控制器（③B 批，03 §10.5 / 04 §9 ⑧ / 05 §1.1/§4/§9）：宿主单真身。
+   * 内存模式无数据目录（dataDir === null）时诚实缺席 undefined（与 attachments 附件库同律）。
+   */
+  const planController: PlanController | undefined =
+    options.runtime.dataDir !== null
+      ? createPlanController({
+          dataDir: options.runtime.dataDir,
+          getEntryMode: () => options.planModeEntry ?? 'manual',
+          getSnapshotMaxTokens: () => options.planSnapshotMaxTokens ?? PLAN_SNAPSHOT_DEFAULT_MAX_TOKENS,
+          hasQuestionsBackend: () => channels.hasQuestionsBackend(),
+          askQuestions: (sessionId, questions, askOpts) => channels.questions(sessionId, questions, askOpts),
+          contextWindowOf: (log) => contextWindowOfModel(driverModelOf(log.sessionId, log)),
+          compactForOverflow: (log) => compaction.compactForOverflow(log),
+          deliverApprovedPlan: (log, message) => {
+            const drv = manager.driverOf(log.sessionId);
+            if (drv === undefined) return false;
+            void drv.deliverApprovedPlan(message).catch((err: unknown) => {
+              warn(
+                `已批准计划注入实现轮失败（session=${log.sessionId}）：${err instanceof Error ? err.message : String(err)}`,
+              );
+            });
+            return true;
+          },
+          isDriverRunning: (log) => manager.driverOf(log.sessionId)?.running === true,
+          scheduleAfterToolBatch: (log, task, onDiscard) => {
+            const drv = manager.driverOf(log.sessionId);
+            if (drv === undefined) return false;
+            return drv.scheduleAfterToolBatch(task, onDiscard);
+          },
+          syncTimeline: (log) => {
+            manager.driverOf(log.sessionId)?.syncTimelineFromLog();
+          },
+          flush: () => options.runtime.persistence.flush(),
+          warn,
+        })
+      : undefined;
+
+  /**
    * 驱动在场形的会话生效模型：per-session 显式覆盖 ?? 会话模型 fold 现值 ?? 栈
    * 基线——与驱动装配的模型取值器同语义（三级优先序单源 resolveSessionModelOr
    * Baseline）。判阈供笔取窗按它取（05 §2.1「真值供笔定形注」批注——会话当前
@@ -2108,10 +2158,30 @@ export function createConversationStack(options: ConversationStackOptions): Conv
         // TOOL_GATE_FAILED fail-closed（执法位读失败拒执行——同一坏词工具位
         // 两读位同拒）
         policy: () => foldSessionApprovalPolicy(session.events(), options.approvalPolicy ?? DEFAULT_APPROVAL_POLICY),
+        // 计划准入态写门（③B 批，04 §9 ⑧）：插入守门评估序 (2) carve-out 后、(3) read 放行前；
+        // 计划专用工具按白名单豁免写门且不入审批队列，其余 write/exec/未申报在非 Inactive 三态硬拒
+        ...(planController !== undefined
+          ? {
+              planWriteGate: ({
+                tool,
+                sessionId: sid,
+              }: {
+                readonly tool: ToolDefinition;
+                readonly sessionId?: string;
+              }) =>
+                evaluatePlanWriteGate({
+                  log: session,
+                  dataDir: planController.dataDir,
+                  tool,
+                  sessionId: sid ?? sessionId,
+                }),
+            }
+          : {}),
         // 会话维工具族并入扩展位（bootTools 同位——模型可见清单恒在律）；
         // 操控三件同位并入（e-4——恒挂载，门检在受理器内执法）；
         // ccr_retrieve 同位并入（05 §2.1 压缩可逆性——恒挂载：压缩归档原文
         // 回取面，turn 1 起在场永不摘除；memory 形随工具整面缺席）；
+        // 计划准入态宿主直构三件（③B 批，owner='core:host'）同位并入；
         // extraTools 会话维追加位（缺口 #5——issue 工具面经管道注册并入，
         // boot 全局层之后、会话族之前：宿主全局面 → 本会话编排面 → 观测族）
         extraTools: () => [
@@ -2120,6 +2190,10 @@ export function createConversationStack(options: ConversationStackOptions): Conv
           ...sessionTools,
           ...createControlTools({ callerSessionId: sessionId, control: sessionsControl }),
           ...createCcrRetrieveTool({ events: () => session.events() }),
+          // 委派子会话（origin='delegation'）无计划主体身份，不挂载计划三件（03 §10.5）
+          ...(planController !== undefined && session.lineage?.origin !== 'delegation'
+            ? planController.toolsForSession(session)
+            : []),
         ],
         ...(goalTodo !== undefined ? { todoTool: goalTodo } : {}),
         sensitiveValues, // 出口消毒值基腿（栈级单闭包——多会话装配共享，live 读）
@@ -2360,10 +2434,19 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     // 一次登记面出册，测试替身零行为差）。出册步是 Map 操作不抛；调用方 seam 异常由
     // manager 发射位吞隔离（既有——不回卷收口序）
     onSessionClosed: (sessionId) => {
+      planController?.cancelInFlightReview(sessionId);
       unregisterExternalEventSink(sessionId);
       options.onSessionClosed?.(sessionId);
     },
-    ...(options.onSessionResumed !== undefined ? { onSessionResumed: options.onSessionResumed } : {}),
+    // 会话恢复重放入口（①B Job 账本对账 + ③B 计划准入态批准半组对账与启动收敛）：
+    // 仅在 open 既有会话时惰性触发一次，幂等复开不重放；若对账补写了 durable 事件，同步重播种驱动 timeline
+    onSessionResumed: (resumed) => {
+      const reconciled = planController?.reconcileSession(resumed.log);
+      if (reconciled?.reconciled) {
+        resumed.driver.syncTimelineFromLog();
+      }
+      options.onSessionResumed?.(resumed);
+    },
     // —— 删除编排三 seam（05 §2.5 会话删除编排定形注②——编排真身 =
     // manager.deleteSession，装配位在此接线；缺席形不设位保持测试替身零行为）——
     // ① channels 收口步：unregisterSession（提问队列收口 + widget 清空——
@@ -2659,6 +2742,7 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     llmRuntime,
     scope,
     dispatch,
+    plan: planController,
     // 读面 getter 活读（属性快照形不随旋钮换档——测试实证抓获）
     get model() {
       return currentModel;

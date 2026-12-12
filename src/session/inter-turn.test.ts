@@ -67,6 +67,11 @@ const INTER_TURN_TYPES = [
   // ①B Job 账本两枚 log-only 核心词（归非 turn 体，永不进模型上下文）
   'job/start',
   'job/end',
+  // ③B 计划准入态四枚 log-only 核心词（归非 turn 体，永不进模型上下文）
+  'plan/mode',
+  'plan/approved',
+  'plan/reviewed',
+  'plan/frozen-snapshot',
 ] as const;
 
 const of = (type: string, data: Record<string, unknown> = {}): { type: string; data: unknown } => ({ type, data });
