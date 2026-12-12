@@ -1,9 +1,10 @@
 /**
- * persist — 主库归属与数据目录解析（05 篇 §6.7 三级梯子 + §6.6 权限纪律）。
+ * persist — 主库归属与数据目录解析（05 篇 §6.7 四层梯子 + §6.6 权限纪律）。
  *
- * 三级梯子：显式 BERRY_AGENT_DATA_DIR > 显式 BERRY_AGENT_DB_PATH > 缺省
- * ~/.berry-agent/sessions.db。环境变量优先级与命名全表在 07 篇；本文件是
- * 梯子的唯一实现（宿主各入口共用，禁止散落第二份解析）。
+ * 四层梯子：显式 BERRY_AGENT_DB_PATH > 显式 --data-dir > 显式
+ * BERRY_AGENT_DATA_DIR > 缺省 ~/.berry-agent/sessions.db。环境变量优先级与
+ * 命名全表在 07 篇；本文件是梯子的唯一实现（宿主各入口共用，禁止散落
+ * 第二份解析）。
  */
 import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
