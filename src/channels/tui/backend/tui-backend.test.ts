@@ -12123,6 +12123,50 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       emit(backend, { type: 'message_update', role: 'assistant', partial: mixedSnapshot(['**分析中**'], []) });
       expect(labelSeq(io.frames).at(-1)).toBe('思考中 · 分析中（ctrl+x t 展开）'); // 当帧即最新
     });
+
+    it('【修前红】起手帧（* → ** 剥空预览缺席）不吞首条非空预览：**分 当帧即刻领沿并起 300 ms 窗（义务 #3 / 自决 B.2）', () => {
+      const rig = labelRig(); // 起跑后 t=1
+      rig.think('*'); // 起手帧——剥后空串，渲染缺席形「思考中…」
+      rig.think('**'); // 仍为缺席形
+      expect(labelSeq(rig.io.frames)).toEqual(['思考中…（ctrl+x t 展开）']);
+      // 紧随 2 ms 后首条非空预览到达——不得被起手空值窗吞掉，须当帧即刻领沿
+      rig.think('**分');
+      expect(labelSeq(rig.io.frames).at(-1)).toBe('思考中 · 分（ctrl+x t 展开）');
+      // 领沿后起 300 ms 窗——窗内新预览入暂存、窗满由 tick 冲出
+      rig.think('**分析中**');
+      expect(labelSeq(rig.io.frames).at(-1)).toBe('思考中 · 分（ctrl+x t 展开）');
+      rig.clock.advance(300);
+      rig.backend.tick();
+      rig.pump();
+      expect(labelSeq(rig.io.frames).at(-1)).toBe('思考中 · 分析中（ctrl+x t 展开）');
+      rig.backend.stop();
+    });
+
+    it('【修前红】resize 75ms 防抖窗内（即刻缩宽先于 handleResize）：旧宽暂存预览不被 tick 误按新宽写回', () => {
+      const rig = labelRig(); // 初始 80×40
+      const longTitle = '这是一条在八十列宽下可以显示大半而在四十列宽下必须更短截断的长思考标题内容';
+      rig.think('短'); // t=1 80 列领沿
+      rig.think(longTitle); // t=2 80 列长预览入暂存（预算按 80 列截断）
+      rig.clock.advance(290); // 距窗满仅剩约 10 ms（防抖窗 75 ms 内必跨窗满）
+      // 缩窗 80 → 40：onResize 即刻调用 redrawFixedOnResize（driver.geometry.columns 立刻变为 40），75 ms 后才 handleResize
+      rig.io.columns = 40;
+      rig.io.emitResize();
+      rig.clock.advance(20); // 仍处于 75 ms 防抖窗内，但旧 80 列窗已满并触发 tick
+      rig.backend.tick();
+      rig.pump();
+      // 若旧 80 列暂存文被按 40 列标宽写回，渲染出的标签行宽会越过 40 列；正确行为是防抖窗内清位并按 40 列现算（≤ 40 列）
+      const slot = (
+        rig.backend as unknown as {
+          transcript: {
+            readonly blocks: readonly { kind: string; thinkingPreview?: { text: string; columns: number } | null }[];
+          };
+        }
+      ).transcript.blocks.at(-1);
+      if (slot?.thinkingPreview != null) {
+        expect(stringWidth(`思考中 · ${slot.thinkingPreview.text}（ctrl+x t 展开）`)).toBeLessThanOrEqual(40);
+      }
+      rig.backend.stop();
+    });
   });
 
   describe('轨道 A 计数显示缓存（流式节拍律批①——07 篇 L220 ①「计数显示缓存」；L279 对端注）', () => {
@@ -12275,6 +12319,54 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       const steady = rig.io.frames.length;
       rig.delta('字'.repeat(9_000));
       expect(stripAnsi(rig.io.frames.slice(steady).join(''))).not.toContain('9.0K');
+      rig.backend.stop();
+    });
+
+    it('【修前红】相位切换（思考 → 正文 与 交错 正文 → 思考）窗内立即失效计数显示缓存——当帧读最新值并重起 300 ms 窗（07 篇 L220 ①）', () => {
+      const rig = textRig();
+      // 思考相位领沿（t=1，起 [1, 301) 窗）：估值 5 → 屏面显「本轮   5」
+      emit(rig.backend, { type: 'message_update', role: 'assistant', partial: mixedSnapshot(['思'.repeat(5)], []) });
+      rig.clock.advance(2);
+      // 窗内继续思考：估值涨到 50，入暂存不刷屏
+      emit(rig.backend, { type: 'message_update', role: 'assistant', partial: mixedSnapshot(['思'.repeat(50)], []) });
+      rig.clock.advance(2);
+      expect(stripAnsi(rig.io.bytes)).toContain('本轮   5');
+      expect(stripAnsi(rig.io.bytes)).not.toContain('本轮  50');
+      // 窗内（距领沿 4 ms < 300 ms）相位切正文：计数显示缓存立即失效，当帧读最新估值（50 + 30 = 80）
+      const fromText = rig.io.frames.length;
+      emit(rig.backend, {
+        type: 'message_update',
+        role: 'assistant',
+        partial: mixedSnapshot(['思'.repeat(50)], ['文'.repeat(30)]),
+      });
+      rig.clock.advance(2);
+      expect(stripAnsi(rig.io.frames.slice(fromText).join(''))).toContain('本轮  80');
+      // 新窗已重起——正文窗内后续增长入暂存
+      const steadyText = rig.io.frames.length;
+      emit(rig.backend, {
+        type: 'message_update',
+        role: 'assistant',
+        partial: mixedSnapshot(['思'.repeat(50)], ['文'.repeat(100)]),
+      });
+      rig.clock.advance(2);
+      expect(stripAnsi(rig.io.frames.slice(steadyText).join(''))).not.toContain('本轮 150');
+      // 窗内交错切回思考相位（正文 → 思考）：再次立即失效，当帧读最新估值（50 + 100 + 20 = 170）
+      const fromBack = rig.io.frames.length;
+      emit(rig.backend, {
+        type: 'message_update',
+        role: 'assistant',
+        partial: {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: '思'.repeat(50) },
+            { type: 'text', text: '文'.repeat(100) },
+            { type: 'thinking', thinking: '再'.repeat(20) },
+          ],
+          timestamp: 1,
+        } as unknown as AgentMessage,
+      });
+      rig.clock.advance(2);
+      expect(stripAnsi(rig.io.frames.slice(fromBack).join(''))).toContain('本轮 170');
       rig.backend.stop();
     });
   });

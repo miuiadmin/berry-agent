@@ -1666,6 +1666,15 @@ interface CountDisplayText {
 }
 
 /**
+ * 折叠思考标签采样项（轨道 A——流式节拍律批①）：携带生成该预览的列宽——resize 防抖
+ * 窗内列宽即时收敛时，tick 冲出位据列宽拒写旧宽截尾文本。
+ */
+interface LabelPreviewEntry {
+  readonly text: string;
+  readonly columns: number;
+}
+
+/**
  * 键位串 → 显示名（任务行中断提示段消费）：escape → ESC、ctrl+c → Ctrl+C
  * （首段大写 + 单字符大写——global.interrupt 系不可覆盖位恒缺省键集，此处
  * 仅呈现面规范化不涉解析语义）。
@@ -2334,7 +2343,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 重绘读不到最新原文）；首行占满预算后候选等值零变更零推帧。settled 翻真帧与
    * message_end / agent_end 先清暂存（防短思考把窗内陈旧标签冻进 inline scrollback）。
    */
-  private readonly labelSampler: OverlaySampler<string>;
+  private readonly labelSampler: OverlaySampler<LabelPreviewEntry>;
   /**
    * 失败原因**持有档**（失败直呈律 V-0 注②）：agent_end failed 的 errorMessage
    * 存账（终态揭示延后——批 4 持有档），retry_wait_end {aborted|exhausted} 揭示
@@ -2846,9 +2855,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       windowMs: STREAM_PACING_PARAMS.headMinDwellMs,
       passthrough: this.trackADirect,
     });
-    this.labelSampler = new OverlaySampler<string>({
+    this.labelSampler = new OverlaySampler<LabelPreviewEntry>({
       windowMs: STREAM_PACING_PARAMS.labelMinDwellMs,
       passthrough: this.trackADirect,
+      equals: (a, b) => a.text === b.text && a.columns === b.columns,
     });
     this.countSampler = new OverlaySampler<CountDisplayText>({
       windowMs: STREAM_PACING_PARAMS.countDisplayWindowMs,
@@ -6198,9 +6208,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         const columns = this.driver.geometry.columns;
         const candidate = this.transcript.slotThinkingPreviewCandidate(columns);
         if (candidate === undefined) return; // 无槽 / 槽无思考——无标签可采样
-        if (this.transcript.slotSettleFlipped) this.labelSampler.reset(); // 结算翻真——先冲出最新
-        const emitted = this.labelSampler.offer(candidate, this.now());
-        if (emitted !== null) this.transcript.setSlotThinkingPreview(emitted.value, columns);
+        // 结算翻真先冲出最新（义务 #2）；起手帧（`*` / `**` 等剥空预览缺席形）转首个非空预览
+        // 同为语义边界——先复位采样位令首条非空预览当帧领沿并起窗，不被空值窗吞（义务 #3 / 自决 B.2）
+        if (
+          this.transcript.slotSettleFlipped ||
+          (candidate !== '' && this.transcript.slotThinkingPreviewText(columns) === '')
+        ) {
+          this.labelSampler.reset();
+        }
+        const emitted = this.labelSampler.offer({ text: candidate, columns }, this.now());
+        if (emitted !== null) this.transcript.setSlotThinkingPreview(emitted.value.text, emitted.value.columns);
         return;
       }
       case 'message_start':
@@ -6242,10 +6259,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 轨道 A 活头窗满冲出（驻留窗未满 / 无暂存 / 等值——due 返 null 零开销）
     const headDue = this.headSampler.due(now);
     if (headDue !== null) this.applyThinkingHead(headDue.value);
-    // 轨道 A 折叠标签窗满冲出：写回槽采样预览位后推转录区帧（enqueuePresent / requestRender）
-    // ——不触 touchFixed（固定区无可见变化）；候选等值时 transcript 侧零变更、零推帧
+    // 轨道 A 折叠标签窗满冲出：仅采样列宽与当前列宽一致时写回（resize 防抖窗内拒写旧宽截尾文本）
+    // 后推转录区帧（enqueuePresent / requestRender）——不触 touchFixed；候选等值零变更零推帧
     const labelDue = this.labelSampler.due(now);
-    if (labelDue !== null && this.transcript.setSlotThinkingPreview(labelDue.value, this.driver.geometry.columns)) {
+    if (
+      labelDue !== null &&
+      labelDue.value.columns === this.driver.geometry.columns &&
+      this.transcript.setSlotThinkingPreview(labelDue.value.text, labelDue.value.columns)
+    ) {
       this.enqueuePresent();
       this.requestRender();
     }
@@ -6324,7 +6345,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private redrawFixedOnResize(): void {
     if (this.suspendedMain) return;
     this.runInFrame(() => {
+      const prevCols = this.driver.geometry.columns;
       this.driver.retakeGeometry();
+      if (this.driver.geometry.columns !== prevCols) {
+        // 列宽即时收敛（防抖 75ms 之前）：旧宽截尾的折叠标签采样与暂存即刻失效，避免 tick 误写旧宽文本
+        this.labelSampler.reset();
+        this.transcript.clearSlotThinkingPreview();
+      }
       this.editor.setMaxVisibleLines(
         this.fixedEditorCap ?? editorHeightCapForMode(this.io.size().rows, this.editorCapMode()),
       );
@@ -10258,8 +10285,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           }
           this.turnEstimator.onUpdate(event.partial);
           const hasTextTail = this.transcript.streamingTextLineCount(this.io.size().columns) > 0;
+          const prevTail = this.lastTailKind;
           const tail = tailBlockKind(event.partial);
           this.lastTailKind = tail; // 留存（复原律重建态① 的 R80 隐藏位三真输入之一）
+          // 相位切换（思考 ↔ 正文）立即失效计数显示缓存（07 篇 L220 ①「相位切换与终态立即失效」）：
+          // 须早于 enterThinking / enterGenerating（同步直出模式立即重画即读新值）；保留切前缓存供
+          // 下方比对，避免计数未变时触发多余 touchFixed
+          const phaseSwitched = prevTail !== null && tail !== prevTail;
+          const countBeforePhase = phaseSwitched ? this.countDisplay : null;
+          if (phaseSwitched) this.invalidateCountDisplay();
           // R80 流式尾在场隐藏律（07 §4.1 L219）：槽开 ∧ 本帧文本尾窗写出行数 > 0
           // （思考标签行不计；interleaved 重入思考段时恢复显活头）→ 状态行量高 0，
           // 本轮读数临时挪至 footer 行 1 尾注；纯思考期仍在场显活头，无时间阈值
@@ -10313,8 +10347,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
             this.countSampler.reset();
           }
           const countDue = this.countSampler.offer(countsNow, this.now());
-          if (countDue !== null && this.applyCountDisplay(countDue.value)) this.touchFixed();
-          else if (hideForStreamTail && this.speedDisplayDue()) this.touchFixed(); // R80 隐藏期速度槽显示到期——事件驱动触帧节律维持
+          if (countDue !== null) {
+            const changed =
+              this.applyCountDisplay(countDue.value) &&
+              (countBeforePhase === null ||
+                countBeforePhase.turn !== countDue.value.turn ||
+                countBeforePhase.context !== countDue.value.context);
+            if (changed) this.touchFixed();
+          } else if (hideForStreamTail && this.speedDisplayDue()) {
+            this.touchFixed(); // R80 隐藏期速度槽显示到期——事件驱动触帧节律维持
+          }
         }
         break;
       case 'tool_execution_start':

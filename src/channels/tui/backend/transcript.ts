@@ -2663,6 +2663,17 @@ export class LiveTranscript {
   }
 
   /**
+   * 采样位当前读数（编排层判断起手缺席形 `''` 转首条非空预览语义边界用）：
+   * 仅末槽在场且已按同列宽采样时返回其文本（`''` = 起手缺席形）；未采样或列宽失配返 null。
+   */
+  slotThinkingPreviewText(columns: number): string | null {
+    const slot = this.blocks[this.blocks.length - 1];
+    if (slot === undefined || slot.kind !== 'streaming') return null;
+    const current = slot.thinkingPreview ?? null;
+    return current !== null && current.columns === columns ? current.text : null;
+  }
+
+  /**
    * 采样位写回（编排层驻留窗领沿 / 冲出时调用）：只换末槽块对象（他块身份不动——present op
    * 快照不受扰）。返回是否变更——等值（同文同列宽）或无槽返 false（调用侧据此零推帧）。
    */
