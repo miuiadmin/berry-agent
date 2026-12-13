@@ -113,23 +113,28 @@ const HEADING_RE = /^(#{1,6})\s+(.*)$/;
  * setext 下划线行（挖掘 51 轮件 B——=+/-+ 纯串）：段落已累积内容行时使
  * 段落整体翻标题（'='→H1 / '-'→H2，CommonMark setext 律）；单横线短下划
  * 线同翻 H2（setext 下划线无最短长）。
+ * 导出供 holdback 尾行门控同源消费（流式节拍律批①——紧跟开放段落的 setext
+ * 下划线候选抑制集与解析侧同一判据）。
  */
-const SETEXT_RE = /^(=+|-+)$/;
+export const SETEXT_RE = /^(=+|-+)$/;
 /** 水平线（同字符 ≥3、容忍符间空格） */
 const HR_RE = /^(?:[-*_])(?:\s*[-*_]){2,}$/;
 /**
  * 列表项行（前导缩进 + 无序符或有序序号符 + 空格 + 内容）。2026-12-03 R102 ④
  * （07 篇 L196 ⑨ 3c 规范先行）：marker 后内容**可空**——裸 `-`／`*`／`+`／
  * `N.`／`N)` 判空列表项（保 marker；CommonMark 律），第三捕获组缺席 = 空项。
+ * 导出供 holdback 预览空距判定同源消费（流式节拍律批①——紧跟单视觉行列表项的
+ * 零空距判据与解析侧同一正则）。
  */
-const LIST_RE = /^(\s*)([-*+]|\d+[.)])(?:[ \t]+(.*))?$/;
+export const LIST_RE = /^(\s*)([-*+]|\d+[.)])(?:[ \t]+(.*))?$/;
 /**
  * 空列表标记行判（R102 ④——setext 守卫与定义行预扫段落起点判共用单源）：
  * 去首尾空白后恰为一个列表标记符。单横线 `-` 既是合法空列表标记也是 setext
  * H2 下划线形——段落后的 `-` 行自此按空列表项论、不翻标题；`--` 及以上
  * 非列表标记，setext 维律不动。
+ * 导出供 holdback 尾行门控同源消费（流式节拍律批①）。
  */
-function isEmptyListMarkerLine(trimmed: string): boolean {
+export function isEmptyListMarkerLine(trimmed: string): boolean {
   return /^([-*+]|\d+[.)])$/.test(trimmed);
 }
 /**

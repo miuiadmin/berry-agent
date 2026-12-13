@@ -157,11 +157,13 @@ describe('R33 流式稳定：四形回持集（表格 / 可变围栏 / 裸列表
 });
 
 describe('R33 尾行门控与预览抑制（streaming-013 / streaming-038）', () => {
-  it('表格半截数据行与半截定界行从不显示，换行到达后一次性纳入', () => {
+  it('表格半截数据行与半截定界行从不显示，换行到达后一次性纳入（表外含竖线尾行翻档为单行段落预览）', () => {
     const s = new StreamingMarkdown();
-    // 半截表头行含 '|' → 抑制预览
+    // 流式节拍律批①翻档（07 篇 L212 ① / L220 ⑥）：空源的半截表头行含 '|'——表外竖线不再抑制，
+    // 按单行 paragraph 预览（稳定面不推进；修前红锚 = 返 []）
     s.update('| A | B');
-    expect(plainRows(s, 40)).toEqual([]);
+    expect(plainRows(s, 40)).toEqual(['| A | B']);
+    expect(s.stableLineCount(40)).toBe(0);
 
     // 表头换行 + 半截定界行 '| ---' → 不早翻表、不预览半截定界行
     s.update('| A | B |\n| ---');
@@ -181,17 +183,20 @@ describe('R33 尾行门控与预览抑制（streaming-013 / streaming-038）', (
     expect(afterNl.join('\n')).toContain('val');
   });
 
-  it('疑似结构行（裸列表标记、围栏起手、缩进行、引用行）不预览，表后/围栏后普通散文恢复预览', () => {
+  it('疑似结构行（围栏起手、缩进行、引用行、表内 / 围栏内）不预览；裸列表符与含竖线尾行翻档为单行段落预览；表后/围栏后普通散文恢复预览', () => {
+    // 流式节拍律批①翻档（07 篇 L212 ① / L220 ⑥）：R33「裸列表标记、含竖线」撤回预览——
+    // 表外竖线与裸列表符（含带尾随空白形）改按单行 paragraph 预览（稳定面仍不推进）
+    for (const partial of ['| partial header', '-', '- ', '1.', '1. ']) {
+      const released = new StreamingMarkdown();
+      released.update(partial);
+      expect(plainRows(released, 40), `released partial=${JSON.stringify(partial)}`).toEqual([partial.trimEnd()]);
+      expect(released.stableLineCount(40)).toBe(0);
+    }
     for (const [committed, partial] of [
-      ['', '| partial header'],
       ['', '```ts'],
       ['', '~~~py'],
       ['', '`'],
       ['', '``'],
-      ['', '-'],
-      ['', '- '],
-      ['', '1.'],
-      ['', '1. '],
       ['', '  indented'],
       ['', '> quoted'],
       ['```ts\n', 'const x = 1;'],

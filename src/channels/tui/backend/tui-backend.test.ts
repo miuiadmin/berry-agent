@@ -318,12 +318,17 @@ describe('TuiBackend 直播呈现', () => {
     // 帧字节行数维有界（尾窗 ≤ 容量行）——触发语料改**单行超帽**形（H1 长标
     // 题行 ≈ 27 位 > 16，尾窗含该行即超帽）
     // ——超帽帧本帧仍 markdown 直推（帧已落账不回改），present 后降档（弃 doc），
-    // 次帧起流式正文纯文本直推
+    // 次帧起流式正文纯文本直推。流式节拍律批①（07 篇 L220 ⑥）起未换行待定尾行预览恒为单行
+    // paragraph（不走块级分类）——超帽触发语料改**已提交**的长标题行（换行到达后入主解析）
     const { io, backend } = makeBackend({ streamFrameByteCap: 16 });
     emit(backend, { type: 'message_start', role: 'assistant' });
     emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('甲') }); // 1 字节不超帽
     io.bytes = '';
-    emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('甲\n# 标题行加长使单行超帽') });
+    emit(backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: assistantMsg('甲\n# 标题行加长使单行超帽\n'),
+    });
     expect(io.bytes).toContain('\x1b[1;4;91m# 标题'); // 超帽帧本帧仍 markdown（R-3 H1 属性游程——降档不回改已落帧；R08 +SGR 91）
     io.bytes = '';
     emit(backend, {
@@ -342,7 +347,7 @@ describe('TuiBackend 直播呈现', () => {
     emit(ctl.backend, {
       type: 'message_update',
       role: 'assistant',
-      partial: assistantMsg('甲\n# 标题行加长使单行超帽'),
+      partial: assistantMsg('甲\n# 标题行加长使单行超帽\n'),
     });
     emit(ctl.backend, {
       type: 'message_update',

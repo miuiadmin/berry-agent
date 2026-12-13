@@ -260,13 +260,16 @@ describe('MainScreen 固定区增高推送（R133 落码细则——07 篇 L219 
   it.each([3, 5])(
     '固定区 4→%i（两向）不清零槽行账：槽回缩后余行清除够到旧槽尾，旧折行尾巴不滞屏（修前红）',
     async (to) => {
-      const cols = 40;
+      const cols = 38;
       const { io, screen } = makeRig(4, ROWS, cols);
       const doc = new StreamingMarkdown();
-      const open = `[文档](https://example.com/very/long/path/abcdef/ghijklmnopqrstu`;
+      const label = `${'文'.repeat(17)}尾`; // 18 字 = 36 列
+      const open = `[${label}](https://example.com/very/long/path/abcdef/ghijklmnopqrstu`;
       doc.update(open);
-      screen.present([slot(open, doc)]); // 未闭合链接按原文直写——终端软折占 2 物理行（行 0–1）
-      expect((await bufferOf(io, cols, ROWS))[1]).toContain('path/abcdef');
+      // 流式节拍律批①（07 篇 L220 ⑥）：未闭合行内链接截停保留壳 [label]——目的串不呈现（修前按原文
+      // 直写软折 2 行）；长标签壳恰越折行界（doc 宽 36：[ + 36 列 + ]）占 2 物理行（行 0–1）
+      screen.present([slot(open, doc)]);
+      expect((await bufferOf(io, cols, ROWS))[1]).toContain('尾]');
 
       screen.setFixed(fixedGrid('changed', to, cols));
       const closed = `${open})`;
