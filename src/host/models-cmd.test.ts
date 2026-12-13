@@ -1393,3 +1393,65 @@ describe('models discover P1 复审加固锁（2026-12-10 同批）', () => {
     }
   });
 });
+
+// 独立 describe：主题为 models test / list 两动词的原型链键名防护（与上方「models discover P1 复审加固锁」块分立）
+describe('models 动词原型链键名防护（2026-12-13 内置模型知识表批——冷读第 2 轮同类顺修）', () => {
+  it('原型链键名防护（冷读第 2 轮同类顺修）：裸 id 撞原型链键名（constructor / toString）且无该渠道时退 1 指路不抛 TypeError', async () => {
+    const dataDir = join(dir, 'data-proto-key');
+    mkdirSync(dataDir, { recursive: true });
+    // 必须手写原始 JSON 文本（JSON.stringify({ __proto__: ... }) 不会写出 "__proto__" 自有键）；
+    // constructor 条目协议坏形 → 读侧丢条（投影无自有键）；toString 条目 id 坏形（大写）同丢
+    writeFileSync(
+      join(dataDir, SETTINGS_BASENAME),
+      `{
+        "customProviders": {
+          "constructor": {
+            "protocol": "bad-proto",
+            "baseUrl": "https://gw.example.test/v1",
+            "models": ["m1"]
+          },
+          "toString": {
+            "protocol": "openai-completions",
+            "baseUrl": "https://gw.example.test/v1",
+            "models": ["m1"]
+          }
+        }
+      }`,
+    );
+    for (const target of ['constructor', 'toString', '__proto__', 'valueOf']) {
+      const errLines: string[] = [];
+      const out: string[] = [];
+      // 修前红：projected[providerId] 命中 Object.prototype → 把 Object 函数当渠道定义读 models[0] 抛 TypeError
+      const code = await runModelsEntry(
+        { sub: 'test', target },
+        {
+          dataDir,
+          dbPath: join(dir, 'proto.db'),
+          env: {},
+          probeTimeoutMs: 2_000,
+          writeOut: (text) => out.push(text),
+          writeErr: (text) => errLines.push(text),
+        },
+      );
+      expect(code, `target=${target}`).toBe(1);
+      expect(errLines.join('\n'), `target=${target}`).toContain('该渠道不在当前配置内');
+      expect(out.join('\n'), `target=${target}`).not.toContain('连通验证通过');
+    }
+    // list 动词同防：生效模型指原型链键名时不得误判为自定义行（不崩、不虚列）
+    const listed: string[] = [];
+    const listCode = await runModelsEntry(
+      { sub: 'list', json: true },
+      {
+        dataDir,
+        dbPath: join(dir, 'proto.db'),
+        env: { BERRY_AGENT_MODEL: 'constructor/x' },
+        writeOut: (text) => listed.push(text),
+        writeErr: () => {},
+      },
+    );
+    expect(listCode).toBe(0);
+    const parsed = JSON.parse(listed.join('')) as { effectiveModel: { spec: string }; providers: unknown[] };
+    expect(parsed.effectiveModel.spec).toBe('constructor/x');
+    expect(parsed.providers.some((row) => (row as { provider: string }).provider === 'constructor')).toBe(false);
+  });
+});
