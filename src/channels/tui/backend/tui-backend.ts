@@ -9864,7 +9864,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     else if (probe) this.io.write(OSC_COLOR_QUERY); // 探测档内切档 / auto 重选——重查（2031 已在无须重订）
   }
 
-  /** 当前主题档观测面（/themes 副屏 ● 当前档标记的装配注入源） */
+  /** 当前主题档观测面（/theme 贴底设置面板 ● 当前档标记的装配注入源） */
   get themeChoice(): ThemeSetting {
     return this.themeSetting;
   }

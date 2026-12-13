@@ -1567,7 +1567,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           selectModelSessionOnly,
         )
       ) {
-        backend.notify(panelBusyNotice('模型页'), { level: 'warn' });
+        backend.notify(panelBusyNotice('模型选择面板'), { level: 'warn' });
       }
     };
 
@@ -1598,7 +1598,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       ];
       const themesDir = dataDir !== null ? `${homeRelativePath(dataDir, homedir())}/themes/` : undefined;
       if (!backend.openThemes(entries, backend.themeChoice, selectTheme, themesDir)) {
-        backend.notify(panelBusyNotice('主题页'), { level: 'warn' });
+        backend.notify(panelBusyNotice('主题选择面板'), { level: 'warn' });
       }
     };
 
@@ -1678,7 +1678,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       }
       const entries = THINKING_LEVELS.map((level) => ({ level, detail: THINKING_LEVEL_DETAILS[level] }));
       if (!backend.openThinking(entries, current, selectThinking)) {
-        backend.notify(panelBusyNotice('思考级别页'), { level: 'warn' });
+        backend.notify(panelBusyNotice('思考级别面板'), { level: 'warn' });
       }
     };
 
@@ -1905,7 +1905,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         { values: APPROVAL_POLICY_MODES, source: approvalPolicySource },
       );
       if (!backend.openPermissions(entries, current, approvalLine, selectSandbox)) {
-        backend.notify(panelBusyNotice('权限设置页'), { level: 'warn' });
+        backend.notify(panelBusyNotice('权限设置面板'), { level: 'warn' });
       }
     };
 
@@ -2379,7 +2379,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
             title: '模型配置',
             lines: [
               '/setup 向导：选渠道（官方/自定义网关）→ 录 API key（明文）→ 立即生效',
-              '换模型：输入 /model 打开选择器（数字直达 / 按需 / 搜索），或按 ctrl+x m 直达；更多方式见 docs/usage.md「模型配置」',
+              '换模型：输入 /model 打开贴底设置面板（不超过 9 项时数字直达 / 按需 / 搜索），或按 ctrl+x m 直达；更多方式见 docs/usage.md「模型配置」',
             ],
           },
           {
@@ -2777,7 +2777,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       { name: 'status', description: '状态汇总页（版本/模型/会话/环境变量）', run: () => openStatusPanel() },
       {
         name: 'model',
-        description: '模型选择页（数字直达 / ↑↓ 选定记为默认 · s 仅本会话 · / 按需搜索——下一轮对话起生效）',
+        description:
+          '模型选择面板（贴底展开；不超过 9 项时数字直达 / ↑↓ 选定记为默认 · s 仅本会话 · / 按需搜索——下一轮对话起生效）',
         run: () => openModelPanel(),
       },
       {
@@ -2821,7 +2822,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // 与描述同文——提即泄露隐藏别名）。/approval 既有子动词不动（另一命令）。
         name: 'permissions',
         description:
-          '权限设置页（权限档 read-only / workspace-write / danger + 审批策略与预设；/permissions <档> [--approval-policy=<ask|on-request|auto-approve|never>] 内联切换，进无沙箱须确认）',
+          '权限设置面板（贴底展开；权限档 read-only / workspace-write / danger + 审批策略与预设；/permissions <档> [--approval-policy=<ask|on-request|auto-approve|never>] 内联切换，进无沙箱须确认）',
         aliases: ['sandbox'],
         run: () => openPermissionsPanel(),
         inlineArgs: permissionsInline,

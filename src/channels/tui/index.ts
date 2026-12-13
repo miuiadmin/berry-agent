@@ -36,7 +36,7 @@ export { buildOnboardingLines, normalizeOnboardingKey, runOnboardingPanel } from
 export type { BootFrameFamily, GuideFrameAnimationOptions } from './boot/boot-animation.js';
 export { GuideFrameAnimation } from './boot/boot-animation.js';
 // 主题面（批 10g——host tui-entry 消费：settings.theme → TuiBackendOptions.theme；
-// /themes 批扩自定义文件面——tui-entry 装配下装与副屏条目两消费位）
+// /themes 批扩自定义文件面——tui-entry 装配下装与设置面板条目两消费位）
 export type { ColorEnv, PartialSemanticPalette, ThemeSetting } from './theme/index.js';
 export { isValidCustomThemeName, listCustomThemeNames, loadCustomThemeColors } from './theme/index.js';
 // 补全源族（批 12e host 装配消费——@ 文件段源与注入面类型；组件族余者仍件内；

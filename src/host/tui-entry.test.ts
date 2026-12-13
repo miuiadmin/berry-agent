@@ -1081,7 +1081,10 @@ describe('runTuiEntry 装配序', () => {
     // 与换模型键手编路下沉 docs/usage.md「模型配置」——UX 话术批 §五 23 条）
     await until(() => io.output.includes('── 模型配置 ──'));
     expect(io.output).toContain('/setup 向导');
-    expect(io.output).toContain('/model 打开选择器');
+    // 贴底设置面板口径（冷读第 2 轮清偿——与 docs/usage.md 同口径：不再称「选择器 / 选择页」；
+    // 数字直达以「不超过 9 项」为前提——超 9 项整表去编号）
+    expect(io.output).toContain('/model 打开贴底设置面板');
+    expect(io.output).toContain('不超过 9 项时数字直达');
     expect(io.output).toContain('docs/usage.md');
     // 换模型键指路勘正（码面冷读甲 S4——07 篇 L253 / L336 R155 让位翻档：global.model-cycle
     // 缺省键 ctrl+p 已撤下，模型切换正门 = ctrl+x m 与 /model——与 docs/usage.md 键位表

@@ -19,7 +19,7 @@ import type { ApprovalPolicySource } from '../conversation/index.js';
 import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
 
 /**
- * 思考档位行说明（/thinking 副屏右段与 webui 档位浮层行集——2026-09-17 会话
+ * 思考档位行说明（/thinking 贴底设置面板行集与 webui 档位浮层行集——2026-09-17 会话
  * 档位切换面批 F1；2026-09-18 webui 档位面受理批迁本单源）：七档词表单源
  * THINKING_LEVELS（conversation），本表只是呈现面文案；键集编译期锁七档全档
  * （Record<ThinkingLevel, string> 面上缺一键即红）。

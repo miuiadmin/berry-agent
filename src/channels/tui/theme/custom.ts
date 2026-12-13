@@ -52,7 +52,7 @@ export function isValidCustomThemeName(name: string): boolean {
 }
 
 /**
- * 列主题名（themes/ 目录快照——/themes 副屏条目源）：目录缺席 = 空表零
+ * 列主题名（themes/ 目录快照——/theme 贴底设置面板条目源）：目录缺席 = 空表零
  * 负担；只收 `.json` 文件且名合法形；字典序稳定（内置三档在前由装配拼接）。
  */
 export function listCustomThemeNames(dataDir: string): string[] {

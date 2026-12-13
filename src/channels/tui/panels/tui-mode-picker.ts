@@ -5,7 +5,7 @@
  * - **统一组件底座**：建在 `ListSelectionView` Panel 面之上（`presentation(): 'inline'` +
  *   `fixedSlot(): 'settings-panel'`——双转录模式统一入底部视图栈占编辑器槽位、草稿保留、
  *   零 1049、不抓鼠标）；描述列 `SelectedBelowWhenNarrow{24}` 窄窗落至列表底部说明位并与
- *   规范脚注上下并显；
+ *   视图 `footerNote`（「重启后生效；启动旗标仍优先」——文案单源 `TUI_MODE_FOOTER_NOTE`）上下并显；
  * - **两项与文案**：
  *   1. `scrollback`（`fullscreenTranscript = false`）：终端原生复制、粘贴与滚动回看
  *      （屏幕阅读器与终端原生查找用户的正式退路）；
