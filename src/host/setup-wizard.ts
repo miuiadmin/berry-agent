@@ -58,6 +58,9 @@ import {
   mergeDiscoveredModels,
   MIN_DECLARED_CONTEXT_WINDOW,
   MIN_DECLARED_MAX_TOKENS,
+  pruneInputByModel,
+  resolveCustomModelMeta,
+  type ModelInputModality,
 } from '../llm/index.js';
 import type {
   WizardBack,
@@ -741,9 +744,15 @@ const FIELD_NAME = 'name';
  * 的发现开关，用户点名）。
  */
 const FIELD_MODELS_SOURCE = 'modelsSource';
-/** 上下文窗口（批 C·①——选填；token 数；留空 = 不写键〔回落占位 128K〕） */
+/**
+ * 上下文窗口（批 C·①——选填；token 数；留空 = 不写键，按内置模型知识表逐模型匹配，
+ * 仅未命中知识表的未知模型走估算——2026-12-13 内置模型知识表批翻档）
+ */
 const FIELD_CONTEXT_WINDOW = 'contextWindow';
-/** 输出上限（2026-12-10 输出上限可声明批——选填；token 数；留空 = 不写键〔回落 8,192 估算〕） */
+/**
+ * 输出上限（2026-12-10 输出上限可声明批——选填；token 数；留空 = 不写键，按内置模型
+ * 知识表逐模型匹配，仅未命中知识表的未知模型走估算——2026-12-13 内置模型知识表批翻档）
+ */
 const FIELD_MAX_TOKENS = 'maxTokens';
 
 /** 模型清单来源选项（闭集——缺省 choose：表单后走既有二选；fetch：直进拉取勾选。label 用语对齐公开文档「从网关注入模型清单」） */
@@ -758,26 +767,28 @@ function thousandsOf(value: number): string {
 }
 
 /**
- * 上下文窗口字段级输入提示（07 §4.1 L336 主控补充注 ③ 定句）：提示两侧风险——
- * 过小截输出（声明值同时喂输出余量计算）、过大压缩偏晚；不确定留空走占位。
- * 用户面说「自动压缩」，机制词不入面（07 §4.4）。
+ * 上下文窗口字段级输入提示（07 §4.1 L336 主控补充注 ③；2026-12-13 内置模型知识表批
+ * 改写——取代「留空走占位」类绝对化提示）：留空 = 优先按内置模型知识表逐模型匹配，仅
+ * 未命中知识表的未知模型走估算；聚合多模型网关优先留空渠道级声明，以免压过知识表
+ * 按模型生效（异常模型改由手编 `contextWindowByModel` 覆盖）。用户面说「自动压缩」，
+ * 机制词不入面（07 §4.4）。
  */
 const CONTEXT_WINDOW_FIELD_HINT =
-  '填模型的真实上下文窗口（token）；不确定请留空。填得过小会截断模型输出，过大会让自动压缩偏晚。';
+  '选填。留空则按内置模型知识表逐个模型匹配上下文窗口，未收录的模型按 128K 估算。渠道下模型窗口不一致时建议留空，个别模型可在 settings.json 用 contextWindowByModel 单独声明。填得过小会截断模型输出，过大会让自动压缩偏晚。';
 
-/** 上下文窗口校验红字（07 §4.1 L336 定句 + 主控补充注 ③「不小于 8,192」；下界单源 = llm 域常量） */
-const CONTEXT_WINDOW_INVALID_TEXT = `上下文窗口须为不小于 ${thousandsOf(MIN_DECLARED_CONTEXT_WINDOW)} 的正整数（token 数），留空则按 128K 估算`;
+/** 上下文窗口校验红字（下界单源 = llm 域常量；留空改走知识表匹配——不再说固定估算值） */
+const CONTEXT_WINDOW_INVALID_TEXT = `上下文窗口须为不小于 ${thousandsOf(MIN_DECLARED_CONTEXT_WINDOW)} 的正整数（token 数），留空则按内置模型知识表匹配`;
 
 /**
- * 输出上限字段级输入提示（2026-12-10 输出上限可声明批——07 §4.1 定句）：提示
- * 声明值同时喂输出余量计算；思考型模型推理吃预算，声明过小会截断回复；不确定
- * 留空走占位。用户面说「自动压缩」之外不引机制词（07 §4.4）。
+ * 输出上限字段级输入提示（2026-12-10 输出上限可声明批；2026-12-13 内置模型知识表批
+ * 改写——取代「按 8,192 估算」类绝对化提示）：声明值同时喂输出余量计算；思考型模型
+ * 推理吃预算，声明过小会截断回复；聚合多模型网关优先留空渠道级声明。
  */
 const MAX_TOKENS_FIELD_HINT =
-  '填模型单次回复的输出上限（token）；不确定请留空（按 8,192 估算）。思考型模型的推理也计入输出预算，声明过低会截断长回复。';
+  '选填。留空则按内置模型知识表逐个模型匹配输出上限，未收录的模型按 8,192 估算。渠道下模型上限不一致时建议留空，个别模型可在 settings.json 用 maxTokensByModel 单独声明。思考型模型的推理也计入输出预算，声明过低会截断长回复。';
 
-/** 输出上限校验红字（下界单源 = llm 域常量；留空按 8,192 估算） */
-const MAX_TOKENS_INVALID_TEXT = `输出上限须为不小于 ${thousandsOf(MIN_DECLARED_MAX_TOKENS)} 的正整数（token 数），留空则按 8,192 估算`;
+/** 输出上限校验红字（下界单源 = llm 域常量；留空改走知识表匹配——不再说固定估算值） */
+const MAX_TOKENS_INVALID_TEXT = `输出上限须为不小于 ${thousandsOf(MIN_DECLARED_MAX_TOKENS)} 的正整数（token 数），留空则按内置模型知识表匹配`;
 
 /**
  * 表单输出上限值解析（undefined = 留空——不写键；好值 = 声明值；坏值由
@@ -1201,6 +1212,22 @@ function pruneMaxTokensByModelFor(
 }
 
 /**
+ * 按模型输入模态覆盖表透传修剪（2026-12-13 内置模型知识表批——与 contextWindowByModel /
+ * maxTokensByModel 同律）：编辑保存时把既有 inputByModel 按**终版模型清单**修剪——模型
+ * 清单步移除的模型，其覆盖键随之摘除（读侧兜底同前两张表）。修剪经 llm 域判据单源
+ * pruneInputByModel（纯函数只回 `{ kept, dropped }`；此处只取 kept——点名由读侧承载），
+ * 保留子键产出规范序副本。新建腿无既有表 = undefined；修剪后空表不落键。
+ */
+function pruneInputByModelFor(
+  table: Readonly<Record<string, readonly ModelInputModality[]>> | undefined,
+  models: readonly string[],
+): Readonly<Record<string, readonly ModelInputModality[]>> | undefined {
+  if (table === undefined) return undefined;
+  const kept = pruneInputByModel(table, models).kept;
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+/**
  * draft 构造（confirm 回执与落库共用——透传律单点，04 §9 ⑥）：表单采七字段
  * （id／协议／Base URL／API key／名称／上下文窗口〔批 C·① 选填〕／输出上限
  * 〔2026-12-10 选填〕），`draft.def` 其余键（compat／samplingParams／
@@ -1233,6 +1260,8 @@ function buildDraft(
   // 按模型覆盖表透传 + 按终版模型清单修剪（批 C·①——R-3 丢键先例锁的扩面）
   const byModel = pruneContextWindowByModelFor(existing?.def.contextWindowByModel, values.models);
   const byMaxTokens = pruneMaxTokensByModelFor(existing?.def.maxTokensByModel, values.models);
+  // 输入模态覆盖表透传 + 按终版模型清单修剪（2026-12-13 内置模型知识表批——R-3 丢键先例锁的扩面）
+  const byInput = pruneInputByModelFor(existing?.def.inputByModel, values.models);
   return {
     id: values.id,
     def: {
@@ -1254,6 +1283,10 @@ function buildDraft(
       ...(existing?.def.thinkingBudgets !== undefined ? { thinkingBudgets: existing.def.thinkingBudgets } : {}),
       ...(byModel !== undefined ? { contextWindowByModel: byModel } : {}),
       ...(byMaxTokens !== undefined ? { maxTokensByModel: byMaxTokens } : {}),
+      // 输入模态两键透传（2026-12-13 内置模型知识表批——04 §9 ⑥ 同日批注：向导不新增输入项，
+      // 渠道级 input 与覆盖表 inputByModel 供手编 settings.json，编辑保存必透传防丢键）
+      ...(existing?.def.input !== undefined ? { input: existing.def.input } : {}),
+      ...(byInput !== undefined ? { inputByModel: byInput } : {}),
     },
     apiKey: values.apiKey,
     ...(values.existingApiKey !== undefined ? { existingApiKey: values.existingApiKey } : {}),
@@ -1263,37 +1296,76 @@ function buildDraft(
 }
 
 /**
- * 上下文窗口回执行（07 §4.1 L336 定句 + 主控补充注 ①「如实」）：渠道级已填 =
- * 「上下文窗口：N」；未填 = 「未填（按 128K）」；按模型覆盖表在场时附「另有 N 个
- * 模型单独声明」——未填形的括注并入（被覆盖模型不走 128K，「按 128K」单说失实）、
- * 已填形尾接（R6）。覆盖表 N = 终版 draft 里的条数（已按模型清单修剪）。
+ * 草稿模型清单的知识表命中 / 估算汇总（2026-12-13 内置模型知识表批——07 §4.1 向导条 ③）：
+ * 调 llm 域无状态导出 `resolveCustomModelMeta` 按当前所选未落盘草稿模型清单逐模型解析，
+ * 按三项参数各自独立计数——`known` = 该项溯源非 `'placeholder'`（知识表 / id 内嵌窗口 /
+ * 家族规则命中，含用户按模型声明）；`estimated` = 该项溯源为 `'placeholder'`（走估算）。
+ * 渠道级声明对全部模型同值、不区分模型，故计数时**剥离渠道级声明**只看按模型声明与
+ * 知识表——否则渠道级一填即「全部命中」，回执失去信息量。
+ */
+function draftMetaTally(
+  def: CustomProviderDef,
+): Readonly<Record<'contextWindow' | 'maxTokens', { readonly known: number; readonly estimated: number }>> {
+  // 剥离渠道级声明后的草稿声明面（按模型声明保留）
+  const channelLevelStripped: CustomProviderDef = {
+    protocol: def.protocol,
+    baseUrl: def.baseUrl,
+    models: def.models,
+    ...(def.contextWindowByModel !== undefined ? { contextWindowByModel: def.contextWindowByModel } : {}),
+    ...(def.maxTokensByModel !== undefined ? { maxTokensByModel: def.maxTokensByModel } : {}),
+  };
+  const tally = {
+    contextWindow: { known: 0, estimated: 0 },
+    maxTokens: { known: 0, estimated: 0 },
+  };
+  for (const modelId of def.models) {
+    const meta = resolveCustomModelMeta(channelLevelStripped, modelId);
+    if (meta.sources.contextWindow === 'placeholder') tally.contextWindow.estimated += 1;
+    else tally.contextWindow.known += 1;
+    if (meta.sources.maxTokens === 'placeholder') tally.maxTokens.estimated += 1;
+    else tally.maxTokens.known += 1;
+  }
+  return tally;
+}
+
+/**
+ * 按模型覆盖表在场附注片段（「另有 N 个模型单独声明」——R6；覆盖表 N = 终版 draft 里的
+ * 条数，已按模型清单修剪）。缺席回空串。
+ */
+function overridesNote(count: number): string {
+  return count > 0 ? `；另有 ${count} 个模型单独声明` : '';
+}
+
+/**
+ * 上下文窗口回执行（07 §4.1 L336 定句；2026-12-13 内置模型知识表批改写——取代「未填
+ * （按 128K）」类笼统回执）：渠道级已填 = 「上下文窗口：N」；未填 = 按草稿模型清单汇总
+ * 知识表命中数与走估算数（按模型覆盖表在场时照旧附注单独声明数量）。用户面措辞遵
+ * 07 §4.4——「估算」入面、机制词「占位」不入面。
  */
 function contextWindowReceiptLine(def: CustomProviderDef): string {
   const overrides = def.contextWindowByModel !== undefined ? Object.keys(def.contextWindowByModel).length : 0;
   const declared = def.contextWindow !== undefined ? String(def.contextWindow) : undefined;
-  if (declared === undefined) {
-    return overrides > 0
-      ? `上下文窗口：未填（按 128K；另有 ${overrides} 个模型单独声明）`
-      : '上下文窗口：未填（按 128K）';
+  if (declared !== undefined) {
+    return `上下文窗口：${declared}${overrides > 0 ? `（另有 ${overrides} 个模型单独声明）` : ''}`;
   }
-  return overrides > 0 ? `上下文窗口：${declared}（另有 ${overrides} 个模型单独声明）` : `上下文窗口：${declared}`;
+  const tally = draftMetaTally(def).contextWindow;
+  if (def.models.length === 0) return `上下文窗口：未填${overridesNote(overrides)}`;
+  return `上下文窗口：未填（${tally.known} 个模型按内置模型知识表匹配、${tally.estimated} 个按估算）${overridesNote(overrides)}`;
 }
 
 /**
- * 输出上限回执行（2026-12-10 输出上限可声明批——与上下文窗口同律）：渠道级已填 =
- * 「输出上限：N」；未填 = 「未填（按 8,192 估算）」；按模型覆盖表在场时附「另有 N 个
- * 模型单独声明」——未填形的括注并入（被覆盖模型不走 8,192，「按 8,192 估算」单说失实）、
- * 已填形尾接。覆盖表 N = 终版 draft 里的条数（已按模型清单修剪）。
+ * 输出上限回执行（2026-12-10 输出上限可声明批；2026-12-13 内置模型知识表批改写——取代
+ * 「未填（按 8,192 估算）」类笼统回执——与上下文窗口同律）。
  */
 function maxTokensReceiptLine(def: CustomProviderDef): string {
   const overrides = def.maxTokensByModel !== undefined ? Object.keys(def.maxTokensByModel).length : 0;
   const declared = def.maxTokens !== undefined ? String(def.maxTokens) : undefined;
-  if (declared === undefined) {
-    return overrides > 0
-      ? `输出上限：未填（按 8,192 估算；另有 ${overrides} 个模型单独声明）`
-      : '输出上限：未填（按 8,192 估算）';
+  if (declared !== undefined) {
+    return `输出上限：${declared}${overrides > 0 ? `（另有 ${overrides} 个模型单独声明）` : ''}`;
   }
-  return overrides > 0 ? `输出上限：${declared}（另有 ${overrides} 个模型单独声明）` : `输出上限：${declared}`;
+  const tally = draftMetaTally(def).maxTokens;
+  if (def.models.length === 0) return `输出上限：未填${overridesNote(overrides)}`;
+  return `输出上限：未填（${tally.known} 个模型按内置模型知识表匹配、${tally.estimated} 个按估算）${overridesNote(overrides)}`;
 }
 
 /** 保存前 confirm 全值回执问句（新建 / 更新两题；附呈行 = 所录全值；空 key 如实标注沿用/未配置） */

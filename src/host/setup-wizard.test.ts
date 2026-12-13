@@ -1954,7 +1954,10 @@ describe('R195 自定义渠道表单相（六步折两屏：五字段 form + 模
       '模型 id（逗号分隔）',
     ]);
     // 字段级 hint 同文案两位（降级路径的 text 问句携 hint——与 form 相字段 hint 同一句）
-    expect(recorded.texts.find((t) => t.title === '上下文窗口')?.hint).toContain('不确定请留空');
+    // 2026-12-13 内置模型知识表批：hint 改写为「留空按知识表匹配」——只断言关键片段
+    const legacyCtxHint = recorded.texts.find((t) => t.title === '上下文窗口')?.hint;
+    expect(legacyCtxHint).toContain('留空');
+    expect(legacyCtxHint).toContain('内置模型知识表');
     expect(log.savedChannels[0]?.def).toEqual({
       protocol: 'openai-completions',
       baseUrl: 'https://gw.test/v1',
@@ -2273,7 +2276,7 @@ describe('批 C·① 上下文窗口字段（选填校验 / 编辑清空删键 /
   };
   const CURRENT_KEY = (): string => 'sk-gw-current';
 
-  it('新建留空不写键（回落占位 128K——校验红字「留空则按 128K 估算」同义）；填值写键并活注册同面 + confirm 回执「上下文窗口：200000」', async () => {
+  it('新建留空不写键（留空按内置模型知识表逐模型匹配，未收录走估算）；填值写键并活注册同面 + confirm 回执「上下文窗口：200000」', async () => {
     // 留空：def 无 contextWindow 键（缺席非 0 非空串）
     const blank = makePrompter({
       select: ['__new_custom__', '__models_manual__'],
@@ -2285,7 +2288,9 @@ describe('批 C·① 上下文窗口字段（选填校验 / 编辑清空删键 /
     await runSetupWizard(blankDeps.deps);
     expect(blankDeps.log.savedChannels[0]?.def).not.toHaveProperty('contextWindow');
     const blankConfirm = blank.recorded.confirms.find((c) => c.title.includes('保存自定义渠道'))!;
-    expect(blankConfirm.lines?.join('\n')).toContain('上下文窗口：未填（按 128K）');
+    // 2026-12-13 内置模型知识表批：未填回执改按草稿模型清单汇总命中/估算数——g1 未收录知识表 → 0 命中 / 1 估算
+    expect(blankConfirm.lines?.join('\n')).toContain('上下文窗口：未填（0 个模型按内置模型知识表匹配、1 个按估算）');
+    expect(blankConfirm.lines?.join('\n')).not.toContain('按 128K'); // 旧笼统回执退役
 
     // 填值：写键 + 活注册腿同面（draft.def 单点透传）+ confirm 如实回执
     const filled = makePrompter({
@@ -2315,14 +2320,14 @@ describe('批 C·① 上下文窗口字段（选填校验 / 编辑清空删键 /
       await runSetupWizard(deps);
       expect(recorded.forms, bad).toHaveLength(2); // 坏形不退出向导——重问同一表单
       expect(recorded.forms[1]?.errors, bad).toEqual({
-        contextWindow: '上下文窗口须为不小于 8,192 的正整数（token 数），留空则按 128K 估算',
+        contextWindow: '上下文窗口须为不小于 8,192 的正整数（token 数），留空则按内置模型知识表匹配',
       });
       expect(recorded.forms[1]?.values, bad).toEqual(formAnswer({ contextWindow: bad })); // 坏值原样带回
       expect(log.savedChannels[0]?.def.contextWindow, bad).toBe(8192); // 下界 8,192 恰好放行
     }
   });
 
-  it('表单字段相：上下文窗口字段选填（无 required）+ placeholder + hint 两侧风险提示定句（07 §4.1 L336 主控补充注 ③）', async () => {
+  it('表单字段相：上下文窗口字段选填（无 required）+ placeholder + hint 关键片段（留空按知识表匹配 / 聚合网关建议留空 / 两侧风险）', async () => {
     const { prompter, recorded } = makePrompter({
       select: ['__new_custom__', '__models_manual__'],
       form: [formAnswer()],
@@ -2334,9 +2339,14 @@ describe('批 C·① 上下文窗口字段（选填校验 / 编辑清空删键 /
     expect(field?.label).toBe('上下文窗口');
     expect(field?.required).toBeUndefined(); // 选填
     expect(field?.placeholder).toContain('留空');
-    expect(field?.hint).toBe(
-      '填模型的真实上下文窗口（token）；不确定请留空。填得过小会截断模型输出，过大会让自动压缩偏晚。',
-    );
+    // 2026-12-13 内置模型知识表批：hint 改写——只断言结构与关键片段，不断言整句文案
+    expect(field?.hint).toContain('留空');
+    expect(field?.hint).toContain('内置模型知识表'); // 留空优先按知识表匹配
+    expect(field?.hint).toContain('128K 估算'); // 仅未收录模型走估算（非绝对化「留空按 128K」）
+    expect(field?.hint).toContain('contextWindowByModel'); // 异常模型改由按模型覆盖
+    expect(field?.hint).toContain('截断'); // 两侧风险之一
+    expect(field?.hint).toContain('自动压缩偏晚'); // 两侧风险之二
+    expect(field?.hint).not.toContain('占位'); // 机制词不入面（07 §4.4）
   });
 
   it('编辑重入回填现值；原值不动即保留（修前红：draft 不采该字段——编辑保存静默清除手编声明，R-3 丢键先例族）', async () => {
@@ -2354,7 +2364,7 @@ describe('批 C·① 上下文窗口字段（选填校验 / 编辑清空删键 /
     expect(updateConfirm.lines).toContain('上下文窗口：200000');
   });
 
-  it('编辑路径清空 = 删键（07 §4.1 L336 主控补充注 ②翻档——回落占位 128K；与校验红字「留空则按 128K 估算」一致）', async () => {
+  it('编辑路径清空 = 删键（留空改按内置模型知识表逐模型匹配——回执汇总命中/估算数）', async () => {
     const existing: CustomProviderDef = { ...EXISTING, contextWindow: 200_000 };
     const { prompter, recorded } = makePrompter(EDIT_SCRIPT); // editAnswer 缺省 contextWindow 留空
     const { deps, log } = makeDeps(prompter, { customChannels: { 'my-gw': existing }, currentApiKeyOf: CURRENT_KEY });
@@ -2362,7 +2372,8 @@ describe('批 C·① 上下文窗口字段（选填校验 / 编辑清空删键 /
     expect(log.savedChannels[0]?.def).not.toHaveProperty('contextWindow'); // 删键（非保留原值）
     expect(log.registered[0]?.def).not.toHaveProperty('contextWindow');
     const updateConfirm = recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!;
-    expect(updateConfirm.lines).toContain('上下文窗口：未填（按 128K）');
+    // 终版清单 ['old-a'] 未收录知识表 → 0 命中 / 1 估算
+    expect(updateConfirm.lines).toContain('上下文窗口：未填（0 个模型按内置模型知识表匹配、1 个按估算）');
   });
 
   it('按模型覆盖表透传 + 按终版模型清单修剪（04 §9 ⑥ 主控补充注 ②(a)(c)；修前红：buildDraft 显式枚举键不点名——编辑保存静默清除手编覆盖表）', async () => {
@@ -2391,7 +2402,7 @@ describe('批 C·① 上下文窗口字段（选填校验 / 编辑清空删键 /
     expect(recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))).toBeDefined();
   });
 
-  it('confirm 回执在覆盖表在场时如实：渠道级未填 → 「未填（按 128K；另有 N 个模型单独声明）」；已填 → 「N（另有 M 个模型单独声明）」', async () => {
+  it('confirm 回执在覆盖表在场时如实：渠道级未填 → 命中/估算汇总 + 「另有 N 个模型单独声明」；已填 → 「N（另有 M 个模型单独声明）」', async () => {
     // 未填 + 覆盖表在场
     const existing: CustomProviderDef = { ...EXISTING, contextWindowByModel: { 'old-a': 64_000, 'old-b': 128_000 } };
     const blankCase = makePrompter({ ...EDIT_SCRIPT, text: [''] }); // 清单不动 → 覆盖表两条保留
@@ -2401,7 +2412,10 @@ describe('批 C·① 上下文窗口字段（选填校验 / 编辑清空删键 /
     });
     await runSetupWizard(blankDeps.deps);
     const blankConfirm = blankCase.recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!;
-    expect(blankConfirm.lines).toContain('上下文窗口：未填（按 128K；另有 2 个模型单独声明）');
+    // 清单不动 ['old-a','old-b']：两条均有按模型声明（计入命中）；回执附注单独声明数量
+    expect(blankConfirm.lines).toContain(
+      '上下文窗口：未填（2 个模型按内置模型知识表匹配、0 个按估算）；另有 2 个模型单独声明',
+    );
     // 已填 + 覆盖表在场（修剪后 1 条——text 换清单只留 old-a）
     const filledCase = makePrompter({ ...EDIT_SCRIPT, form: [editAnswer({ contextWindow: '96000' })] });
     const filledDeps = makeDeps(filledCase.prompter, {
@@ -2437,7 +2451,7 @@ describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / �
   };
   const CURRENT_KEY = (): string => 'sk-gw-current';
 
-  it('新建留空不写键（回落占位 8,192——校验红字「留空则按 8,192 估算」同义）；填值写键并活注册同面 + confirm 回执「输出上限：32768」', async () => {
+  it('新建留空不写键（留空按内置模型知识表逐模型匹配，未收录走估算）；填值写键并活注册同面 + confirm 回执「输出上限：32768」', async () => {
     const blank = makePrompter({
       select: ['__new_custom__', '__models_manual__'],
       form: [formAnswer()],
@@ -2448,7 +2462,9 @@ describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / �
     await runSetupWizard(blankDeps.deps);
     expect(blankDeps.log.savedChannels[0]?.def).not.toHaveProperty('maxTokens');
     const blankConfirm = blank.recorded.confirms.find((c) => c.title.includes('保存自定义渠道'))!;
-    expect(blankConfirm.lines?.join('\n')).toContain('输出上限：未填（按 8,192 估算）');
+    // g1 未收录知识表 → 0 命中 / 1 估算（旧「按 8,192 估算」笼统回执退役）
+    expect(blankConfirm.lines?.join('\n')).toContain('输出上限：未填（0 个模型按内置模型知识表匹配、1 个按估算）');
+    expect(blankConfirm.lines?.join('\n')).not.toContain('按 8,192 估算');
 
     const filled = makePrompter({
       select: ['__new_custom__', '__models_manual__'],
@@ -2477,7 +2493,7 @@ describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / �
       await runSetupWizard(deps);
       expect(recorded.forms, bad).toHaveLength(2); // 坏形不退出向导——重问同一表单
       expect(recorded.forms[1]?.errors, bad).toEqual({
-        maxTokens: '输出上限须为不小于 1,024 的正整数（token 数），留空则按 8,192 估算',
+        maxTokens: '输出上限须为不小于 1,024 的正整数（token 数），留空则按内置模型知识表匹配',
       });
       expect(recorded.forms[1]?.values, bad).toEqual(formAnswer({ maxTokens: bad })); // 坏值原样带回
       expect(log.savedChannels[0]?.def.maxTokens, bad).toBe(1_024); // 下界 1,024 恰好放行
@@ -2496,9 +2512,14 @@ describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / �
     expect(field?.label).toBe('输出上限');
     expect(field?.required).toBeUndefined(); // 选填
     expect(field?.placeholder).toContain('留空');
-    expect(field?.hint).toBe(
-      '填模型单次回复的输出上限（token）；不确定请留空（按 8,192 估算）。思考型模型的推理也计入输出预算，声明过低会截断长回复。',
-    );
+    // 2026-12-13 内置模型知识表批：hint 改写——只断言结构与关键片段
+    expect(field?.hint).toContain('留空');
+    expect(field?.hint).toContain('内置模型知识表');
+    expect(field?.hint).toContain('8,192 估算'); // 仅未收录模型走估算
+    expect(field?.hint).toContain('maxTokensByModel');
+    expect(field?.hint).toContain('推理'); // 思考型模型提示
+    expect(field?.hint).toContain('截断');
+    expect(field?.hint).not.toContain('占位');
   });
 
   it('编辑重入回填现值；原值不动即保留（修前红：draft 不采该字段——编辑保存静默清除手编声明，R-3 丢键先例族）', async () => {
@@ -2516,7 +2537,7 @@ describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / �
     expect(updateConfirm.lines).toContain('输出上限：32768');
   });
 
-  it('编辑路径清空 = 删键（回落到 8,192 估算；与校验红字「留空则按 8,192 估算」一致）', async () => {
+  it('编辑路径清空 = 删键（留空改按内置模型知识表逐模型匹配——回执汇总命中/估算数）', async () => {
     const existing: CustomProviderDef = { ...EXISTING, maxTokens: 32_768 };
     const { prompter, recorded } = makePrompter(EDIT_SCRIPT); // editAnswer 缺省 maxTokens 留空
     const { deps, log } = makeDeps(prompter, { customChannels: { 'my-gw': existing }, currentApiKeyOf: CURRENT_KEY });
@@ -2524,7 +2545,7 @@ describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / �
     expect(log.savedChannels[0]?.def).not.toHaveProperty('maxTokens'); // 删键（非保留原值）
     expect(log.registered[0]?.def).not.toHaveProperty('maxTokens');
     const updateConfirm = recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!;
-    expect(updateConfirm.lines).toContain('输出上限：未填（按 8,192 估算）');
+    expect(updateConfirm.lines).toContain('输出上限：未填（0 个模型按内置模型知识表匹配、1 个按估算）');
   });
 
   it('按模型覆盖表透传 + 按终版模型清单修剪（修前红：buildDraft 显式枚举键不点名——编辑保存静默清除手编覆盖表）', async () => {
@@ -2552,7 +2573,7 @@ describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / �
     expect(allGoneDeps.log.savedChannels[0]?.def).not.toHaveProperty('maxTokensByModel');
   });
 
-  it('confirm 回执在覆盖表在场时如实：渠道级未填 → 「未填（按 8,192 估算；另有 N 个模型单独声明）」；已填 → 「N（另有 M 个模型单独声明）」', async () => {
+  it('confirm 回执在覆盖表在场时如实：渠道级未填 → 命中/估算汇总 + 「另有 N 个模型单独声明」；已填 → 「N（另有 M 个模型单独声明）」', async () => {
     const existing: CustomProviderDef = { ...EXISTING, maxTokensByModel: { 'old-a': 16_384, 'old-b': 32_768 } };
     const blankCase = makePrompter({ ...EDIT_SCRIPT, text: [''] }); // 清单不动 → 覆盖表两条保留
     const blankDeps = makeDeps(blankCase.prompter, {
@@ -2561,7 +2582,9 @@ describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / �
     });
     await runSetupWizard(blankDeps.deps);
     const blankConfirm = blankCase.recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!;
-    expect(blankConfirm.lines).toContain('输出上限：未填（按 8,192 估算；另有 2 个模型单独声明）');
+    expect(blankConfirm.lines).toContain(
+      '输出上限：未填（2 个模型按内置模型知识表匹配、0 个按估算）；另有 2 个模型单独声明',
+    );
     // 已填 + 覆盖表在场（修剪后 1 条——text 换清单只留 old-a）
     const filledCase = makePrompter({ ...EDIT_SCRIPT, form: [editAnswer({ maxTokens: '16384' })] });
     const filledDeps = makeDeps(filledCase.prompter, {
@@ -2808,5 +2831,151 @@ describe('向导发现面（2026-12-10 清单发现批——表单发现开关 +
     expect(recorded.multiselects[0]?.items.map((i) => i.id)).toEqual(['gw-a']);
     expect(recorded.multiselects[0]?.note).toContain('已跳过 1 个含 "/" 的 id');
     expect(log.savedChannels[0]?.def.models).toEqual(['gw-a']);
+  });
+});
+
+/* ---------------- 2026-12-13 内置模型知识表批（07 §4.1 向导条——回执汇总 / input 两键透传） ---------------- */
+
+describe('2026-12-13 内置模型知识表批：保存回执汇总命中/估算数 + 输入模态两键透传修剪', () => {
+  /** 既有渠道（编辑重入基线） */
+  const EXISTING: CustomProviderDef = {
+    protocol: 'openai-completions',
+    baseUrl: 'https://gw.test/v1',
+    models: ['old-a', 'old-b'],
+  };
+  /** 编辑重入脚本（清单不动——手填空录入沿用现清单） */
+  const EDIT_KEEP: {
+    select: SelectAnswer[];
+    form: FormAnswer[];
+    text: TextAnswer[];
+    confirm: ConfirmAnswer[];
+  } = {
+    select: ['custom:my-gw', '__entry_edit__', '__models_manual__'],
+    form: [editAnswer()],
+    text: [''],
+    confirm: [false, true, false],
+  };
+  const CURRENT_KEY = (): string => 'sk-gw-current';
+
+  it('回执按草稿模型清单汇总（修前红：笼统「未填（按 128K）」不区分模型）：知识表命中数与走估算数逐项独立计数', async () => {
+    // 清单 = 2 枚知识表收录（glm-5.4 / gpt-5-pro）+ 1 枚未收录（acme-unknown）+ 1 枚家族规则命中（gpt-5.9）
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_manual__'],
+      form: [formAnswer()],
+      text: ['glm-5.4, gpt-5-pro, acme-unknown, gpt-5.9'],
+      confirm: [false, true, false],
+    });
+    await runSetupWizard(makeDeps(prompter).deps);
+    const confirm = recorded.confirms.find((c) => c.title.includes('保存自定义渠道'))!;
+    const lines = confirm.lines ?? [];
+    // 上下文：3 命中（2 精确 + 1 家族）/ 1 估算
+    expect(lines).toContain('上下文窗口：未填（3 个模型按内置模型知识表匹配、1 个按估算）');
+    // 输出：3 命中 / 1 估算（gpt-5.9 家族 out 非 null 计命中）
+    expect(lines).toContain('输出上限：未填（3 个模型按内置模型知识表匹配、1 个按估算）');
+    // 用户面措辞：机制词「占位」不入面；旧绝对化回执退役
+    expect(lines.join('\n')).not.toContain('占位');
+    expect(lines.join('\n')).not.toContain('按 128K');
+    expect(lines.join('\n')).not.toContain('按 8,192 估算');
+  });
+
+  it('回执计数剥离渠道级声明只看按模型声明与知识表（渠道级一填不得令全部模型显示命中）', async () => {
+    // 渠道级 contextWindow 已填 → 回执走「上下文窗口：N」形（不汇总）；输出上限未填 → 汇总时剥离渠道级不适用
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_manual__'],
+      form: [formAnswer({ contextWindow: '200000' })],
+      text: ['glm-5.4, acme-unknown'],
+      confirm: [false, true, false],
+    });
+    await runSetupWizard(makeDeps(prompter).deps);
+    const lines = recorded.confirms.find((c) => c.title.includes('保存自定义渠道'))!.lines ?? [];
+    expect(lines).toContain('上下文窗口：200000'); // 已填形如实回显
+    // 输出上限未填：glm-5.4 命中、acme-unknown 估算（渠道级 contextWindow 在场不影响输出上限计数）
+    expect(lines).toContain('输出上限：未填（1 个模型按内置模型知识表匹配、1 个按估算）');
+  });
+
+  it('按模型声明计入命中（覆盖表在场附注单独声明数量与汇总并存）', async () => {
+    const existing: CustomProviderDef = {
+      ...EXISTING,
+      contextWindowByModel: { 'old-a': 64_000 },
+      maxTokensByModel: { 'old-b': 8_192 },
+    };
+    const { prompter, recorded } = makePrompter(EDIT_KEEP);
+    await runSetupWizard(
+      makeDeps(prompter, { customChannels: { 'my-gw': existing }, currentApiKeyOf: CURRENT_KEY }).deps,
+    );
+    const lines = recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!.lines ?? [];
+    // old-a 有按模型声明计命中、old-b 未收录计估算；附注单独声明 1 条
+    expect(lines).toContain('上下文窗口：未填（1 个模型按内置模型知识表匹配、1 个按估算）；另有 1 个模型单独声明');
+    expect(lines).toContain('输出上限：未填（1 个模型按内置模型知识表匹配、1 个按估算）；另有 1 个模型单独声明');
+  });
+
+  it('模型清单为空：回执不带汇总（零模型不构成「0 命中 0 估算」噪声）', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_manual__'],
+      form: [formAnswer()],
+      text: [''],
+      confirm: [false, true, false],
+    });
+    await runSetupWizard(makeDeps(prompter).deps);
+    const lines = recorded.confirms.find((c) => c.title.includes('保存自定义渠道'))!.lines ?? [];
+    expect(lines).toContain('上下文窗口：未填');
+    expect(lines).toContain('输出上限：未填');
+    expect(lines.join('\n')).not.toContain('0 个模型');
+  });
+
+  it('输入模态两键透传 + 覆盖表按终版模型清单修剪（修前红：buildDraft 显式枚举键不点名——编辑保存静默清除手编 input / inputByModel）', async () => {
+    const existing: CustomProviderDef = {
+      ...EXISTING,
+      input: ['text', 'image'],
+      inputByModel: { 'old-a': ['text'], 'old-b': ['image', 'text'] },
+    };
+    // 清单换成 ['old-a']——old-b 的覆盖键被修剪；渠道级 input 原样透传
+    const pruned = makePrompter({ ...EDIT_KEEP, text: ['old-a'] });
+    const prunedDeps = makeDeps(pruned.prompter, {
+      customChannels: { 'my-gw': existing },
+      currentApiKeyOf: CURRENT_KEY,
+    });
+    await runSetupWizard(prunedDeps.deps);
+    expect(prunedDeps.log.savedChannels[0]?.def.input).toEqual(['text', 'image']);
+    expect(prunedDeps.log.savedChannels[0]?.def.inputByModel).toEqual({ 'old-a': ['text'] });
+    expect(prunedDeps.log.registered[0]?.def.inputByModel).toEqual({ 'old-a': ['text'] }); // 活注册腿同面
+    // 清单未动 → 两键原样透传（覆盖表子键产出规范序副本）
+    const keep = makePrompter(EDIT_KEEP);
+    const keepDeps = makeDeps(keep.prompter, { customChannels: { 'my-gw': existing }, currentApiKeyOf: CURRENT_KEY });
+    await runSetupWizard(keepDeps.deps);
+    expect(keepDeps.log.savedChannels[0]?.def.input).toEqual(['text', 'image']);
+    expect(keepDeps.log.savedChannels[0]?.def.inputByModel).toEqual({ 'old-a': ['text'], 'old-b': ['text', 'image'] });
+    // 覆盖键全被移除 → 键不落（空表不写）；渠道级 input 仍透传
+    const allGone = makePrompter({ ...EDIT_KEEP, text: ['new-x'] });
+    const allGoneDeps = makeDeps(allGone.prompter, {
+      customChannels: { 'my-gw': existing },
+      currentApiKeyOf: CURRENT_KEY,
+    });
+    await runSetupWizard(allGoneDeps.deps);
+    expect(allGoneDeps.log.savedChannels[0]?.def).not.toHaveProperty('inputByModel');
+    expect(allGoneDeps.log.savedChannels[0]?.def.input).toEqual(['text', 'image']);
+    // 既有渠道无 input 两键 → 保存后不凭空落键
+    const none = makePrompter(EDIT_KEEP);
+    const noneDeps = makeDeps(none.prompter, { customChannels: { 'my-gw': EXISTING }, currentApiKeyOf: CURRENT_KEY });
+    await runSetupWizard(noneDeps.deps);
+    expect(noneDeps.log.savedChannels[0]?.def).not.toHaveProperty('input');
+    expect(noneDeps.log.savedChannels[0]?.def).not.toHaveProperty('inputByModel');
+  });
+
+  it('向导表单不新增输入模态输入项（首批维持既有字段集——两键供手编 settings.json）', async () => {
+    const { prompter, recorded } = makePrompter({
+      select: ['__new_custom__', '__models_manual__'],
+      form: [formAnswer()],
+      text: ['g1'],
+      confirm: [false, true, false],
+    });
+    await runSetupWizard(makeDeps(prompter).deps);
+    const ids = recorded.forms[0]?.fields.map((f) => f.id) ?? [];
+    expect(ids).not.toContain('input');
+    expect(ids).not.toContain('inputByModel');
+    // 既有字段集原样在场（零回归）
+    for (const id of ['id', 'protocol', 'baseUrl', 'apiKey', 'modelsSource', 'name', 'contextWindow', 'maxTokens']) {
+      expect(ids, id).toContain(id);
+    }
   });
 });
