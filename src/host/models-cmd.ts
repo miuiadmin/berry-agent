@@ -46,6 +46,7 @@ import {
   mergeDiscoveredModels,
   builtinProviderIds,
   resolveDefaultModelSpec,
+  unregisterCustomProviderDef,
   type CustomProviderDef,
   type LlmRuntime,
   type ModelsFetchLike,
@@ -439,6 +440,8 @@ function modelsCatalogFace(
   customProviders: Record<string, CustomProviderDef>;
   credentialKeyOf: (providerId: string) => string | undefined;
   store: { store: StatusStoreFace; close: () => Promise<void> } | undefined;
+  /** 短命诊断注册收尾清理（04 §9 ⑥ 2026-12-13 批注：同步回撤工厂侧表 channelDefs 与溯源侧表） */
+  cleanup: () => void;
 } {
   const env = options.env ?? process.env;
   const projected = readHostSettings(dataDir, { warn: (m) => err(`warn：${m}`) }).settings.customProviders ?? {};
@@ -449,20 +452,29 @@ function modelsCatalogFace(
   const store = openStatusStore(dataDir, dbPath, (m) => err(`warn：${m}`));
   const resolver = store !== undefined ? createModelBindingResolver(store.store, (m) => err(`warn：${m}`)) : undefined;
   const customProviders = projected;
+  const registeredCustomIds: string[] = [];
   if (options.providers === undefined) {
     for (const [id, def] of Object.entries(projected)) {
+      // 维持短命诊断基线注册语义（撞内置 id 时工厂侧已拒写 channelDefs 与溯源侧表，防污染全局侧表；
+      // 本局部 runtime 仅辖单次 list/test 调用，收尾由 finally 统一回撤）
       runtime.registerProvider(createCustomChannelProvider(id, def, () => resolver?.(id)?.apiKey));
+      registeredCustomIds.push(id);
     }
   }
+  const cleanup = (): void => {
+    for (const id of registeredCustomIds) unregisterCustomProviderDef(id);
+  };
   // 凭证解析（与请求期供血同判据）：自定义渠道 = 绑定行胜出（env 不供血——
-  // 07 §8.4 裁决）；官方渠道 = env 键非空优先，缺则绑定行胜出
+  // 07 §8.4 裁决）；官方渠道 = env 键非空优先，缺则绑定行胜出。
+  // 自有键守卫（冷读第 2 轮同类顺修）：customProviders 为普通对象，按 id 查表一律经
+  // Object.hasOwn——防 constructor / toString / __proto__ 等原型链键名命中 Object.prototype 成员
   const credentialKeyOf = (providerId: string): string | undefined => {
-    if (customProviders[providerId] !== undefined) return resolver?.(providerId)?.apiKey;
+    if (Object.hasOwn(customProviders, providerId)) return resolver?.(providerId)?.apiKey;
     const envKey = providerApiKeyEnvNames(providerId).find((key) => env[key] !== undefined && env[key] !== '');
     if (envKey !== undefined) return env[envKey];
     return resolver?.(providerId)?.apiKey;
   };
-  return { runtime, customProviders, credentialKeyOf, store };
+  return { runtime, customProviders, credentialKeyOf, store, cleanup };
 }
 
 /**
@@ -505,7 +517,7 @@ async function runTest(
   const env = options.env ?? process.env;
   const dataDir = dataDirOf(env, options.dataDir); // 终审 M3：同族五动词统一梯子（修前 test 独留 process env 形——settings 腿与库腿可跨目录）
   const timeoutMs = options.probeTimeoutMs ?? SETUP_PROBE_TIMEOUT_MS;
-  const { runtime, customProviders, credentialKeyOf, store } = modelsCatalogFace(options, dataDir, err);
+  const { runtime, customProviders, credentialKeyOf, store, cleanup } = modelsCatalogFace(options, dataDir, err);
   try {
     // 实参形分叉：含 `/` 全形直测；裸 id = 渠道目录首模型（向导 probeModelOf 同形）
     let spec: string;
@@ -516,13 +528,12 @@ async function runTest(
       providerId = sub.target.slice(0, slash);
     } else if (slash === -1) {
       providerId = sub.target;
-      const first =
-        customProviders[providerId] !== undefined
-          ? customProviders[providerId]!.models[0]
-          : runtime.listModels(providerId)[0]?.id;
+      // 自有键守卫：无该渠道时不得命中原型链成员（修前 constructor 形把 Object 函数当渠道定义读 models[0] 抛 TypeError）
+      const customDef = Object.hasOwn(customProviders, providerId) ? customProviders[providerId] : undefined;
+      const first = customDef !== undefined ? customDef.models[0] : runtime.listModels(providerId)[0]?.id;
       if (first === undefined) {
         const known =
-          customProviders[providerId] !== undefined
+          customDef !== undefined
             ? '自定义渠道 models 清单为空——先补清单（berry models discover 或 /setup）'
             : '该渠道不在当前配置内（先 berry models status 查看配置态）';
         err(`无法探针 "${sub.target}"：${known}`);
@@ -535,12 +546,11 @@ async function runTest(
     }
     const apiKey = credentialKeyOf(providerId);
     if (apiKey === undefined) {
-      const via =
-        customProviders[providerId] !== undefined
-          ? `berry credentials add <名> <key> --model-provider ${providerId}（TUI 内 /setup 或 /credentials 同效）`
-          : providerApiKeyEnvNames(providerId)
-              .map((key) => `export ${key}=…`)
-              .join(' 或 ') + `，或 berry credentials add <名> <key> --model-provider ${providerId}`;
+      const via = Object.hasOwn(customProviders, providerId)
+        ? `berry credentials add <名> <key> --model-provider ${providerId}（TUI 内 /setup 或 /credentials 同效）`
+        : providerApiKeyEnvNames(providerId)
+            .map((key) => `export ${key}=…`)
+            .join(' 或 ') + `，或 berry credentials add <名> <key> --model-provider ${providerId}`;
       err(`渠道 "${providerId}" 没有可用的 API key——先录入：${via}`);
       return 1;
     }
@@ -573,6 +583,7 @@ async function runTest(
       return 1;
     }
   } finally {
+    cleanup();
     await store?.close();
   }
 }
@@ -641,7 +652,7 @@ async function runList(
 ): Promise<number> {
   const env = options.env ?? process.env;
   const dataDir = dataDirOf(env, options.dataDir);
-  const { runtime, customProviders, credentialKeyOf, store } = modelsCatalogFace(options, dataDir, err);
+  const { runtime, customProviders, credentialKeyOf, store, cleanup } = modelsCatalogFace(options, dataDir, err);
   try {
     const durable = readHostSettings(dataDir, { warn: (m) => err(`warn：${m}`) }).settings.defaultModel;
     const spec = resolveDefaultModelSpec(env, durable);
@@ -657,7 +668,7 @@ async function runList(
     // 官方渠道（注入形下 = 非自定义注入项）：就绪才列（/model 面板过滤宇宙同判据）
     const builtinIds = options.providers !== undefined ? options.providers.map((p) => p.id) : builtinProviderIds();
     for (const id of builtinIds) {
-      if (customProviders[id] !== undefined) continue; // 自定义撞名形归自定义行
+      if (Object.hasOwn(customProviders, id)) continue; // 自定义撞名形归自定义行
       const envReady = providerApiKeyEnvNames(id).some((key) => env[key] !== undefined && env[key] !== '');
       const bindingReady = store !== undefined && credentialKeyOf(id) !== undefined;
       if (!envReady && !bindingReady) continue;
@@ -715,6 +726,7 @@ async function runList(
     if (filtered.length === 0) out(sub.provider !== undefined ? `（无匹配渠道：${sub.provider}）` : '（无渠道）');
     return 0;
   } finally {
+    cleanup();
     await store?.close();
   }
 }
@@ -733,7 +745,8 @@ function ensureCurrentModelRow(
   if (slash <= 0 || slash === spec.length - 1) return;
   const providerId = spec.slice(0, slash);
   const modelId = spec.slice(slash + 1);
-  if (customProviders[providerId] !== undefined) return; // 自定义行恒在（模型清单已含）
+  // 自有键守卫同 runTest（原型链键名不误判为自定义行——不崩、不虚列）
+  if (Object.hasOwn(customProviders, providerId)) return; // 自定义行恒在（模型清单已含）
   if (rows.some((row) => row.provider === providerId)) return; // 行已在列
   const inCatalog = runtime.listModels(providerId).some((model) => model.id === modelId);
   if (!inCatalog) return; // 不在册的当前模型（解析失败形）不虚列——status 面另有指路

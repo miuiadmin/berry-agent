@@ -24,12 +24,17 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { formatTokensCompact } from '../channels/index.js';
 import {
   builtinProviderIds,
   createLlmRuntime,
+  KNOWLEDGE_AS_OF,
   modelResolutionHint,
+  resolveCustomModelMeta,
   resolveDefaultModelSpec,
   type CustomProviderDef,
+  type ModelInputModality,
+  type ModelMetaSource,
   type ModelResolutionContext,
 } from '../llm/index.js';
 import { DEFAULT_DATA_DIR_BASENAME, MEMORY_DB_PATH, openStoreReadonly } from '../persist/index.js';
@@ -47,7 +52,26 @@ import {
 /** 凭证库注入面（绑定行扫描——listCredentialProviders/getCredential 两法） */
 export type StatusStoreFace = Parameters<typeof createModelBindingResolver>[0];
 
-/** 渠道逐行（状态面——协议/地址/模型数/绑定态/注册态三值） */
+/** 可被渠道级声明压制的元数据项名闭集（04 §5 2026-12-13 知识表批注） */
+export type ModelMetaFieldName = 'contextWindow' | 'maxTokens' | 'input';
+
+/** 单个已注册自定义渠道模型的生效元数据与溯源行（人读与 --json 同源） */
+export interface ModelMetaStatusRow {
+  readonly modelId: string;
+  readonly contextWindow: number;
+  readonly contextWindowSource: ModelMetaSource;
+  readonly maxTokens: number;
+  readonly maxTokensSource: ModelMetaSource;
+  readonly input: readonly ModelInputModality[];
+  readonly inputSource: ModelMetaSource;
+  /**
+   * 仅当该渠道为已注册多模型渠道（models.length >= 2）、本项当前溯源为 'user-channel'、
+   * 剥离用户声明后的参考项溯源非 'placeholder' 且参考值与渠道级声明不等时登记；无冲突则省略本键。
+   */
+  readonly overriddenByChannel?: readonly ModelMetaFieldName[];
+}
+
+/** 渠道逐行（状态面——协议/地址/模型数/绑定态/注册态三值 + 逐模型元数据溯源） */
 export interface ModelConfigChannelRow {
   readonly id: string;
   /** 协议原值（读侧丢条形仍呈原文——诊断要说「文件里实际有什么」） */
@@ -57,6 +81,11 @@ export interface ModelConfigChannelRow {
   readonly modelCount: number;
   readonly apiKeyBound: boolean;
   readonly state: 'registered' | 'dropped' | 'builtin-collision';
+  /**
+   * 逐模型生效元数据与溯源（state === 'registered' 按读侧投影 def.models 逐模型计算；
+   * dropped / builtin-collision 两类异常态渠道固定返回空数组 [] 且不参与压制提示与 nextSteps）。
+   */
+  readonly modelMetas: readonly ModelMetaStatusRow[];
 }
 
 /** 生效模型位（解析序 env > settings defaultModel > 随包常量） */
@@ -76,6 +105,8 @@ export interface BuiltinCredentialReadyRow {
 
 /** 状态面结构化形（人读行文与 JSON 档同一单源——防两套口径漂移） */
 export interface ModelConfigStatus {
+  /** 内置模型知识表取证截止日（YYYY-MM-DD——单源自 llm 域 KNOWLEDGE_AS_OF） */
+  readonly knowledgeAsOf: string;
   readonly dataDir: string;
   /** 目录来源（2026-12-11 多开与指纹批：'flag' = `--data-dir` 逐次显式位） */
   readonly dataDirSource: 'flag' | 'env' | 'default';
@@ -118,7 +149,8 @@ function resolutionVerdictWith(
   if (slash <= 0 || slash === spec.length - 1) return { resolvable: false };
   const provider = spec.slice(0, slash);
   const id = spec.slice(slash + 1);
-  const customEntry = projected[provider];
+  // 自有键守卫：projected 为普通对象，防 prototype 键（如 constructor / __proto__ / toString）误命中原型链抛 TypeError
+  const customEntry = Object.hasOwn(projected, provider) ? projected[provider] : undefined;
   const providerRegistered = builtinSet.has(provider) || customEntry !== undefined;
   const modelInCatalog = builtinSet.has(provider)
     ? runtime.models.getModel(provider, id) !== undefined
@@ -195,11 +227,17 @@ export function readModelConfigStatus(
     const modelsRaw =
       record !== undefined && Array.isArray(record['models']) ? (record['models'] as unknown[]) : undefined;
     const modelCount = modelsRaw !== undefined ? modelsRaw.filter((m) => typeof m === 'string').length : 0;
+    // 自有键守卫：projected 为普通对象，防手编 __proto__ / constructor / toString 等原型链键误判 registered 并传给 buildModelMetasOf 抛 TypeError
+    const projectedDef = Object.hasOwn(projected, id) ? projected[id] : undefined;
     const state: ModelConfigChannelRow['state'] = builtinSet.has(id)
       ? 'builtin-collision'
-      : projected[id] !== undefined
+      : projectedDef !== undefined
         ? 'registered'
         : 'dropped';
+    // 2026-12-13 内置模型知识表批（04 §5 状态面扩展同步）：
+    // state === 'registered' 按读侧投影 def.models 逐模型计算生效三项、来源与渠道级压制冲突；
+    // dropped / builtin-collision 两类异常态渠道固定返回 [] 且不参与压制冲突提示与 nextSteps
+    const modelMetas = state === 'registered' ? buildModelMetasOf(projectedDef!) : [];
     channels.push({
       id,
       protocol,
@@ -207,6 +245,7 @@ export function readModelConfigStatus(
       modelCount,
       apiKeyBound: resolver !== undefined ? resolver(id) !== undefined : false,
       state,
+      modelMetas,
     });
   }
 
@@ -220,6 +259,7 @@ export function readModelConfigStatus(
   }
 
   const status: ModelConfigStatus = {
+    knowledgeAsOf: KNOWLEDGE_AS_OF,
     dataDir: absolute,
     dataDirSource,
     settingsPath,
@@ -239,6 +279,109 @@ export function readModelConfigStatus(
     nextSteps: nextStepsOf(settingsWarnings.length, channels, builtinCredentialReady.length),
   };
   return status;
+}
+
+/** 规范序输入模态深度相等判据（两侧均由 resolveCustomModelMeta 产出规范序） */
+function sameInputModalities(a: readonly ModelInputModality[], b: readonly ModelInputModality[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/**
+ * 构造已注册自定义渠道的逐模型元数据与溯源行（04 §5 2026-12-13 知识表批注）：
+ * 仅在 `def.models.length >= 2` 时对三项逐项独立判定 `overriddenByChannel`——
+ * 当且仅当当前实际溯源为 `'user-channel'`、剥离 ①② 用户声明后的参考项溯源非 `'placeholder'`
+ * （排除对官方未公布 `null` 项或未知模型的合理补齐）、且参考值与该渠道级声明不等时登记；
+ * 本行无冲突项则省略可选键 `overriddenByChannel`。
+ */
+function buildModelMetasOf(def: CustomProviderDef): readonly ModelMetaStatusRow[] {
+  const checkChannelOverride = def.models.length >= 2;
+  const rows: ModelMetaStatusRow[] = [];
+  for (const modelId of def.models) {
+    const resolved = resolveCustomModelMeta(def, modelId);
+    const overridden: ModelMetaFieldName[] = [];
+    if (checkChannelOverride) {
+      const reference = resolveCustomModelMeta({}, modelId);
+      if (
+        resolved.sources.contextWindow === 'user-channel' &&
+        reference.sources.contextWindow !== 'placeholder' &&
+        reference.contextWindow !== resolved.contextWindow
+      ) {
+        overridden.push('contextWindow');
+      }
+      if (
+        resolved.sources.maxTokens === 'user-channel' &&
+        reference.sources.maxTokens !== 'placeholder' &&
+        reference.maxTokens !== resolved.maxTokens
+      ) {
+        overridden.push('maxTokens');
+      }
+      if (
+        resolved.sources.input === 'user-channel' &&
+        reference.sources.input !== 'placeholder' &&
+        !sameInputModalities(reference.input, resolved.input)
+      ) {
+        overridden.push('input');
+      }
+    }
+    rows.push({
+      modelId,
+      contextWindow: resolved.contextWindow,
+      contextWindowSource: resolved.sources.contextWindow,
+      maxTokens: resolved.maxTokens,
+      maxTokensSource: resolved.sources.maxTokens,
+      input: resolved.input,
+      inputSource: resolved.sources.input,
+      ...(overridden.length > 0 ? { overriddenByChannel: overridden } : {}),
+    });
+  }
+  return rows;
+}
+
+/** 溯源枚举 → 人读中文标签（遵 07 §4.4 禁替表：'placeholder' 呈「估算」，机制词不入面） */
+function metaSourceLabel(source: ModelMetaSource): string {
+  switch (source) {
+    case 'user-model':
+      return '按模型声明';
+    case 'user-channel':
+      return '渠道级声明';
+    case 'catalog-exact':
+      return '知识表精确';
+    case 'catalog-normalized':
+      return '知识表匹配';
+    case 'id-window':
+      return '名称窗口';
+    case 'family':
+      return '家族规则';
+    case 'placeholder':
+      return '估算';
+  }
+}
+
+/** 格式化单模型的生效三项与来源（人读 token 计数遵 07 §4.1 L279 取单源 formatTokensCompact；--json 保留精确整数） */
+function formatModelMetaSummary(meta: ModelMetaStatusRow): string {
+  return (
+    `上下文 ${formatTokensCompact(meta.contextWindow)}（${metaSourceLabel(meta.contextWindowSource)}）` +
+    ` · 输出 ${formatTokensCompact(meta.maxTokens)}（${metaSourceLabel(meta.maxTokensSource)}）` +
+    ` · 输入 ${meta.input.join('+')}（${metaSourceLabel(meta.inputSource)}）`
+  );
+}
+
+/** 查找当前生效模型在已注册自定义渠道中的元数据行（非自定义或未注册返 undefined） */
+function effectiveCustomModelMetaOf(status: ModelConfigStatus): ModelMetaStatusRow | undefined {
+  const spec = status.effectiveModel.spec;
+  const slash = spec.indexOf('/');
+  if (slash <= 0 || slash === spec.length - 1) return undefined;
+  const providerId = spec.slice(0, slash);
+  const modelId = spec.slice(slash + 1);
+  const channel = status.channels.find((row) => row.state === 'registered' && row.id === providerId);
+  return channel?.modelMetas.find((meta) => meta.modelId === modelId);
+}
+
+/** 是否存在至少一个已注册渠道至少一行非空 overriddenByChannel（人读提示与 nextSteps 共用判据） */
+function hasAnyChannelOverrideConflict(channels: readonly ModelConfigChannelRow[]): boolean {
+  return channels.some(
+    (row) => row.state === 'registered' && row.modelMetas.some((meta) => (meta.overriddenByChannel?.length ?? 0) > 0),
+  );
 }
 
 /** 绑定行原始计数（meta.modelProvider 在场的行——不解密零泄值） */
@@ -272,12 +415,17 @@ function nextStepsOf(
     steps.push('并入网关新模型：berry models discover <渠道id> [--apply]（纯读预览，--apply 才写盘）');
   if (builtinReadyCount === 0 && channels.length === 0)
     steps.push('配置第一个渠道：/setup 向导，或手编 settings.json 的 customProviders');
+  if (hasAnyChannelOverrideConflict(channels)) {
+    steps.push(
+      '多模型渠道的渠道级声明压过了内置模型知识表——建议去掉渠道级声明，改用 contextWindowByModel / maxTokensByModel / inputByModel 按个别模型覆盖',
+    );
+  }
   if (warningCount > 0) steps.push(`读侧告警 ${warningCount} 条（见上）——按点名修复 settings.json`);
   if (steps.length === 0) steps.push('模型配置就绪——/model 或 /setup 可切换模型');
   return steps;
 }
 
-/** 人读行文（行序：目录 → 当前模型 → 渠道 → 官方就绪 → 凭证行 → 告警 → 下一步） */
+/** 人读行文（行序：目录 → 知识表截止日 → 当前模型 → 渠道与逐模型参数 → 官方就绪 → 凭证行 → 告警 → 下一步） */
 export function renderModelConfigStatus(status: ModelConfigStatus): readonly string[] {
   const lines: string[] = [];
   // 三来源如实分档（'flag' 形修前会谎标「默认目录」——用户显式选了目录却被
@@ -294,6 +442,7 @@ export function renderModelConfigStatus(status: ModelConfigStatus): readonly str
       : '——settings.json 解析失败（读侧已降级空配置；修复前回写拒）'
     : '——settings.json 不存在';
   lines.push(`${dirNote}${settingsNote}`);
+  lines.push(`内置模型知识表：截至 ${status.knowledgeAsOf}`);
   const modelNote = status.effectiveModel.resolvable ? '当前模型可用' : '当前模型不可用';
   const sourceNote =
     status.effectiveModel.source === 'env'
@@ -302,6 +451,11 @@ export function renderModelConfigStatus(status: ModelConfigStatus): readonly str
         ? 'settings.json defaultModel'
         : '随包常量';
   lines.push(`当前模型：${status.effectiveModel.spec}（${sourceNote}）——${modelNote}`);
+  // 当前生效模型若属已注册自定义渠道，同步凸显其生效三项与来源（04 §5 同日批注）
+  const effectiveMeta = effectiveCustomModelMetaOf(status);
+  if (effectiveMeta !== undefined) {
+    lines.push(`  生效参数：${formatModelMetaSummary(effectiveMeta)}`);
+  }
   if (status.effectiveModel.guidance !== undefined) lines.push(`  ${status.effectiveModel.guidance}`);
   lines.push(status.channels.length > 0 ? `自定义渠道（${status.channels.length} 条）：` : '自定义渠道：无');
   for (const row of status.channels) {
@@ -315,6 +469,13 @@ export function renderModelConfigStatus(status: ModelConfigStatus): readonly str
     lines.push(
       `  ${row.id}  ${row.protocol}${row.baseUrl !== undefined ? `  ${row.baseUrl}` : ''}  ${row.modelCount} 个模型  ${keyNote}${stateNote}`,
     );
+    for (const meta of row.modelMetas) {
+      const overrideNote =
+        meta.overriddenByChannel !== undefined && meta.overriddenByChannel.length > 0
+          ? `  [提示：渠道级 ${meta.overriddenByChannel.join('/')} 覆盖了内置知识表，建议改用 *ByModel]`
+          : '';
+      lines.push(`    · ${meta.modelId}：${formatModelMetaSummary(meta)}${overrideNote}`);
+    }
   }
   if (status.builtinCredentialReady.length > 0) {
     const parts = status.builtinCredentialReady.map((row) =>

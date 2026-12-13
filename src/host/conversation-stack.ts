@@ -122,6 +122,7 @@ import {
   createStreamFn,
   diagnoseProviderFailure,
   InFlightTracker,
+  modelMetaSourceOf,
   resolveDefaultModelSpec,
   parseModelSpec,
   usageBucketsOf,
@@ -1045,9 +1046,36 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     tracker,
     options.hookDispatchGuard,
   );
+  // —— 首次切入告警（2026-12-13 内置模型知识表批——04 §9 ⑥ 同日批注）：走占位的
+  // 自定义渠道模型在该渠道**首次切入**时 warn 一次——触发判据限定为 contextWindow 溯源
+  // 为 'placeholder'（未命中知识表而落 128K 兜底；已命中知识表仅因官方未公布 maxTokens
+  // 而走输出占位的模型不告警）。落点定死本栈主对话 streamFn 请求装配前单点：覆盖启动
+  // 缺省模型、/model 切入、run 与 ACP 全部主对话入口的首轮请求；probeStreamFn 连通探针、
+  // checkModelInCatalog 纯读探测与后台 complete 单发路（记忆复盘/标题摘要等）不经本闭包
+  // ——天然豁免。去重集合由本栈持有（进程内按 `${providerId}/${modelId}` 去重、不逐轮刷屏）；
+  // 清键挂在 registerCustomProvider（重注册成功时）与 unregisterCustomProvider（除名时）
+  // 按该 providerId 前缀清理——不再跨层指派 llm 域清理宿主去重键。判据零自算：溯源单源
+  // = llm 域 modelMetaSourceOf（未注册渠道/内置一方 provider 恒 undefined → 不告警）。
+  const estimatedModelWarned = new Set<string>();
+  const warnEstimatedContextOnce = (modelSpec: string): void => {
+    const slash = modelSpec.indexOf('/');
+    // 无斜杠形（注入形测试 provider 的裸 id）不入告警面——自定义渠道模型恒全形 spec
+    if (slash <= 0 || slash === modelSpec.length - 1) return;
+    const providerId = modelSpec.slice(0, slash);
+    const modelId = modelSpec.slice(slash + 1);
+    if (estimatedModelWarned.has(modelSpec)) return;
+    if (modelMetaSourceOf(providerId, modelId)?.contextWindow !== 'placeholder') return;
+    estimatedModelWarned.add(modelSpec);
+    warn(
+      `模型 ${modelSpec} 的上下文窗口未收录在内置模型知识表，暂按 128K 估算（自动压缩按估算窗口判断）——` +
+        '可在 settings.json 的 customProviders 用 contextWindowByModel 声明真实窗口',
+    );
+  };
   // 外包闭包：现取面在 04 §3.8 watchdog 包装之外（请求装配最先到位）；
   // 上游显式 apiKey（complete 单发路/测试注入形）优先，不被绑定行改写
   const streamFn: StreamFn = (context, reqOptions, signal) => {
+    // 首次切入告警先于一切请求装配分支（三支路同点覆盖——仅切入尚未发起请求时不告警）
+    warnEstimatedContextOnce(reqOptions.model);
     if (reqOptions.apiKey !== undefined) return baseStreamFn(context, reqOptions, signal);
     const apiKey = liveBindingApiKey(reqOptions.model);
     if (apiKey === undefined) return baseStreamFn(context, reqOptions, signal);
@@ -2821,6 +2849,10 @@ export function createConversationStack(options: ConversationStackOptions): Conv
       }
       customProviderIdSet.add(provider.id);
       llmRuntime.registerProvider(provider);
+      // 首次切入告警去重键按该渠道前缀清理（重注册 = 声明可能已变，允许重新告警一次）
+      for (const key of estimatedModelWarned) {
+        if (key.startsWith(`${provider.id}/`)) estimatedModelWarned.delete(key);
+      }
       return { ok: true };
     },
     // 自定义渠道活除名（R-1 删除腿三联动）：runtime 除名 + env 豁免集同步收缩
@@ -2828,6 +2860,10 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     unregisterCustomProvider(id: string) {
       customProviderIdSet.delete(id);
       llmRuntime.unregisterProvider(id);
+      // 首次切入告警去重键同步清理（除名即不留陈键）
+      for (const key of estimatedModelWarned) {
+        if (key.startsWith(`${id}/`)) estimatedModelWarned.delete(key);
+      }
     },
     // env 豁免集成员判据（07 §8.4 豁免同步——#12）：与 envApiKeyNamesOf 同集
     // 单源薄包——呈现/指路面「自定义渠道 env 不供血」判断不得各自重算。

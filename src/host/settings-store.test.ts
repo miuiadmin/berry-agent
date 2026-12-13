@@ -806,7 +806,7 @@ describe('customProviders 第五键（2026-09-28 模型渠道批 C-1——条目
     }
   });
 
-  it('批 C·① 键闭集 10 → 12 → 14（2026-12-10 输出上限键对）：未知键仍丢条点名，点名文案计数随闭集单源（14）', () => {
+  it('批 C·① 键闭集 10 → 12 → 14 → 16（2026-12-13 输入模态键对）：未知键仍丢条点名，点名文案计数随闭集单源（16）', () => {
     const dir = tmpDir('settings-c-window-closed-');
     writeFileSync(
       join(dir, SETTINGS_BASENAME),
@@ -815,7 +815,7 @@ describe('customProviders 第五键（2026-09-28 模型渠道批 C-1——条目
     const { warnings, warn } = captureWarn();
     const load = readHostSettings(dir, { warn });
     expect(load.settings.customProviders).toEqual({});
-    expect(warnings.some((w) => w.includes('未知键「whoops」') && w.includes('仅认 14 个键'))).toBe(true);
+    expect(warnings.some((w) => w.includes('未知键「whoops」') && w.includes('仅认 16 个键'))).toBe(true);
   });
 
   it('批 C·① 覆盖表清单外键降子键：条目保留 + 该键丢弃 + warn 点名；坏值子键同律；好键与渠道级不动（修前红：整条按未知键丢）', () => {
@@ -1035,6 +1035,176 @@ describe('customProviders 第五键（2026-09-28 模型渠道批 C-1——条目
     expect(providers['mt-allgone']).not.toHaveProperty('maxTokensByModel');
     expect(warnings.some((w) => w.includes('customProviders.mt-arr 坏形（maxTokensByModel 须为对象）'))).toBe(true);
     expect(warnings.some((w) => w.includes('customProviders.mt-num 坏形（maxTokensByModel 须为对象）'))).toBe(true);
+  });
+
+  it('2026-12-13 输入模态声明位好形读入（修前红：input / inputByModel 按未知键丢条）：两键入投影且一律归一为规范序副本', () => {
+    const dir = tmpDir('settings-in-good-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          // 渠道级与覆盖表元素均给倒序 ['image','text']——读侧投影须归一为 ['text','image']
+          'in-gw': { ...GOOD['oa-gw'], input: ['image', 'text'], inputByModel: { g1: ['image', 'text'] } },
+          // 仅渠道级（含倒序，验证 inputByModel 缺席时渠道级 input 仍被归一）
+          'in-chan': { ...GOOD['oa-gw'], input: ['image', 'text'] },
+          // 渠道级倒序 + 显式空覆盖表 {}（验证空表无操作存留且渠道级仍被归一）
+          'in-chan-empty': { ...GOOD['oa-gw'], input: ['image', 'text'], inputByModel: {} },
+          // 仅覆盖表且顺序已是规范序
+          'in-by': { ...GOOD['oa-gw'], inputByModel: { g1: ['text'] } },
+        },
+      }),
+    );
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    const providers = load.settings.customProviders ?? {};
+    expect(Object.keys(providers).sort()).toEqual(['in-by', 'in-chan', 'in-chan-empty', 'in-gw']);
+    expect(providers['in-gw']?.input).toEqual(['text', 'image']);
+    expect(providers['in-gw']?.inputByModel).toEqual({ g1: ['text', 'image'] });
+    expect(providers['in-chan']?.input).toEqual(['text', 'image']);
+    expect(providers['in-chan']).not.toHaveProperty('inputByModel');
+    expect(providers['in-chan-empty']?.input).toEqual(['text', 'image']);
+    expect(providers['in-chan-empty']?.inputByModel).toEqual({});
+    expect(providers['in-by']?.inputByModel).toEqual({ g1: ['text'] });
+    expect(providers['in-by']).not.toHaveProperty('input');
+    expect(warnings).toEqual([]); // 全好零 warn
+  });
+
+  it('2026-12-13 渠道级 input 值域：非数组 / 空数组 / 元素越闭集 / 缺 text / 重复元素 = 条目级坏形丢条点名（判据单源在 llm 域）', () => {
+    const dir = tmpDir('settings-in-bad-');
+    const bad = {
+      'in-str': { ...GOOD['oa-gw'], input: 'text' },
+      'in-obj': { ...GOOD['oa-gw'], input: { text: true } },
+      'in-empty': { ...GOOD['oa-gw'], input: [] },
+      'in-image-only': { ...GOOD['oa-gw'], input: ['image'] },
+      'in-audio': { ...GOOD['oa-gw'], input: ['text', 'audio'] },
+      'in-dup': { ...GOOD['oa-gw'], input: ['text', 'text'] },
+      'in-dup-image': { ...GOOD['oa-gw'], input: ['text', 'image', 'image'] },
+      'in-ok': { ...GOOD['oa-gw'], input: ['text', 'image'] },
+    };
+    writeFileSync(join(dir, SETTINGS_BASENAME), JSON.stringify({ customProviders: bad }));
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    expect(Object.keys(load.settings.customProviders ?? {})).toEqual(['in-ok']);
+    for (const id of ['in-str', 'in-obj', 'in-empty', 'in-image-only', 'in-audio', 'in-dup', 'in-dup-image']) {
+      expect(
+        warnings.some(
+          (w) =>
+            w.includes(`customProviders.${id} 坏形（`) &&
+            w.includes('input 须为非空字符串数组，元素仅限 text|image、必含 text 且不可重复'),
+        ),
+        id,
+      ).toBe(true);
+    }
+  });
+
+  it('2026-12-13 覆盖表 inputByModel 降子键：清单外键 / 坏值 / __proto__ 丢弃点名、条目保留；保留子键与渠道级 input 归一规范序（零丢弃时不得短路跳过归一）', () => {
+    const dir = tmpDir('settings-in-stray-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          // 有丢弃：清单外键 + 坏值子键
+          'in-gw': {
+            ...GOOD['oa-gw'],
+            models: ['g1', 'bad'],
+            input: ['image', 'text'],
+            inputByModel: { g1: ['image', 'text'], gone: ['text'], bad: ['image'] },
+          },
+          // 零丢弃：条目必须仍产出规范序副本（修前红——短路返回未归一原对象）
+          'in-clean': { ...GOOD['oa-gw'], input: ['image', 'text'], inputByModel: { g1: ['image', 'text'] } },
+          // __proto__ 自有子键
+          'in-proto': {
+            ...GOOD['oa-gw'],
+            models: ['g1', '__proto__'],
+            inputByModel: JSON.parse('{"__proto__":["text"],"g1":["image","text"]}') as Record<string, string[]>,
+          },
+        },
+      }),
+    );
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    const providers = load.settings.customProviders ?? {};
+    expect(Object.keys(providers).sort()).toEqual(['in-clean', 'in-gw', 'in-proto']);
+
+    const gw = providers['in-gw'];
+    expect(gw?.input).toEqual(['text', 'image']); // 渠道级一并归一
+    expect(gw?.inputByModel).toEqual({ g1: ['text', 'image'] });
+    expect(
+      warnings.some(
+        (w) => w.includes('customProviders.in-gw') && w.includes('「gone」') && w.includes('不在该渠道模型清单内'),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some(
+        (w) =>
+          w ===
+          '配置键 customProviders.in-gw 的 inputByModel「bad」值须为非空字符串数组，元素仅限 text|image、必含 text 且不可重复——已忽略该键',
+      ),
+    ).toBe(true);
+    expect(warnings.filter((w) => w.includes('customProviders.in-gw 坏形'))).toEqual([]);
+
+    const clean = providers['in-clean'];
+    expect(clean?.input).toEqual(['text', 'image']);
+    expect(clean?.inputByModel).toEqual({ g1: ['text', 'image'] }); // 修前红锚：原样 ['image','text']
+    // 是副本而非原对象引用（读侧产物为净化后副本——原 raw 不动）
+    expect(warnings.some((w) => w.includes('customProviders.in-clean'))).toBe(false);
+
+    const proto = providers['in-proto'];
+    expect(proto?.inputByModel).toEqual({ g1: ['text', 'image'] });
+    expect(Object.hasOwn(proto?.inputByModel ?? {}, '__proto__')).toBe(false);
+    expect(
+      warnings.some(
+        (w) => w.includes('customProviders.in-proto') && w.includes('「__proto__」') && w.includes('不允许作为覆盖键'),
+      ),
+    ).toBe(true);
+  });
+
+  it('2026-12-13 覆盖表 inputByModel 边界形：空表放行为无操作；非对象形 = 条目级坏形丢条点名；全表被修剪后键不落', () => {
+    const dir = tmpDir('settings-in-edge-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          'in-empty': { ...GOOD['oa-gw'], inputByModel: {} },
+          'in-arr': { ...GOOD['oa-gw'], inputByModel: [] },
+          'in-num': { ...GOOD['oa-gw'], inputByModel: 1 },
+          'in-null': { ...GOOD['oa-gw'], inputByModel: null },
+          'in-allgone': { ...GOOD['oa-gw'], inputByModel: { gone: ['text'] } },
+        },
+      }),
+    );
+    const { warnings, warn } = captureWarn();
+    const load = readHostSettings(dir, { warn });
+    const providers = load.settings.customProviders ?? {};
+    expect(Object.keys(providers).sort()).toEqual(['in-allgone', 'in-empty']);
+    expect(providers['in-empty']?.inputByModel).toEqual({}); // 显式空表原样保留（无操作）
+    expect(providers['in-allgone']).not.toHaveProperty('inputByModel'); // 全表被修剪 → 键不落
+    for (const id of ['in-arr', 'in-num', 'in-null']) {
+      expect(
+        warnings.some((w) => w.includes(`customProviders.${id} 坏形（inputByModel 须为对象）`)),
+        id,
+      ).toBe(true);
+    }
+  });
+
+  it('2026-12-13 写侧透传：手编 input / inputByModel 经合并写原样保留（不被写径剥键或重排丢失）', () => {
+    const dir = tmpDir('settings-in-write-');
+    writeFileSync(
+      join(dir, SETTINGS_BASENAME),
+      JSON.stringify({
+        customProviders: {
+          'in-gw': { ...GOOD['oa-gw'], input: ['text', 'image'], inputByModel: { g1: ['text'] } },
+        },
+      }),
+    );
+    // 旁键写入（兄弟键合并律）：customProviders 不在 patch 内 → 原始面逐字节保留
+    const written = tryWriteHostSettings(dir, { theme: 'dark' }, { warn: () => {} });
+    expect(written).toBe('written');
+    const doc = JSON.parse(readFileSync(join(dir, SETTINGS_BASENAME), 'utf8')) as {
+      customProviders: Record<string, { input?: string[]; inputByModel?: Record<string, string[]> }>;
+    };
+    expect(doc.customProviders['in-gw']?.input).toEqual(['text', 'image']);
+    expect(doc.customProviders['in-gw']?.inputByModel).toEqual({ g1: ['text'] });
   });
 });
 

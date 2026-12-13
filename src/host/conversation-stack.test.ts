@@ -51,8 +51,12 @@ import type { SessionBeforeForkInput } from '../conversation/sessions.js';
 import { AGENT_PRE_STEP_EVENT, SESSION_LIFECYCLE_EVENT } from '../conversation/types.js';
 import { createBashTool, createSpawnPipeline } from '../../plugins/exec/index.js';
 import { HOST_NAMESPACE } from '../../plugins/credentials/index.js';
-import { fauxProvider } from '../llm/index.js';
-import type { ModelResolutionContext } from '../llm/index.js';
+import {
+  createCustomChannelProvider,
+  fauxProvider,
+  unregisterCustomProviderDef,
+  type ModelResolutionContext,
+} from '../llm/index.js';
 import { DEFAULT_COMPACTION_CONFIG } from '../compaction/index.js';
 import {
   AUTO_APPROVE_ESCALATION_DENIED_REASON,
@@ -6710,5 +6714,101 @@ describe('②1 触发与质量闸宿主全栈接线（channel.complete 映射 + 
     // 会话模型 32_768 + 缺省 summaryOutputTokens 8_192 → 原发 8_192，经基线模型上限 4_096 夹紧为 4_096！
     expect(seenMaxTokens).toEqual([4_096]);
     await rt.shutdown();
+  });
+});
+
+/* ---------------- 2026-12-13 内置模型知识表批：首次切入告警（04 §9 ⑥ item 6） ---------------- */
+
+describe('2026-12-13 内置模型知识表批：走占位模型首次切入主对话告警与豁免路', () => {
+  it('仅对 contextWindow 溯源为 placeholder 的自定义渠道模型在主对话首轮请求 warn 一次，重注册/除名清键，探针/目录探测/complete 豁免', async () => {
+    const { rt } = rigRuntime();
+    const warnings: string[] = [];
+    const gwId = 'warn-gw';
+    // 用真实工厂写入溯源侧表（acme-unknown → ctx placeholder；glm-5.4 → catalog-exact；
+    // minimax-m4 → ctx catalog-exact 仅 out placeholder），再挂同 id 的 faux provider 走零网络流
+    createCustomChannelProvider(
+      gwId,
+      {
+        protocol: 'openai-completions',
+        baseUrl: 'https://gw.example.test/v1',
+        models: ['acme-unknown', 'glm-5.4', 'minimax-m4'],
+      },
+      () => 'sk-test',
+    );
+    const faux = fauxProvider({
+      provider: gwId,
+      models: [{ id: 'acme-unknown' }, { id: 'glm-5.4' }, { id: 'minimax-m4' }],
+    });
+    const stack = createConversationStack({
+      runtime: rt,
+      env: {},
+      warn: (msg) => warnings.push(msg),
+    });
+    const estimatedWarns = () => warnings.filter((w) => w.includes('128K 估算'));
+    try {
+      expect(stack.registerCustomProvider(faux.provider)).toEqual({ ok: true });
+      // 仅切模型尚未发起请求：不告警
+      stack.setModel(`${gwId}/acme-unknown`);
+      expect(estimatedWarns()).toHaveLength(0);
+
+      // 豁免路 1：checkModelInCatalog 纯读探测
+      expect(stack.checkModelInCatalog()).toBeNull();
+      expect(estimatedWarns()).toHaveLength(0);
+
+      // 豁免路 2：probeStreamFn 连通探针
+      faux.setResponses([() => messageOf('stop', 'pong')]);
+      const probe = await stack.probeModelConnectivity(`${gwId}/acme-unknown`, 'sk-test');
+      expect(probe.ok).toBe(true);
+      expect(estimatedWarns()).toHaveLength(0);
+
+      // 豁免路 3：后台 complete 单发路（记忆复盘 / 标题摘要等）
+      faux.setResponses([() => messageOf('stop', 'summary')]);
+      await stack.llm.complete({
+        model: `${gwId}/acme-unknown`,
+        messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }],
+      });
+      expect(estimatedWarns()).toHaveLength(0);
+
+      const session = stack.openStartupSession(rigWorkspace());
+      // 知识表命中模型（glm-5.4）主对话首轮：不告警
+      stack.setModel(`${gwId}/glm-5.4`);
+      faux.setResponses([() => messageOf('stop', 'ok')]);
+      await stack.submitText(session.sessionId, 'hello glm');
+      expect(estimatedWarns()).toHaveLength(0);
+
+      // 知识表命中 ctx 但官方未公布 maxTokens（minimax-m4）主对话首轮：不告警（判据限定 contextWindow === 'placeholder'）
+      stack.setModel(`${gwId}/minimax-m4`);
+      faux.setResponses([() => messageOf('stop', 'ok')]);
+      await stack.submitText(session.sessionId, 'hello minimax');
+      expect(estimatedWarns()).toHaveLength(0);
+
+      // 占位模型（acme-unknown）主对话首轮：warn 一次并点名模型与声明出口
+      stack.setModel(`${gwId}/acme-unknown`);
+      faux.setResponses([() => messageOf('stop', 'ok1'), () => messageOf('stop', 'ok2')]);
+      await stack.submitText(session.sessionId, 'turn 1');
+      expect(estimatedWarns()).toHaveLength(1);
+      expect(estimatedWarns()[0]).toContain(`${gwId}/acme-unknown`);
+      expect(estimatedWarns()[0]).toContain('contextWindowByModel');
+
+      // 同模型第二轮：进程内去重，不刷屏
+      await stack.submitText(session.sessionId, 'turn 2');
+      expect(estimatedWarns()).toHaveLength(1);
+
+      // 重注册成功清键：再次首轮允许重新告警一次
+      expect(stack.registerCustomProvider(faux.provider)).toEqual({ ok: true });
+      faux.setResponses([() => messageOf('stop', 'ok3')]);
+      await stack.submitText(session.sessionId, 'turn 3');
+      expect(estimatedWarns()).toHaveLength(2);
+
+      // 除名同步清键：重新注册后再次首轮告警一次
+      stack.unregisterCustomProvider(gwId);
+      expect(stack.registerCustomProvider(faux.provider)).toEqual({ ok: true });
+      faux.setResponses([() => messageOf('stop', 'ok4')]);
+      await stack.submitText(session.sessionId, 'turn 4');
+      expect(estimatedWarns()).toHaveLength(3);
+    } finally {
+      unregisterCustomProviderDef(gwId);
+      await rt.shutdown();
+    }
   });
 });
