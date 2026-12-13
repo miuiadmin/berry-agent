@@ -3281,14 +3281,25 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 全帧重画：几何真值重取（吸收停屏期 resize）+ 清屏 + 行集全量重写（含停屏期 durable 事件）；
     // 外层经 runInFrame 合为单次原子写出，消除重画与 renderFixed 之间的撕裂中间帧
     this.runInFrame(() => {
+      // 先在 suppressRender 下收敛 footer 与到点延后审批（两模式共通，同步直出档下不触发中途
+      // flush），再零写出预置 inline 固定区几何（2026-12-13 冷读第 3 轮清偿），令紧随的权威重建
+      // 直接按终态 `fixedHeight` / `suppressGap` 落滚动区与行集
+      const wasSuppress = this.suppressRender;
+      this.suppressRender = true;
+      try {
+        this.refreshFooterGit();
+        this.refreshFooter();
+        // R146：复起后检查挂起期积压或已到点的延后审批，先入栈纳入终态几何预收敛再同帧落屏
+        this.maybePromoteDelayedApprovals();
+      } finally {
+        this.suppressRender = wasSuppress;
+        this.needFixed = false;
+      }
+      this.convergeInlineGeometryForRebuild();
       this.driver.handleResize(this.rowsSource());
-      this.refreshFooterGit();
-      this.refreshFooter();
       const transients = this.suspendedTransients;
       this.suspendedTransients = [];
       this.replayTransients(transients);
-      // R146：复起后检查挂起期积压或已到点的延后审批，同帧唤起并随 renderFixed 落屏
-      this.maybePromoteDelayedApprovals();
       this.renderFixed();
     });
     if (this.scheduleFn !== null && this.animationsEnabled && !this.shuttingDown) this.armTick();
@@ -5944,99 +5955,107 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 切焦判定须在位覆盖**前**比对（等回声分治支消费）
     const focusSwitched = sessionId !== this.sessionId;
     const previousSessionId = this.sessionId; // R35：旧焦 id 先取（位覆盖前——存账键）
-    // 切焦前贴底设置面板是否在场（inline 收层回填判据——closePicker 之前取）
-    const pickerWasOpen = focusSwitched && this.pickerHandle !== null;
     this.sessionId = sessionId;
     // 切焦草稿分账（R35——07 §4.1 L253 批注）：先存旧焦稿再还原新焦稿。本位在
     // 投影重建之前——换稿帧经 handleEditorChange 对账链时陈账让位（守卫位），
-    // 空态引导对账由本方法尾部 syncEmptyGuide 收敛
-    if (focusSwitched) {
-      this.disarmBacktrack(); // R10：切焦解除 prime（新焦新观察窗）
-      this.disarmLeaderWindow(); // D6 连带：切焦收 leader 待续位——持久待续下不收即无界残留（新焦按分支字母会被旧焦的待续位吞键派发）
-      this.closeShortcuts(); // R158：切焦收速查（行集属旧焦的忙态与键位语境）
-      // 贴底设置面板随切焦收层（2026-12-13 冷读第 1 轮清偿——两模式同路）：面板呈现的是
-      // 旧焦的 (current) 标注与审批策略快照，而宿主选定回调读 `focusedId`（已是新焦）
-      // ——不收即按过期快照误改新焦会话（含只读受控子代理会话的设置禁用约束）。
-      // 终端滚动转录模式自本批起打开面板不再挂起主屏，切焦路径对该模式同样可达
-      this.closePicker();
-      this.swapFocusDraft(previousSessionId, sessionId);
-      // 态⑤ 记录按会话分账（compactionRecords）——切焦不清账；新焦记录存在时
-      // 由下方「按聚焦会话记录重建态⑤」入态（07 篇 L271 2026-12-09 批注 ③）
-      // R146：进入受限只读子代理会话清延后队列（从未在屏零撤销行）
-      if (this.focusedSessionParentOwned()) this.clearDelayedApprovals();
-    }
-    this.refreshTodo(); // 件 4：todo 源锚新焦（refreshTodo 三时点之外的本位）
-    // 模型半场照常（repaint 是新真相——挂起期也不丢投影：复起全帧重画携带）；
-    // 审批决策行随投影重建（挖掘 31 轮 [1]——数据源装配注入闭包，缺席零变化）；
-    // todo 快照块随投影重建（挖掘 35 轮 B8——同数据源两路共用，缺席零变化）
-    this.transcript.loadProjection(
-      projection,
-      this.approvalDecisionsSource?.(sessionId),
-      this.todoSnapshotsSource?.(sessionId),
-      this.modelChangesSource?.(sessionId), // 模型切线块随投影重建（52 轮件 B——缺席零变化）
-      this.noticesSource?.(sessionId), // 宿主通知块随投影重建（53 轮件 C——缺席零变化）
-      this.reviewsSource?.(sessionId), // 评审卡随投影重建（35 池件 9——缺席零变化）
-    );
-    // 等回声复位分治（切焦 vs 同焦 refresh——2026-10-06 切焦清账修）：切焦即
-    // 新观察窗——旧焦提交流的抑制位无条件清账（新焦零块空会话时条件 settle
-    // 恒不触发，引导被旧焦瞬态抑制到「编辑器再键入」才解锁）；同焦 refresh
-    // seam 重画维持条件 settle（submissions 的 user 块 write-behind 窗内投影
-    // 回写未含在途稿件——无条件清会在重画帧闪引导一帧）
-    if (focusSwitched) this.awaitingEcho = false;
-    else this.settleAwaitingEcho();
-    this.resetUsage(); // 件 6：清行并归零（切焦清账重计——尾注射界）
-    // 全域清扫 G2：repaint 清账面连清转轮与工具名——旧焦 run 的 agent_end 以
-    // 非聚焦态到达不触 applyFocusedEvent 的停帧（修前转轮/旧工具名跨会话永久
-    // 残留）；新焦在飞（trackProgress 按会话净计数——聚焦位不参账）重建忙态
-    // （界面美化役批 4：忙态呈现归任务行——中途附着 elapsed 无起点诚实缺席）
-    this.taskLine.goIdle();
-    if ((this.inFlightBySession.get(sessionId) ?? 0) > 0) {
-      this.taskLine.enterWorking();
-    } else {
-      // run 未终态而代理轮不在飞（retryWaitBySession 在账）：退避窗开着的会话复原
-      // 态③（转轮与倒计时随行——nextAt 绝对时刻律下余时本地钟现算）；failed 待
-      // 收口 / 续入待起跑占位复原态①。Wave 1a 冷读闸清偿：只读在飞计数会把这类
-      // 会话重建成闲态——退避窗随切焦丢失、任务门同根敞开（门另读本账兜底）
-      const retryWait = this.retryWaitBySession.get(sessionId);
-      if (retryWait !== undefined) {
-        if (retryWait === null) this.taskLine.enterWorking();
-        else this.taskLine.enterRetry(retryWait.attempt, retryWait.maxAttempts, retryWait.nextAt);
+    // 空态引导对账由本方法尾部 syncEmptyGuide 收敛；整段重建前态更新在 suppressRender 下
+    // 执行（2026-12-13 冷读第 3 轮清偿），防止同步直出档（scheduleFn === null）中 closePicker /
+    // refreshFooter / syncEmptyGuide 抢先触发中途 flush 或在 2J+3J 前写出旧会话回填字节
+    let rescued: readonly string[] = [];
+    const wasSuppressPre = this.suppressRender;
+    this.suppressRender = true;
+    try {
+      if (focusSwitched) {
+        this.disarmBacktrack(); // R10：切焦解除 prime（新焦新观察窗）
+        this.disarmLeaderWindow(); // D6 连带：切焦收 leader 待续位——持久待续下不收即无界残留（新焦按分支字母会被旧焦的待续位吞键派发）
+        this.closeShortcuts(); // R158：切焦收速查（行集属旧焦的忙态与键位语境）
+        // 贴底设置面板随切焦收层（2026-12-13 冷读第 1 轮清偿——两模式同路）：面板呈现的是
+        // 旧焦的 (current) 标注与审批策略快照，而宿主选定回调读 `focusedId`（已是新焦）
+        // ——不收即按过期快照误改新焦会话（含只读受控子代理会话的设置禁用约束）。
+        // 终端滚动转录模式自本批起打开面板不再挂起主屏，切焦路径对该模式同样可达
+        this.closePicker();
+        this.swapFocusDraft(previousSessionId, sessionId);
+        // 态⑤ 记录按会话分账（compactionRecords）——切焦不清账；新焦记录存在时
+        // 由下方「按聚焦会话记录重建态⑤」入态（07 篇 L271 2026-12-09 批注 ③）
+        // R146：进入受限只读子代理会话清延后队列（从未在屏零撤销行）
+        if (this.focusedSessionParentOwned()) this.clearDelayedApprovals();
       }
+      this.refreshTodo(); // 件 4：todo 源锚新焦（refreshTodo 三时点之外的本位）
+      // 模型半场照常（repaint 是新真相——挂起期也不丢投影：复起全帧重画携带）；
+      // 审批决策行随投影重建（挖掘 31 轮 [1]——数据源装配注入闭包，缺席零变化）；
+      // todo 快照块随投影重建（挖掘 35 轮 B8——同数据源两路共用，缺席零变化）
+      this.transcript.loadProjection(
+        projection,
+        this.approvalDecisionsSource?.(sessionId),
+        this.todoSnapshotsSource?.(sessionId),
+        this.modelChangesSource?.(sessionId), // 模型切线块随投影重建（52 轮件 B——缺席零变化）
+        this.noticesSource?.(sessionId), // 宿主通知块随投影重建（53 轮件 C——缺席零变化）
+        this.reviewsSource?.(sessionId), // 评审卡随投影重建（35 池件 9——缺席零变化）
+      );
+      // 等回声复位分治（切焦 vs 同焦 refresh——2026-10-06 切焦清账修）：切焦即
+      // 新观察窗——旧焦提交流的抑制位无条件清账（新焦零块空会话时条件 settle
+      // 恒不触发，引导被旧焦瞬态抑制到「编辑器再键入」才解锁）；同焦 refresh
+      // seam 重画维持条件 settle（submissions 的 user 块 write-behind 窗内投影
+      // 回写未含在途稿件——无条件清会在重画帧闪引导一帧）
+      if (focusSwitched) this.awaitingEcho = false;
+      else this.settleAwaitingEcho();
+      this.resetUsage(); // 件 6：清行并归零（切焦清账重计——尾注射界）
+      // 全域清扫 G2：repaint 清账面连清转轮与工具名——旧焦 run 的 agent_end 以
+      // 非聚焦态到达不触 applyFocusedEvent 的停帧（修前转轮/旧工具名跨会话永久
+      // 残留）；新焦在飞（trackProgress 按会话净计数——聚焦位不参账）重建忙态
+      // （界面美化役批 4：忙态呈现归任务行——中途附着 elapsed 无起点诚实缺席）
+      this.taskLine.goIdle();
+      if ((this.inFlightBySession.get(sessionId) ?? 0) > 0) {
+        this.taskLine.enterWorking();
+      } else {
+        // run 未终态而代理轮不在飞（retryWaitBySession 在账）：退避窗开着的会话复原
+        // 态③（转轮与倒计时随行——nextAt 绝对时刻律下余时本地钟现算）；failed 待
+        // 收口 / 续入待起跑占位复原态①。Wave 1a 冷读闸清偿：只读在飞计数会把这类
+        // 会话重建成闲态——退避窗随切焦丢失、任务门同根敞开（门另读本账兜底）
+        const retryWait = this.retryWaitBySession.get(sessionId);
+        if (retryWait !== undefined) {
+          if (retryWait === null) this.taskLine.enterWorking();
+          else this.taskLine.enterRetry(retryWait.attempt, retryWait.maxAttempts, retryWait.nextAt);
+        }
+      }
+      // 态⑤ 按聚焦会话记录重建（批注 ③ 复原律——切焦与同焦重画同路）：既有清账
+      // 面照旧（含清④——④ 不在重建路，记录的④快照随记录留存、收态复原）；记录
+      // 在场 = 任务行最后写呈⑤（active 已达比率与连续计时 / closing 读数定格 /
+      // easing 读数定格、目标 1、自 doneArrivedAt 续算缓动——手动路命令尾重画后
+      // 条形照常缓动收尾）；无记录 = 不入态。秒针拍先停后随入态重摆（动效关）。
+      this.stopCompactionSecondsTick();
+      const compactionRecord = this.compactionRecords.get(sessionId);
+      if (compactionRecord !== undefined) this.enterCompactionPresentation(compactionRecord);
+      this.toolPanel.clear(); // 件 5：瞬时面不跨 repaint 保存
+      // 切焦低频锚族（注⑪②③）：⎇ 槽 git 重读（cwd 漂移——git IO 三锚之一：
+      // 构造期/本位 onRepaint/会话复起 resumeMain）
+      // + 上下文清位（首轮前整段缺席律 per focus——新焦首轮 context_usage 落
+      // 账前不虚承旧焦窗口占用；resetUsage 不清此对——上下文是会话级量，跨
+      // run 边界幸存供下一 run 平滑基线）。批 D·② 收窄：同焦重画只清 used
+      // （压缩后读数刷新经 channels.refresh 同焦路必经）、切焦才双清（max 是
+      // 会话级量，同焦重画无「虚承旧焦窗口」问题——手动 /compact 收尾同焦清
+      // max 会使 D·③ 分形不可达）
+      this.refreshFooterGit();
+      this.contextUsedTokens = null;
+      if (focusSwitched) this.contextMaxTokens = null;
+      this.refreshFooter(); // footer 低频缓存随切焦重拉（tiers fold/cwd 现值）
+      this.osc.setTitle(`${this.titleBaseline} · ${shortIdOf(sessionId)}`); // 件 7：title 点缀会话短 id（终端级外显——挂起期照常，批 10f-4 裁）
+      // 权威全量重建——排队旧帧作废（repaint 是新真相，合并无意义）；清点前先
+      // 抢救合并窗内未落帧瞬时行（第五役 S1-a——suspendMain 挂起转账律的对称
+      // 面：裸清会永失竞窗内 notify 行，不入 scrollback 不复显）
+      rescued = this.collectAllTransients();
+      // 空态引导第四门随权威清点重置（07 §4.1 空转写态注）：rescued 全量即将
+      // 重放落地——清点空 = 重建后转录区纯净（引导按门复现）；对账随后、
+      // repaint 全量重画前（present 编舞按态落画/清账；挂起闸支翻转的
+      // present op 入队即弃——suspendMain/resumeMain/复起 handleResize 前恒清队）
+      this.transientLanded = rescued.length > 0;
+      this.syncEmptyGuide();
+    } finally {
+      this.suppressRender = wasSuppressPre;
     }
-    // 态⑤ 按聚焦会话记录重建（批注 ③ 复原律——切焦与同焦重画同路）：既有清账
-    // 面照旧（含清④——④ 不在重建路，记录的④快照随记录留存、收态复原）；记录
-    // 在场 = 任务行最后写呈⑤（active 已达比率与连续计时 / closing 读数定格 /
-    // easing 读数定格、目标 1、自 doneArrivedAt 续算缓动——手动路命令尾重画后
-    // 条形照常缓动收尾）；无记录 = 不入态。秒针拍先停后随入态重摆（动效关）。
-    this.stopCompactionSecondsTick();
-    const compactionRecord = this.compactionRecords.get(sessionId);
-    if (compactionRecord !== undefined) this.enterCompactionPresentation(compactionRecord);
-    this.toolPanel.clear(); // 件 5：瞬时面不跨 repaint 保存
-    // 切焦低频锚族（注⑪②③）：⎇ 槽 git 重读（cwd 漂移——git IO 三锚之一：
-    // 构造期/本位 onRepaint/会话复起 resumeMain）
-    // + 上下文清位（首轮前整段缺席律 per focus——新焦首轮 context_usage 落
-    // 账前不虚承旧焦窗口占用；resetUsage 不清此对——上下文是会话级量，跨
-    // run 边界幸存供下一 run 平滑基线）。批 D·② 收窄：同焦重画只清 used
-    // （压缩后读数刷新经 channels.refresh 同焦路必经）、切焦才双清（max 是
-    // 会话级量，同焦重画无「虚承旧焦窗口」问题——手动 /compact 收尾同焦清
-    // max 会使 D·③ 分形不可达）
-    this.refreshFooterGit();
-    this.contextUsedTokens = null;
-    if (focusSwitched) this.contextMaxTokens = null;
-    this.refreshFooter(); // footer 低频缓存随切焦重拉（tiers fold/cwd 现值）
-    this.osc.setTitle(`${this.titleBaseline} · ${shortIdOf(sessionId)}`); // 件 7：title 点缀会话短 id（终端级外显——挂起期照常，批 10f-4 裁）
-    // 权威全量重建——排队旧帧作废（repaint 是新真相，合并无意义）；清点前先
-    // 抢救合并窗内未落帧瞬时行（第五役 S1-a——suspendMain 挂起转账律的对称
-    // 面：裸清会永失竞窗内 notify 行，不入 scrollback 不复显）
-    const rescued = this.collectAllTransients();
-    // 空态引导第四门随权威清点重置（07 §4.1 空转写态注）：rescued 全量即将
-    // 重放落地——清点空 = 重建后转录区纯净（引导按门复现）；对账随后、
-    // repaint 全量重画前（present 编舞按态落画/清账；挂起闸支翻转的
-    // present op 入队即弃——suspendMain/resumeMain/复起 handleResize 前恒清队）
-    this.transientLanded = rescued.length > 0;
-    this.syncEmptyGuide();
     this.pendingOps = [];
     this.needFixed = false;
+    this.pendingPanelPresent = false;
     if (this.suspendedMain) {
       // 挂起闸：屏上零写出（复起全帧重画携带新投影）——抢救行转账复起补吐
       //（防御位：挂起期瞬时行恒直入 suspendedTransients，队列理论空）
@@ -6047,19 +6066,23 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // inline 无此成员——`?.` 短路零行为变化）；多步编舞合入单帧原子写出
     this.runInFrame(() => {
       this.driver.selectSession?.(sessionId);
-      // 终端滚动转录模式切焦前贴底设置面板在场（2026-12-13 冷读第 2 轮清偿）：权威重建
-      // **先**按收层后几何落固定区并非清屏回填转录末段——否则重建落在面板在场的单行
-      // 滚动区里写全量行集、随后收层擦除仍留空洞；本位同帧内随后即被权威重建取代
-      if (pickerWasOpen && !this.driver.geometry.ownsScreen) {
-        this.renderFixed();
-        this.pendingPanelPresent = false;
+      // R146：投影重画 / 切焦可能脱流（isStreamingActive() 翻 false），先在 suppressRender 下
+      // 唤醒待释延后审批，再零写出预置 inline 固定区几何（2026-12-13 冷读第 2/3 轮清偿）：
+      // 先按收层后 / 切焦后终态几何落定固定区几何账（不经回填、紧随权威重建直接按新几何重写），
+      // 既避免重建落在旧面板几何上留空洞，也省去同帧被 `2J+3J` 立即擦除的旧会话回填字节
+      const wasSuppress = this.suppressRender;
+      this.suppressRender = true;
+      try {
+        this.maybePromoteDelayedApprovals();
+      } finally {
+        this.suppressRender = wasSuppress;
+        this.needFixed = false;
       }
+      this.convergeInlineGeometryForRebuild();
       this.driver.repaint(this.rowsSource());
       this.replayTransients(rescued); // 重建后按到达序补吐（槽让位/现宽收口编舞单源）
       // 非聚焦会话完成行待吐账：救助重放之后按到达序各吐一次、吐即清（批注 ③⑦）
       this.replayPendingCompactionLines(sessionId);
-      // R146：投影重画 / 切焦可能脱流（isStreamingActive() 翻 false），唤醒待释延后审批防挂死
-      this.maybePromoteDelayedApprovals();
       this.renderFixed();
     });
   }
@@ -6190,23 +6213,83 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     //——新几何逐行重截，保账优先截宽非丢行）
     const rescued = this.collectAllTransients();
     // 空态引导第四门随权威清点重置 + 对账（07 §4.1 空转写态注——序同
-    // onRepaint）：清点后、几何重取全量重画前（引导按新态新几何落画）
+    // onRepaint）：清点后、几何重取全量重画前（引导按新态新几何落画；同步直出档下
+    // 置 suppressRender 防 syncEmptyGuide 抢先在几何收敛前 flush）
     this.transientLanded = rescued.length > 0;
-    this.syncEmptyGuide();
+    const wasSuppressPre = this.suppressRender;
+    this.suppressRender = true;
+    try {
+      this.syncEmptyGuide();
+    } finally {
+      this.suppressRender = wasSuppressPre;
+    }
     this.pendingOps = [];
     this.needFixed = false;
+    this.pendingPanelPresent = false;
     this.runInFrame(() => {
+      // footer 段集（V-4 注⑪ 笔3——resize 高频路只刷低频缓存零 git 读盘〔⎇ 槽归
+      // refreshFooterGit 独立低频锚〕；坍缩几何随渲染期现宽自适应）。在 suppressRender 下
+      // 先刷新 footer 并零写出预置 inline 固定区几何（2026-12-13 冷读第 3 轮清偿）：同步直出档
+      // 下拼段的 touchFixed 不会在几何收敛前触发中途 flush（挂账解挂批 C② 越屏定位形结构性
+      // 不可达），且紧随的 driver.handleResize 直接按新几何的 fixedHeight / suppressGap 落定
+      const wasSuppress = this.suppressRender;
+      this.suppressRender = true;
+      try {
+        this.rebuildFooter();
+      } finally {
+        this.suppressRender = wasSuppress;
+        this.needFixed = false;
+      }
+      this.convergeInlineGeometryForRebuild();
       this.driver.handleResize(this.rowsSource());
-      // footer 段集（V-4 注⑪ 笔3——resize 高频路只刷低频缓存零 git 读盘〔⎇ 槽
-      // 归 refreshFooterGit 独立低频锚〕；坍缩几何随渲染期现宽自适应）。**必须
-      // 后于 screen.handleResize**：缺省同步 flush 档（scheduleFn null）下拼段的
-      // touchFixed 即触发 flush——Screen 几何若未先收敛，中途全量写出按旧行位
-      // 落杯 = 缩窗后越屏定位（挂账解挂批 C② 修前红实证——极小终端固定区截断
-      // 测试抓获：12 行屏杯位写上 5 行屏）。
-      this.rebuildFooter();
       this.replayTransients(rescued); // 重建后按到达序补吐（槽让位/现宽收口编舞单源）
       this.renderFixed();
     });
+  }
+
+  /**
+   * 权威重建前 inline 固定区几何预收敛（2026-12-13 冷读第 3 轮清偿——复起 / resize 权威重建 /
+   * 切焦重建三路同序，**零写出**）：`driver.handleResize` / `driver.repaint`（`2J+3J` + 行集全量
+   * 重写）落在 `MainScreen` 当下的 `fixedHeight` / `suppressGap` 几何上，而停屏期缩窗
+   * （`retakeGeometry` 只收敛 `rows` / `columns`）与「同步收层未落帧即挂起」（`closePicker`
+   * 只置脏位、挂起期零写出）两条路都会让重建落在陈旧几何上。修前形态（隔离真 tmux 3.7c
+   * 实拍复现）：
+   * ① 贴底设置面板在场 `ctrl+z` 挂起、shell 内缩窗后复起——全量重写按旧面板高落滚动区，随后
+   *    `renderFixed` 的收缩擦除直接抹空 row 0（违反 07 篇 L220 ①「保转录区至少 1 行」），且
+   *    重写在 rows 1.. 的对话行被面板覆写未入 scrollback；
+   * ② `/permissions` 选 danger 同步收层后开确认闸（1049 挂起）、取消复起——重建按面板在场的
+   *    窄区几何推滚并置 `pushedDuringSuppressGap`，同帧 `renderFixed` 收层触发非清屏回填，在
+   *    `3J` 刚清净的 scrollback 上凭空复制一份尾段。
+   * 本位在重建**之前**按当前视图栈与现几何量一次固定区布局（`renderFixed({ settleOnly })`），
+   * 把固定区总高与间隔让出态经 `driver.presetFixedGeometry` 预置到主屏几何账——只置几何、
+   * 不画固定区、不重设滚动区、不触发收层回填（这些写出随即会被权威重建的清屏覆盖，省去同帧
+   * 被立即擦除的旧会话回填字节）。调用位已先完成 footer 刷新；全程在 `suppressRender` 下
+   * 执行不触发中途 flush，并同步清零 `pendingPanelPresent`（权威重建的 present 已按新几何
+   * 重评可变尾窗与空态引导）。owned（全屏转录）驱动无 `MainScreen` 几何账
+   * （`presetFixedGeometry` 缺席）——零动作。
+   */
+  private convergeInlineGeometryForRebuild(): void {
+    this.pendingPanelPresent = false;
+    if (this.driver.geometry.ownsScreen || this.driver.presetFixedGeometry === undefined) return;
+    const wasSuppress = this.suppressRender;
+    this.suppressRender = true;
+    try {
+      this.renderFixed({ settleOnly: true });
+    } finally {
+      this.suppressRender = wasSuppress;
+    }
+    // 预收敛只置几何不落屏——拼段置的脏位随清；固定区由调用方重建后的 renderFixed 落位
+    this.needFixed = false;
+  }
+
+  /**
+   * 贴底设置面板过渡待落定判据（视图栈现状 ≠ 上次固定区落位时的面板在场态）：收层 / 开层已
+   * 发生而固定区尚未按其几何落位（同帧未落帧即被权威重建抢先的形）——`MainScreen` 仍持面板
+   * 在场期的 `suppressGap` / 面板高几何。
+   */
+  private settingsPanelTransitionPending(): boolean {
+    const hasPanel = this.stack.contents.some((view) => viewFixedSlotOf(view) === 'settings-panel');
+    return hasPanel !== this.settingsPanelOpen;
   }
 
   /* ---------------- 阻塞四件（浮层面板呈现——07 §4.3） ---------------- */
@@ -7970,14 +8053,29 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 两路保留 suspendedMain 闸：其触发源不全是键（present 流式重渲 / 终端
     // resize 信号），浮层期外部可达、须闸。inputAsk 应答车期两键可达——但
     // 应答车非挂起态（主屏全活：editor 渲染 + 提交键面照常），重画合法。
+    const hadNeedFixed = this.needFixed;
     const rescued = this.collectAllTransients();
     this.transientLanded = rescued.length > 0;
-    this.syncEmptyGuide();
+    const wasSuppress = this.suppressRender;
+    this.suppressRender = true;
+    try {
+      this.syncEmptyGuide();
+    } finally {
+      this.suppressRender = wasSuppress;
+    }
     this.pendingOps = [];
     this.needFixed = false;
+    // 面板过渡收口 present 由本次权威重建的 present 取代（2026-12-13 冷读第 3 轮清偿）；
+    // 面板开合过渡尚未落定，或面板在场期有未落帧的脏更新（如过滤缩高尚未 flush 即被 R107
+    // 权威重建抢先）时，先预收敛几何并在重建后补落位，避免重建落在陈旧几何上或静默丢弃
+    // 待落屏的面板变化。常路（无面板在场且无面板过渡）零额外动作，维持既有快照重发契约
+    this.pendingPanelPresent = false;
+    const panelConvergeNeeded = this.settingsPanelTransitionPending() || (this.settingsPanelOpen && hadNeedFixed);
     this.runInFrame(() => {
+      if (panelConvergeNeeded) this.convergeInlineGeometryForRebuild();
       this.driver.repaint(this.rowsSource());
       this.replayTransients(rescued); // 重建后按到达序补吐（槽让位/现宽收口编舞单源）
+      if (panelConvergeNeeded) this.renderFixed();
     });
   }
 
@@ -10719,8 +10817,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 既有路（touchFixed/requestRender 收敛 + repaint/resize 全量重画同收敛）。夹高
    * 迟滞的跨帧态由本件持有（`editorClampHeight`——上帧夹高作输入、本帧是否夹态作
    * 输出；稿整替即清——`editorReplaceGeneration` 见世代变即清账，七勘②）。
+   *
+   * `options.settleOnly`（2026-12-13 冷读第 3 轮清偿——权威重建前预收敛专用）：量高与状态
+   * 同步照常，但只把本帧固定区总高与间隔让出态经 `driver.presetFixedGeometry` 预置到主屏
+   * 几何账、**不落屏**（不画固定区、不置面板过渡收口位）——调用位随即执行权威重建并以常规
+   * `renderFixed()` 收尾。
    */
-  private renderFixed(): void {
+  private renderFixed(options?: { readonly settleOnly?: boolean }): void {
     const { columns, rows } = this.driver.geometry;
     // B6 owned：帽同值注入（冷读接线对端 d）——`editor.setMaxHeight(cap)` 与 `allocateFixedBudget(…,
     // maxTotalRows)` 同一个 cap，且量高**前**注入（editorMeasure / editorContentRows 即夹帽后的值）；
@@ -10878,7 +10981,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       hasSettingsPanel !== this.settingsPanelOpen || (hasSettingsPanel && layout.total !== this.settingsPanelRows);
     this.settingsPanelOpen = hasSettingsPanel;
     this.settingsPanelRows = hasSettingsPanel ? layout.total : -1;
-    // SurfaceOptions 下发（B4）：inline 折算常量（弹层 above-composer / 三行栈不分立）由驱动补全
+    // SurfaceOptions 下发（B4）：inline 折算常量（弹层 above-composer / 三行栈不分立）由驱动补全。
+    // 权威重建前零写出预收敛（settleOnly）：只预置几何账、恒不落屏（owned 驱动无几何预置面——
+    // 调用位 convergeInlineGeometryForRebuild 已按 ownsScreen 守卫，此处缺席即零动作）
+    if (options?.settleOnly === true) {
+      this.driver.presetFixedGeometry?.({ fixedHeight: layout.total, suppressGap: hasSettingsPanel });
+      return;
+    }
     if (ownsScreen) {
       // owned 声明值（设计稿 §6.1）：弹层 overlay 缺省（交互态 / 失焦 / 栈非空的强制 hidden 与
       // R-f 降级映射由 BottomArea 折算）、帽同值、失焦位（R70）

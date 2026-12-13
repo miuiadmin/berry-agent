@@ -22803,4 +22803,293 @@ describe('五枚设置选择器统一为贴底设置面板：布局预算、双�
       expect(narrowAfter.view.join('\n')).toContain('输入消息开始对话');
     });
   });
+
+  describe('冷读第 3 轮清偿：权威重建前 inline 几何零写出预收敛（挂起缩窗复起 / permissions→danger→Esc 零重复 / 面板在场 handleResize / 切焦零旧会话回填）', () => {
+    /** 将指定帧片段回放至 @xterm/headless（权威重建帧以 2J+3J 起首，单段即完整终态缓冲） */
+    async function replayFrames(
+      frames: readonly string[],
+      cols: number,
+      rows: number,
+    ): Promise<{ all: string[]; view: string[] }> {
+      const term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 4000 });
+      for (const chunk of frames) await new Promise<void>((resolve) => term.write(chunk, () => resolve()));
+      const active = term.buffer.active;
+      const all = Array.from({ length: active.length }, (_, y) => active.getLine(y)?.translateToString(true) ?? '');
+      return { all, view: all.slice(Math.max(0, all.length - rows)) };
+    }
+
+    function makeInlineRig(cols: number, rows: number) {
+      const io = new MemoryTerminalIO(cols, rows);
+      const clock = new ManualClock();
+      const backend = new TuiBackend(io, {
+        externalEditor: async () => ({ status: 'missing-editor' as const }),
+        schedule: clock.schedule,
+        cancelSchedule: clock.cancel,
+        now: clock.now,
+        fpsCap: 1e6,
+        sessionId: SESSION,
+        footer: FOOTER_RIG,
+      });
+      backend.start();
+      clock.advance(1);
+      return { io, backend, clock, pump: () => clock.advance(1), settle: () => clock.advance(400) };
+    }
+
+    const MODELS_30 = Array.from({ length: 30 }, (_, i) => ({
+      spec: i < 15 ? `alpha/m-${String(i).padStart(2, '0')}` : `beta/n-${String(i - 15).padStart(2, '0')}`,
+      provider: i < 15 ? 'alpha' : 'beta',
+      model: i < 15 ? `m-${i}` : `n-${i - 15}`,
+      description: '128K 上下文',
+    }));
+
+    const PERM_ENTRIES = [
+      { mode: 'read-only', detail: '只读' },
+      { mode: 'workspace-write', detail: '工作区可写' },
+      { mode: 'danger', detail: '无沙箱——任何命令直跑宿主' },
+    ];
+    const APPROVAL_TEXT =
+      '审批策略：ask（当前） | on-request | never · 来源：默认 · 预设 conservative / balanced / open';
+
+    it('挂起期间缩窗（100×30 → 56×14）面板在场复起：row 0 可见最新对话、全部历史按序各恰一次且面板锚底（修前红：row 0 被收缩擦除抹空、被覆写历史未入 scrollback）', async () => {
+      const rig = makeInlineRig(100, 30);
+      const { io, backend } = rig;
+      for (let i = 0; i < 18; i++) backend.notify(`挂起锚-${String(i).padStart(2, '0')}`);
+      rig.settle();
+
+      // 100×30 打开 /model（fixedHeight = 20），再挂起交出 shell 并缩窗至 56×14（新几何面板高 13 = rows − 1 单行正文区）
+      expect(backend.openModelPicker(MODELS_30, 'alpha/m-00', () => {})).toBe(true);
+      rig.pump();
+      backend.suspendMain('shell');
+      io.columns = 56;
+      io.rows = 14;
+
+      const beforeResume = io.frames.length;
+      backend.resumeMain();
+      const resumedFrames = io.frames.slice(beforeResume);
+      const resumed = await replayFrames(resumedFrames, 56, 14);
+      // 07 篇 L220 ①：row 0 必须保留可见对话末行，row 1 起为面板，末行为状态行
+      //（56×14 面板占满外硬帽——状态行行 2 让位，行 1 模式槽钉屏底）
+      expect(resumed.view[0]).toContain('挂起锚-17');
+      expect(resumed.view[1]).toContain('切换模型');
+      expect(resumed.view[13]).toContain('chat');
+      // 全部 18 条历史在全缓冲（scrollback + 视口）按序各恰出现 1 次
+      for (let i = 0; i < 18; i++) {
+        const tag = `挂起锚-${String(i).padStart(2, '0')}`;
+        expect(resumed.all.filter((l) => l.includes(tag))).toHaveLength(1);
+      }
+      // 复起后 Esc 收层：非清屏回填末段至新几何常态正文区，无空洞
+      io.emitInput('\x1b');
+      rig.clock.advance(50);
+      rig.pump();
+      const afterEsc = await replayFrames(io.frames.slice(beforeResume), 56, 14);
+      expect(afterEsc.view.some((l) => l.includes('挂起锚-17'))).toBe(true);
+      expect(afterEsc.view.some((l) => l.includes('输入消息'))).toBe(true);
+    });
+
+    it('inline /permissions 选 danger 切 1049 挂起后 Esc 取消复起：3J 权威重建后全缓冲零重复尾段（修前红：陈旧 suppressGap=true 触发 refillTranscript 复制一份尾段）', async () => {
+      const rig = makeInlineRig(80, 24);
+      const { io, backend } = rig;
+      for (let i = 0; i < 12; i++) backend.notify(`权限锚-${String(i).padStart(2, '0')}`);
+      rig.settle();
+
+      let cancelled = 0;
+      expect(
+        backend.openPermissions(PERM_ENTRIES, 'workspace-write', APPROVAL_TEXT, (mode) => {
+          if (mode === 'danger') {
+            expect(
+              backend.openDangerTierConfirm(
+                () => {},
+                () => (cancelled += 1),
+                R03_POLICY,
+              ),
+            ).toBe(true);
+          }
+        }),
+      ).toBe(true);
+      rig.pump();
+
+      // 按 '3' 选 danger：同步 closePicker()（未落帧）紧接 openDangerTierConfirm 切 1049 挂起
+      io.emitInput('3');
+      rig.pump();
+      expect(backend.lifecycle).toBe('suspended');
+
+      // 按 Esc 取消 danger 确认闸 → 退出 1049 并触发 onDriverResumed()
+      const beforeEsc = io.frames.length;
+      io.emitInput('\x1b');
+      rig.clock.advance(50);
+      rig.pump();
+      expect(cancelled).toBe(1);
+      expect(backend.lifecycle).toBe('running');
+
+      // 定位复起帧（首个含 3J 权威清屏的帧起）：全缓冲每条「权限锚」严格恰 1 次、零重复尾段
+      const afterEscFrames = io.frames.slice(beforeEsc);
+      const purgeIdx = afterEscFrames.findIndex((f) => f.includes('\x1b[3J'));
+      expect(purgeIdx).toBeGreaterThanOrEqual(0);
+      const resumedFrames = afterEscFrames.slice(purgeIdx);
+      const resumed = await replayFrames(resumedFrames, 80, 24);
+      const totalHits = resumed.all.filter((l) => l.includes('权限锚-')).length;
+      expect(totalHits).toBe(12);
+      for (let i = 0; i < 12; i++) {
+        const tag = `权限锚-${String(i).padStart(2, '0')}`;
+        expect(resumed.all.filter((l) => l.includes(tag))).toHaveLength(1);
+      }
+      // 3J 之前的同帧头部不含冗余回填字节（零写出预收敛）
+      const purgeFrame = resumedFrames[0]!;
+      expect(purgeFrame.slice(0, purgeFrame.indexOf('\x1b[3J'))).not.toContain('权限锚-');
+    });
+
+    it('面板在场直调 handleResize() 缩行（100×30 → 56×14）：按新几何重建保 row 0 可见对话且历史各恰一次（修前红：row 0 被收缩擦除抹空）', async () => {
+      const rig = makeInlineRig(100, 30);
+      const { io, backend } = rig;
+      for (let i = 0; i < 18; i++) backend.notify(`缩窗锚-${String(i).padStart(2, '0')}`);
+      rig.settle();
+
+      expect(backend.openModelPicker(MODELS_30, 'alpha/m-00', () => {})).toBe(true);
+      rig.pump();
+
+      io.columns = 56;
+      io.rows = 14;
+      const beforeResize = io.frames.length;
+      backend.handleResize();
+      const resizeFrames = io.frames.slice(beforeResize);
+      const after = await replayFrames(resizeFrames, 56, 14);
+      expect(after.view[0]).toContain('缩窗锚-17');
+      expect(after.view[1]).toContain('切换模型');
+      expect(after.view[13]).toContain('chat'); // 状态行行 1 模式槽钉屏底（行 2 让位）
+      for (let i = 0; i < 18; i++) {
+        const tag = `缩窗锚-${String(i).padStart(2, '0')}`;
+        expect(after.all.filter((l) => l.includes(tag))).toHaveLength(1);
+      }
+      // 2J+3J 之前不含冗余绘制字节（预收敛零写出）
+      const firstFrame = resizeFrames[0]!;
+      expect(firstFrame.slice(0, firstFrame.indexOf('\x1b[2J'))).not.toContain('切换模型');
+    });
+
+    it('切焦收贴底设置面板（onRepaint）：零写出预收敛省去即将被 2J+3J 覆盖的旧会话回填字节，新会话正文紧邻输入框无空洞', async () => {
+      const rig = makeInlineRig(56, 20);
+      const { io, backend } = rig;
+      // 旧会话 durable 对话块（非瞬时行——瞬时行会随重建补吐，不能作回填字节判据）
+      for (let i = 0; i < 6; i++) {
+        emit(backend, { type: 'message_end', message: { role: 'user', content: `OLD-SESS-A-${i}`, timestamp: 1 } });
+        rig.pump();
+      }
+
+      // /theme 占满 56×20 外硬帽：开层把对话行推入 scrollback 并置 pushedDuringSuppressGap = true
+      expect(
+        backend.openThemes(
+          [
+            { name: 'auto', detail: '跟随终端', broken: false },
+            { name: 'dark', detail: '深色', broken: false },
+            { name: 'light', detail: '浅色', broken: false },
+          ],
+          'auto',
+          () => {},
+        ),
+      ).toBe(true);
+      rig.pump();
+
+      const beforeSwitch = io.frames.length;
+      backend.onRepaint('sess-bbbbbbbbbb', [{ role: 'user', content: 'NEW-SESS-B-01', timestamp: 1 }], null);
+      const switchFrames = io.frames.slice(beforeSwitch);
+      const switchBytes = switchFrames.join('');
+      const purgeAt = switchBytes.indexOf('\x1b[3J');
+      expect(purgeAt).toBeGreaterThan(0);
+      // 零旧会话回填字节泄漏：清屏之前不经非清屏回填重写旧会话末段（修前：回填字节写出后同帧即被 2J+3J 擦除）
+      expect(switchBytes.slice(0, purgeAt)).not.toContain('OLD-SESS-A-');
+      expect(switchBytes).not.toContain('OLD-SESS-A-');
+      const afterSwitch = await replayFrames(switchFrames, 56, 20);
+      expect(afterSwitch.all.some((l) => l.includes('OLD-SESS-A-'))).toBe(false);
+      expect(afterSwitch.view.some((l) => l.includes('NEW-SESS-B-01'))).toBe(true);
+      expect(afterSwitch.view.some((l) => l.includes('选择主题'))).toBe(false);
+      expect(afterSwitch.view.some((l) => l.includes('输入消息'))).toBe(true);
+
+      // 同步直出档（schedule 未注入）同律：closePicker / refreshFooter 均在 suppressRender 下执行，
+      // 绝不在 2J+3J 之前抢先 flush 写出旧会话回填字节
+      const syncIo = new MemoryTerminalIO(56, 20);
+      const syncBackend = new TuiBackend(syncIo, {
+        externalEditor: async () => ({ status: 'missing-editor' as const }),
+        sessionId: SESSION,
+        footer: FOOTER_RIG,
+      });
+      syncBackend.start();
+      for (let i = 0; i < 6; i++) {
+        emit(syncBackend, { type: 'message_end', message: { role: 'user', content: `SYNC-OLD-A-${i}`, timestamp: 1 } });
+      }
+      expect(
+        syncBackend.openThemes(
+          [
+            { name: 'auto', detail: '跟随终端', broken: false },
+            { name: 'dark', detail: '深色', broken: false },
+            { name: 'light', detail: '浅色', broken: false },
+          ],
+          'auto',
+          () => {},
+        ),
+      ).toBe(true);
+      const beforeSyncSwitch = syncIo.frames.length;
+      syncBackend.onRepaint('sess-cccccccccc', [{ role: 'user', content: 'SYNC-NEW-B-01', timestamp: 1 }], null);
+      const syncSwitchBytes = syncIo.frames.slice(beforeSyncSwitch).join('');
+      expect(syncSwitchBytes).toContain('\x1b[3J');
+      expect(syncSwitchBytes).not.toContain('SYNC-OLD-A-');
+    });
+
+    it('面板已落屏、收层未落帧即被权威重建抢先（authoritativeRepaint）：先预置收层后几何再 3J 重建——全缓冲零重复尾段、面板不残留', async () => {
+      const rig = makeInlineRig(56, 20);
+      const { io, backend } = rig;
+      for (let i = 0; i < 16; i++) backend.notify(`抢先锚-${String(i).padStart(2, '0')}`);
+      rig.settle();
+
+      // /theme 占满外硬帽并落屏（MainScreen 进入 suppressGap = true 单行正文区）
+      expect(
+        backend.openThemes(
+          [
+            { name: 'auto', detail: '跟随终端', broken: false },
+            { name: 'dark', detail: '深色', broken: false },
+            { name: 'light', detail: '浅色', broken: false },
+          ],
+          'auto',
+          () => {},
+        ),
+      ).toBe(true);
+      rig.pump();
+      // 同步收层（脏位已置、帧未落），紧接权威重建：修前在陈旧单行区 3J 重建并置 pushedDuringSuppressGap，
+      // 随后 rebindKeybindings 末尾 touchFixed 落帧触发 refillTranscript 复制一份尾段
+      backend.collapseAltScreen();
+      const beforeRebuild = io.frames.length;
+      backend.rebindKeybindings();
+      rig.pump();
+      const frames = io.frames.slice(beforeRebuild);
+      const rebuilt = await replayFrames(frames, 56, 20);
+      for (let i = 0; i < 16; i++) {
+        const tag = `抢先锚-${String(i).padStart(2, '0')}`;
+        expect(rebuilt.all.filter((l) => l.includes(tag))).toHaveLength(1);
+      }
+      expect(rebuilt.view.some((l) => l.includes('选择主题'))).toBe(false); // 面板不残留
+      expect(rebuilt.view.some((l) => l.includes('输入消息'))).toBe(true); // 固定区按常态几何补落位
+    });
+
+    it('面板在场期过滤缩高（needFixed 脏位未落帧）即被权威重建抢先：同步预收敛新面板高度并落屏，零陈旧面板残留', async () => {
+      const rig = makeInlineRig(56, 20);
+      const { io, backend } = rig;
+      for (let i = 0; i < 16; i++) backend.notify(`滤高锚-${String(i).padStart(2, '0')}`);
+      rig.settle();
+
+      // /model 占满 56×20 外硬帽并落屏（single-row，fixedHeight = 19）
+      expect(backend.openModelPicker(MODELS_30, 'alpha/m-00', () => {})).toBe(true);
+      rig.pump();
+      // 按 '/' 开启搜索并过滤至唯一条目（仅置 needFixed，尚未 pump 落帧）
+      io.emitInput('/n-14');
+      const beforeRebuild = io.frames.length;
+      // 权威重建抢先：须按过滤后新高度预收敛并重画，不丢弃过滤态且全缓冲零重复
+      backend.rebindKeybindings();
+      rig.pump();
+      const rebuilt = await replayFrames(io.frames.slice(beforeRebuild), 56, 20);
+      for (let i = 0; i < 16; i++) {
+        const tag = `滤高锚-${String(i).padStart(2, '0')}`;
+        expect(rebuilt.all.filter((l) => l.includes(tag))).toHaveLength(1);
+      }
+      expect(rebuilt.view.some((l) => l.includes('n-14'))).toBe(true);
+      expect(rebuilt.view.some((l) => l.includes('m-00'))).toBe(false);
+    });
+  });
 });

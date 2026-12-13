@@ -314,4 +314,160 @@ describe('MainScreen 单行正文区——贴底设置面板占满外硬帽（07
     expect(view[29]).toBe('[back r2]');
     expect(view[23]).toContain('#M15#');
   });
+
+  it('单行正文区多物理行定稿（URL-only / 超宽瞬时行）：前段按序入 scrollback、末物理行完整驻留 row 0、面板零污染（冷读第 3 轮修前红：scrollSingleRow 滚转前 ED 擦毁 row 1..p−1 致 -END 永久丢失）', async () => {
+    const { io, screen } = makeRig(ROWS);
+    screen.present(FULL_HISTORY);
+    screen.setFixed(fixedGrid('panel', PANEL_FIXED), { suppressGap: true });
+
+    // 1) 超宽瞬时行（84 列 @56 = 2 物理行）
+    const wideTransient = 'U'.repeat(80) + '-END';
+    screen.appendTransient([wideTransient]);
+    let lines = await bufferOf(io, ROWS);
+    let view = viewOf(lines, ROWS);
+    expect(view[0]).toContain('-END');
+    expect(countOf(lines, '-END')).toBe(1);
+    expect(countOf(lines, 'U'.repeat(56))).toBe(1);
+    for (let row = 1; row <= 19; row++) expect(view[row]).toBe(`[panel r${row - 1}]`);
+
+    // 2) 定稿不预折 2 物理行 URL（90 列 @56 = 2 物理行）与 3 物理行 URL（147 列 @56 = 3 物理行）
+    const url2 = `https://example.test/${'a'.repeat(65)}-URL2`;
+    const url3 = `https://example.test/${'b'.repeat(120)}-URL3`;
+    screen.present([...FULL_HISTORY, md(url2), md(url3)]);
+    lines = await bufferOf(io, ROWS);
+    view = viewOf(lines, ROWS);
+    expect(view[0]).toContain('-URL3');
+    expect(countOf(lines, '-END')).toBe(1);
+    expect(countOf(lines, '-URL2')).toBe(1);
+    expect(countOf(lines, '-URL3')).toBe(1);
+    // 顺序与历史守恒
+    for (let i = 0; i < 12; i++) expect(countOf(lines, `#D${i}#`)).toBe(1);
+    expect(lines.findIndex((l) => l.includes('-URL2'))).toBeGreaterThan(lines.findIndex((l) => l.includes('-END')));
+    expect(lines.findIndex((l) => l.includes('-URL3'))).toBeGreaterThan(lines.findIndex((l) => l.includes('-URL2')));
+    for (let row = 1; row <= 19; row++) expect(view[row]).toBe(`[panel r${row - 1}]`);
+
+    // 3) 后续单行回执顶替：末物理行按序归入 scrollback、不丢不重
+    screen.appendTransient(['• 后续单行']);
+    lines = await bufferOf(io, ROWS);
+    view = viewOf(lines, ROWS);
+    expect(view[0]).toContain('后续单行');
+    expect(countOf(lines, '-URL3')).toBe(1);
+    for (let row = 1; row <= 19; row++) expect(view[row]).toBe(`[panel r${row - 1}]`);
+  });
+
+  it('单行正文区流式可变尾窗多物理行 URL：连刷 4 帧原位覆写、scrollback 零膨胀且面板零污染，定稿后全串按序恰一次（冷读第 3 轮修前红：每帧推残段进 scrollback、row 0 恒空且 -END 丢失）', async () => {
+    const { io, screen } = makeRig(ROWS);
+    screen.present(FULL_HISTORY);
+    screen.setFixed(fixedGrid('panel', PANEL_FIXED), { suppressGap: true });
+    const opened = await bufferOf(io, ROWS);
+
+    const url = `https://example.test/${'a'.repeat(65)}-END`;
+    const doc = new StreamingMarkdown();
+    doc.update(url);
+    screen.present([...FULL_HISTORY, slot(url, doc)]);
+    const frame1 = await bufferOf(io, ROWS);
+    // 首帧仅把驻留的 #D11# 与槽首稳定垫空行（冻结升格的 1 行块间分隔）送入 scrollback（+2 行），
+    // 流式 URL 尾物理行原位驻留 row 0、未把首段推入 scrollback（修前多推 1 次尾窗首段致 +3 行）
+    expect(frame1.length).toBe(opened.length + 2);
+    expect(countOf(frame1, '#D11#')).toBe(1);
+    expect(viewOf(frame1, ROWS)[0]).toContain('-END');
+    for (let row = 1; row <= 19; row++) expect(line(viewOf(frame1, ROWS), row)).toBe(`[panel r${row - 1}]`);
+
+    // 同内容再呈 3 帧：scrollback 绝对零增长（绝不把陈尾窗首段重复推入 scrollback）
+    for (let k = 0; k < 3; k++) {
+      screen.present([...FULL_HISTORY, slot(url, doc)]);
+    }
+    const frame4 = await bufferOf(io, ROWS);
+    expect(frame4.length).toBe(frame1.length);
+    expect(viewOf(frame4, ROWS)[0]).toContain('-END');
+    expect(countOf(frame4, 'https://example.test/')).toBe(0); // 流式期仅末物理行驻留 row 0，首段未泄漏进 scrollback
+    for (let row = 1; row <= 19; row++) expect(line(viewOf(frame4, ROWS), row)).toBe(`[panel r${row - 1}]`);
+
+    // 定稿：整条 URL 按序直写（首物理行进 scrollback 恰 1 次、末物理行含 -END 驻留 row 0 恰 1 次）
+    screen.present([...FULL_HISTORY, md(url)]);
+    const done = await bufferOf(io, ROWS);
+    const doneView = viewOf(done, ROWS);
+    expect(doneView[0]).toContain('-END');
+    expect(countOf(done, '-END')).toBe(1);
+    expect(countOf(done, 'https://example.test/')).toBe(1);
+    expect(countOf(done, '#D11#')).toBe(1);
+    for (let row = 1; row <= 19; row++) expect(doneView[row]).toBe(`[panel r${row - 1}]`);
+  });
+
+  it('单行正文区收层至 rows − 1 长草稿常规固定区（newRegionBottom = -1）：先将 row 0 驻留已定稿行归档入 scrollback 再擦间隔行，零丢失（冷读第 3 轮修前红：gapRow = 0 直接抹除 row 0 永久销毁驻留行）', async () => {
+    // 1) 在场期回执驻留 row 0，收层恢复 rows − 1 高长草稿常规固定区（suppressGap: true → false）
+    const { io, screen } = makeRig(ROWS);
+    screen.present([md('#T0# 第一块'), md('#T1# 第二块')]);
+    screen.setFixed(fixedGrid('panel', PANEL_FIXED), { suppressGap: true });
+    screen.appendTransient(['• 唯一回执-MUST-SURVIVE']);
+    const beforeClose = await bufferOf(io, ROWS);
+    expect(viewOf(beforeClose, ROWS)[0]).toContain('MUST-SURVIVE');
+
+    screen.setFixed(fixedGrid('tall-draft', PANEL_FIXED), { suppressGap: false });
+    const afterClose = await bufferOf(io, ROWS);
+    const afterView = viewOf(afterClose, ROWS);
+    // 驻留回执已先推入 scrollback（计数恰 1、绝不被擦毁），row 0 归常规间隔行素空，row 1..19 为长草稿固定区
+    expect(countOf(afterClose, 'MUST-SURVIVE')).toBe(1);
+    expect(countOf(afterClose, '#T0#')).toBe(1);
+    expect(countOf(afterClose, '#T1#')).toBe(1);
+    expect(afterView[0]?.trim()).toBe('');
+    expect(afterView[1]).toBe('[tall-draft r0]');
+    expect(afterView[19]).toBe('[tall-draft r18]');
+
+    // 2) 进入单行正文区后无新回执（原对话末行 #T1# 驻留 row 0），直接收层恢复 rows − 1 长草稿同样不丢
+    const rig2 = makeRig(ROWS);
+    rig2.screen.present([md('#K0# 首块'), md('#K1# 末块-MUST-SURVIVE')]);
+    rig2.screen.setFixed(fixedGrid('panel', PANEL_FIXED), { suppressGap: true });
+    expect(viewOf(await bufferOf(rig2.io, ROWS), ROWS)[0]).toContain('MUST-SURVIVE');
+
+    rig2.screen.setFixed(fixedGrid('tall-draft', PANEL_FIXED), { suppressGap: false });
+    const after2 = await bufferOf(rig2.io, ROWS);
+    expect(countOf(after2, 'MUST-SURVIVE')).toBe(1);
+    expect(countOf(after2, '#K0#')).toBe(1);
+    expect(viewOf(after2, ROWS)[0]?.trim()).toBe('');
+    expect(viewOf(after2, ROWS)[1]).toBe('[tall-draft r0]');
+
+    // 3) 收层恢复 rows − 2 高长草稿常规固定区（suppressGap: true → false 且 newRegionBottom = 0）：
+    //    离开单行正文区前先把 row 0 驻留行归档入 scrollback，再仅以末物理行片段原位回填 row 0
+    //   （与收层前所见同段、不越入间隔行）；后续覆写 row 0 后驻留行仍在 scrollback 中恰 1 次
+    const rig3 = makeRig(ROWS);
+    rig3.screen.present(FULL_HISTORY);
+    rig3.screen.setFixed(fixedGrid('panel', PANEL_FIXED), { suppressGap: true });
+    rig3.screen.appendTransient(['• 唯一回执-KEEP-AT-R2']);
+    rig3.screen.setFixed(fixedGrid('tall18', ROWS - 2), { suppressGap: false });
+    let after3 = await bufferOf(rig3.io, ROWS);
+    let view3 = viewOf(after3, ROWS);
+    expect(view3[0]).toContain('KEEP-AT-R2'); // 末段回到输入框上方
+    expect(countOf(after3, 'KEEP-AT-R2')).toBe(2); // scrollback 归档 1 份 + row 0 可见副本
+    expect(view3[1]?.trim()).toBe(''); // row 1 为常规间隔行，素空
+    expect(view3[2]).toBe('[tall18 r0]');
+    expect(view3[19]).toBe('[tall18 r17]');
+
+    rig3.screen.appendTransient(['• 后续入账']);
+    after3 = await bufferOf(rig3.io, ROWS);
+    view3 = viewOf(after3, ROWS);
+    expect(view3[0]).toContain('后续入账');
+    expect(view3[1]?.trim()).toBe(''); // 间隔行零污染
+    expect(view3[2]).toBe('[tall18 r0]');
+    expect(countOf(after3, 'KEEP-AT-R2')).toBe(1); // row 0 被覆写后归档副本仍在，零丢失零重复
+  });
+
+  it('单行正文区物理行超屏高（physical > rows）与未复位着色多物理行：前段全按序入 scrollback、末段完整驻留 row 0 且面板零污染', async () => {
+    const smallRows = 6;
+    const { io, screen } = makeRig(smallRows);
+    screen.present([md('#S0# 前史')]);
+    screen.setFixed(fixedGrid('panel', smallRows - 1), { suppressGap: true });
+
+    // 7 物理行（> 6 行屏高）且携带未闭合着色 SGR：写出期溢出 1 行 + 写后纯滚转 5 步，共前 6 行入 scrollback、第 7 行驻留 row 0
+    const sevenRows = `\x1b[44m${'P'.repeat(56)}${'Q'.repeat(56)}${'R'.repeat(56)}${'S'.repeat(56)}${'T'.repeat(56)}${'U'.repeat(56)}TAIL-SEVEN`;
+    screen.appendTransient([sevenRows]);
+    const lines = await bufferOf(io, smallRows);
+    const view = viewOf(lines, smallRows);
+    expect(view[0]).toBe('TAIL-SEVEN');
+    expect(countOf(lines, '#S0#')).toBe(1);
+    expect(countOf(lines, 'P'.repeat(56))).toBe(1);
+    expect(countOf(lines, 'U'.repeat(56))).toBe(1);
+    expect(countOf(lines, 'TAIL-SEVEN')).toBe(1);
+    for (let row = 1; row < smallRows; row++) expect(view[row]).toBe(`[panel r${row - 1}]`);
+  });
 });

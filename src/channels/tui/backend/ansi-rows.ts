@@ -520,7 +520,8 @@ export interface TerminalWrapMetrics {
 }
 
 /**
- * 终端软折物理行模拟（2026-12-03 Wave 2 第二轮冷读 N2——主屏物理行账单源）：
+ * 终端软折模拟走查（`measureTerminalWrap` / `terminalWrapTailRow` 共用内部单源——2026-12-03
+ * Wave 2 第二轮冷读 N2 主屏物理行账，2026-12-13 冷读第 3 轮扩末物理行定位）：
  * 逐字素按终端 autowrap 规则累宽（ESC 序列零宽整段透传，兼容已序列化 ANSI 串与纯文本）：
  * - 区分 `pendingWrap: boolean` 与光标列 `col`（`0..limit - 1`，乙 M3 精确模拟 VT100）：
  *   - 遇 `\t` 若 `!pendingWrap`，推进至 `Math.min(limit - 1, col + tabStopAdvance(col))` 且绝不置
@@ -533,21 +534,37 @@ export interface TerminalWrapMetrics {
  *     在行首直接承载并置 `pendingWrap = true`（不空推前一行）；
  *   - 末态 `endsAtColumnEdge = pendingWrap`（仅可见非零宽字素填满末列时为真）。
  * O(行宽)，复用 `consumeEscapeSequence` + `splitGraphemes` + `graphemeWidth`。
+ *
+ * `onStateEscape` 在场时按原序回报行内每个零宽状态序列（SGR / OSC-8——擦除、定位等动作序列
+ * 不回报）的 UTF-16 起点与文本，供末物理行片段前置重放终端属性态；缺省零分配（量高热路径）。
  */
-export function measureTerminalWrap(line: string, cols: number): TerminalWrapMetrics {
+function walkTerminalWrap(
+  line: string,
+  cols: number,
+  onStateEscape?: (at: number, seq: string) => void,
+): TerminalWrapWalk {
   const limit = Math.max(1, Math.trunc(cols));
   let rows = 1;
   let col = 0; // 光标所在列（0..limit - 1）
   let pendingWrap = false; // VT100 pending-wrap 态：仅可见非零宽字素填满末列时置真
+  let tailStart = 0; // 末物理行首个可见非零宽字素的 UTF-16 下标
   let i = 0;
   while (i < line.length) {
     if (line.charCodeAt(i) === 0x1b) {
-      i = consumeEscapeSequence(line, i);
+      const end = consumeEscapeSequence(line, i);
+      if (onStateEscape !== undefined) {
+        const seq = line.slice(i, end);
+        if (isSgrSequence(seq) || parseOsc8State(seq) !== null) onStateEscape(i, seq);
+      }
+      i = end;
       continue;
     }
     let j = i;
     while (j < line.length && line.charCodeAt(j) !== 0x1b) j++;
+    let at = i; // 当前字素在整行中的 UTF-16 起点
     for (const g of splitGraphemes(line.slice(i, j))) {
+      const graphemeAt = at;
+      at += g.length;
       if (g === '\t') {
         // R121 × 乙 M3：VT100 制表符在 !pendingWrap 时推进至下一个 8 列停靠位并钳至末列 limit - 1，
         // 绝不置 pendingWrap；已在 pendingWrap 时留在末列不进位
@@ -556,6 +573,7 @@ export function measureTerminalWrap(line: string, cols: number): TerminalWrapMet
       }
       const w = graphemeWidth(g);
       if (w === 0) continue; // 零宽组合/控制字素不推进列也不触发软折
+      const rowsBefore = rows;
       if (pendingWrap) {
         // 已处 pending-wrap 态再遇非零宽字素 → 先换行到下一物理行首列
         rows++;
@@ -585,10 +603,53 @@ export function measureTerminalWrap(line: string, cols: number): TerminalWrapMet
       } else {
         col += w;
       }
+      // 本字素开启了新物理行 → 它即该行（含末物理行）首个可见字素
+      if (rows !== rowsBefore) tailStart = graphemeAt;
     }
     i = j;
   }
-  return { rows, endsAtColumnEdge: pendingWrap };
+  return { rows, endsAtColumnEdge: pendingWrap, tailStart };
+}
+
+/** 终端软折模拟走查结果（内部单源——两公开原语的共用产物） */
+interface TerminalWrapWalk {
+  /** 终端 autowrap 实际占用的物理行数（下限 1） */
+  readonly rows: number;
+  /** 末字素是否恰好落在最右列缘（VT100 pending-wrap 态——语义同 TerminalWrapMetrics） */
+  readonly endsAtColumnEdge: boolean;
+  /** 末物理行首个可见非零宽字素的 UTF-16 下标（单物理行恒 0） */
+  readonly tailStart: number;
+}
+
+/**
+ * 终端软折物理行模拟（2026-12-03 Wave 2 第二轮冷读 N2——主屏物理行账单源）：
+ * 规则全文见 `walkTerminalWrap` 头注；本面只取物理行数与末列缘判据（量高热路径零额外分配）。
+ */
+export function measureTerminalWrap(line: string, cols: number): TerminalWrapMetrics {
+  const { rows, endsAtColumnEdge } = walkTerminalWrap(line, cols);
+  return { rows, endsAtColumnEdge };
+}
+
+/**
+ * 终端软折末物理行片段（2026-12-13 冷读第 3 轮清偿——单行正文区可变尾窗行截段单源）：
+ * 与 `measureTerminalWrap` 同一走查（`walkTerminalWrap`），取末物理行承载的字素段，并把折行点
+ * 之前出现的零宽状态序列（SGR / OSC-8）按原序前置重放——片段起点的终端属性与超链接态和整行
+ * 一致（不撕半序列、不丢配色；行尾闭合序列随片段保留）：
+ * - 单物理行原引用返回（零改写）；
+ * - 多物理行（如不预折的 URL-only 行）返回显示宽 ≤ cols 的末物理行片段，使单行正文区的
+ *   可变尾窗行在 `row 0` 原位覆写——不越行脏固定区、不把陈尾窗重复推入 scrollback；片段与
+ *   定稿形同段（定稿后末物理行驻留 `row 0`，流式期到定稿零跳变）。
+ */
+export function terminalWrapTailRow(line: string, cols: number): string {
+  const stateEscapes: { readonly at: number; readonly seq: string }[] = [];
+  const walk = walkTerminalWrap(line, cols, (at, seq) => stateEscapes.push({ at, seq }));
+  if (walk.rows <= 1) return line;
+  let prefix = '';
+  for (const { at, seq } of stateEscapes) {
+    if (at >= walk.tailStart) break; // 折行点之后的序列已在片段体内
+    prefix += seq;
+  }
+  return prefix + line.slice(walk.tailStart);
 }
 
 /**

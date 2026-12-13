@@ -414,6 +414,16 @@ export class InlineDriver implements ScreenDriver {
   }
 
   /**
+   * 权威重建前固定区几何预置（零写出——透传 `MainScreen.presetFixedGeometry`，2026-12-13
+   * 冷读第 3 轮清偿）：只改主屏几何账（屏高宽重取 + 固定区总高 + 间隔让出态），不画固定区、
+   * 不重设滚动区、不触发收层回填；同帧内须紧随 `repaint` / `handleResize` 并以 `setFixedLayout` 收尾。
+   */
+  presetFixedGeometry(geometry: { readonly fixedHeight: number; readonly suppressGap: boolean }): void {
+    this.lastFixedHeight = geometry.fixedHeight;
+    this.screen.presetFixedGeometry(geometry.fixedHeight, geometry.suppressGap);
+  }
+
+  /**
    * 排空 stdin 缓冲（终退回 shell / ctrl+z 交出前）：临时吞处理器 + 放流 → 闲窗
    * 无新数据或总帽到点收手；未启或已停 no-op；挂起期原处理器已卸不重装。
    */
