@@ -11944,6 +11944,168 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     });
   });
 
+  describe('轨道 A 折叠思考标签覆盖采样（流式节拍律批①——07 篇 L220 ①；义务 #1 / #2 / #3）', () => {
+    /** 标签正则（折叠标签行三形——起手缺席 `思考中…` / 流式 `思考中 · x` / 定稿 `思考 · Ns · x`；`[^•›\r\n]` 防跨行误配） */
+    const LABEL_RE =
+      /思考中…（ctrl\+x t (?:展开|收起)）|思考中 · [^•›\r\n]{0,160}?（ctrl\+x t (?:展开|收起)）|思考 · \d+s · [^•›\r\n]{0,160}?（ctrl\+x t (?:展开|收起)）/g;
+    /** 帧序标签文本（相邻去重——标签行每次写出计入；帧序即屏面标签的时序） */
+    const labelSeq = (frames: readonly string[], from = 0): string[] => {
+      const seq: string[] = [];
+      for (const frame of frames.slice(from)) {
+        for (const m of stripAnsi(frame).matchAll(LABEL_RE)) {
+          if (seq.at(-1) !== m[0]) seq.push(m[0]);
+        }
+      }
+      return seq;
+    };
+    /** 驱动探针（转录区推帧 / 固定区落位计数——P0-3 / P0-4 同形） */
+    interface DriverProbe {
+      driver: { present: (...args: unknown[]) => void; setFixedLayout: (...args: unknown[]) => void };
+    }
+    const spyDriver = (backend: TuiBackend): { presents: () => number; setFixed: () => number } => {
+      const probe = backend as unknown as DriverProbe;
+      let presents = 0;
+      let setFixed = 0;
+      const origPresent = probe.driver.present.bind(probe.driver);
+      const origSetFixed = probe.driver.setFixedLayout.bind(probe.driver);
+      probe.driver.present = (...args: unknown[]) => {
+        presents += 1;
+        origPresent(...args);
+      };
+      probe.driver.setFixedLayout = (...args: unknown[]) => {
+        setFixed += 1;
+        origSetFixed(...args);
+      };
+      return { presents: () => presents, setFixed: () => setFixed };
+    };
+    /** 标签专项装置：起跑至 assistant message_start，逐条思考 update 落帧 */
+    const labelRig = () => {
+      const rig = makeInteractive({}, 40);
+      emit(rig.backend, { type: 'agent_start' });
+      emit(rig.backend, { type: 'message_start', role: 'assistant' });
+      rig.pump();
+      const think = (thinking: string): void => {
+        emit(rig.backend, { type: 'message_update', role: 'assistant', partial: mixedSnapshot([thinking], []) });
+        rig.pump();
+      };
+      const settle = (thinking: string, text: string): void => {
+        emit(rig.backend, {
+          type: 'message_update',
+          role: 'assistant',
+          partial: mixedSnapshot([thinking], [text]),
+        });
+        rig.pump();
+      };
+      return { ...rig, think, settle };
+    };
+
+    it('【修前红】折叠标签驻留窗：首个非空预览领沿上屏；窗内增长不入屏；窗满由 tick 冲出（推转录区帧、不触固定区）且标签行宽不回缩', () => {
+      const rig = labelRig();
+      rig.think('**分'); // t=1 领沿
+      expect(labelSeq(rig.io.frames)).toEqual(['思考中 · 分（ctrl+x t 展开）']);
+      rig.think('**分析'); // t=2 入暂存
+      rig.think('**分析中**'); // t=3 入暂存（覆盖）
+      expect(labelSeq(rig.io.frames)).toEqual(['思考中 · 分（ctrl+x t 展开）']); // 修前红：逐 delta 右推
+      rig.clock.advance(297); // → t=301（领沿 t=1 起 300 ms——tick 定时器 32…288 已过，标签未变）
+      expect(labelSeq(rig.io.frames).at(-1)).toBe('思考中 · 分（ctrl+x t 展开）');
+      rig.pump(); // → t=302（窗已满、tick 未到——冲出恒在 tick 位）
+      // 冲出：推转录区帧（driver.present +1）；不触固定区（touchFixed 仅任务行 shimmer 自身的
+      // onChange 一次——taskLine.tick → onChange；标签冲出路径零 touchFixed）
+      const spy = spyDriver(rig.backend);
+      const inner = rig.backend as unknown as { touchFixed: () => void };
+      let touches = 0;
+      const origTouch = inner.touchFixed.bind(rig.backend);
+      inner.touchFixed = (): void => {
+        touches += 1;
+        origTouch();
+      };
+      rig.backend.tick(); // 冲出——enqueuePresent + requestRender
+      expect(spy.presents()).toBe(0); // 写回尚未落帧
+      expect(touches).toBe(1); // 仅 shimmer 推帧
+      rig.pump();
+      expect(spy.presents()).toBe(1); // 恰一次转录区推帧
+      expect(labelSeq(rig.io.frames).at(-1)).toBe('思考中 · 分析中（ctrl+x t 展开）');
+      // 标签行宽单调不回缩
+      const widths = labelSeq(rig.io.frames).map((label) => stringWidth(label));
+      expect([...widths].sort((a, b) => a - b)).toEqual(widths);
+      rig.backend.stop();
+    });
+
+    it('【修前红】解耦：窗内其他重绘（思考展开 / 折叠往返——thinking.toggle ×2 权威重画）读到的标签仍是窗内采样值；窗满冲出追平', () => {
+      const rig = labelRig();
+      const first = '**分析中**先看第一步';
+      const grown = '**分析中**先看第一步再核对配置文件与迁移脚本';
+      rig.think(first); // 领沿
+      rig.think(grown); // 入暂存
+      // 展开再折叠（缺省 leader 和弦 ctrl+x t）：两次权威重画均读采样位——不读 slot.thinking 最新原文
+      rig.io.emitInput('\x18');
+      rig.io.emitInput('t');
+      rig.pump();
+      rig.io.emitInput('\x18');
+      rig.io.emitInput('t');
+      rig.pump();
+      expect(labelSeq(rig.io.frames).at(-1)).toBe('思考中 · 分析中先看第一步（ctrl+x t 展开）'); // 修前红：读到最新原文
+      rig.clock.advance(300);
+      rig.backend.tick(); // 窗满冲出——追平最新
+      rig.pump();
+      expect(labelSeq(rig.io.frames).at(-1)).toBe('思考中 · 分析中先看第一步再核对配置文件与迁移脚本（ctrl+x t 展开）');
+      rig.backend.stop();
+    });
+
+    it('【修前红·缺冲出即红】短思考 < 驻留窗即切正文：settled 翻真当帧标签即终值（先冲出再允许冻结 / 定稿）；其后无陈旧标签', () => {
+      const rig = labelRig();
+      const full = '**分析中**补完标题';
+      rig.think('**分析中**'); // t=1 领沿
+      rig.think(full); // t=2 入暂存（窗未满）
+      rig.settle(full, '答'); // t=3 settled 翻真——强制冲出最新标签
+      const labels = labelSeq(rig.io.frames);
+      expect(labels.at(-1)).toBe('思考 · 0s · 分析中补完标题（ctrl+x t 展开）');
+      rig.clock.advance(320); // 原窗满——暂存已清，零冲出
+      expect(labelSeq(rig.io.frames).at(-1)).toBe(labels.at(-1));
+      emit(rig.backend, {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: full },
+            { type: 'text', text: '答' },
+          ],
+          usage,
+          stopReason: 'stop',
+          timestamp: 1,
+        } as unknown as AgentMessage,
+      });
+      rig.pump();
+      expect(labelSeq(rig.io.frames).at(-1)).toContain('分析中补完标题'); // 定稿块标签自全文现算
+      rig.backend.stop();
+    });
+
+    it('首行超预算后继续增长：候选等值零变更——标签零变文、窗满冲出零推帧', () => {
+      const rig = labelRig();
+      const first = '首行足够长以至于超出标签预算需要截断处理的思考标题内容继续延伸继续延伸';
+      rig.think(first); // 领沿（首行占满预算）
+      const stable = labelSeq(rig.io.frames).at(-1)!;
+      expect(stable.endsWith('…（ctrl+x t 展开）')).toBe(true); // 截尾形在场
+      const from = rig.io.frames.length;
+      const spy = spyDriver(rig.backend);
+      for (let n = 1; n <= 6; n++) rig.think(`${first}续${n}\n第二行正文${n}`);
+      rig.clock.advance(640); // 跨两个窗——tick 冲出位候选等值
+      expect(labelSeq(rig.io.frames, from).every((label) => label === stable)).toBe(true); // 标签零变文
+      expect(spy.presents()).toBe(6); // 仅 delta 的转录区重写——窗满冲出零新增
+      rig.backend.stop();
+    });
+
+    it('直通模式（同步直出夹具）：每帧标签 = 现算值（零缓存零延迟）', () => {
+      const { io, backend } = makeBackend({}, 40);
+      emit(backend, { type: 'agent_start' });
+      emit(backend, { type: 'message_start', role: 'assistant' });
+      emit(backend, { type: 'message_update', role: 'assistant', partial: mixedSnapshot(['**分'], []) });
+      expect(labelSeq(io.frames).at(-1)).toBe('思考中 · 分（ctrl+x t 展开）');
+      emit(backend, { type: 'message_update', role: 'assistant', partial: mixedSnapshot(['**分析中**'], []) });
+      expect(labelSeq(io.frames).at(-1)).toBe('思考中 · 分析中（ctrl+x t 展开）'); // 当帧即最新
+    });
+  });
+
   it('本轮 N 边跑边涨 + 真值校正（估值器 ⑥c 供数——message_update 差分累计 / message_end onSettled）', () => {
     const { io, backend } = makeBackend();
     emit(backend, { type: 'agent_start' });

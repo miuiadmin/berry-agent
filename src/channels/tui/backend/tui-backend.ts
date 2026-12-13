@@ -2318,6 +2318,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private readonly headSampler: OverlaySampler<string>;
   /**
+   * 折叠思考标签覆盖采样位（轨道 A——L220 ①「折叠思考标签」）：复用最小驻留窗（同值）——
+   * 首个非空预览领沿生效并起窗、窗内新预览入覆盖暂存、窗满由 tick 冲出后写回流式槽
+   * 采样预览位（transcript.setSlotThinkingPreview——与 slot.thinking 原文解耦，窗内其他
+   * 重绘读不到最新原文）；首行占满预算后候选等值零变更零推帧。settled 翻真帧与
+   * message_end / agent_end 先清暂存（防短思考把窗内陈旧标签冻进 inline scrollback）。
+   */
+  private readonly labelSampler: OverlaySampler<string>;
+  /**
    * 失败原因**持有档**（失败直呈律 V-0 注②）：agent_end failed 的 errorMessage
    * 存账（终态揭示延后——批 4 持有档），retry_wait_end {aborted|exhausted} 揭示
    * 时消费（任务行态④单源承载〔V-3 注⑧：footer 尾注腿已退役〕）；消费即清、
@@ -2815,6 +2823,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.trackADirect = this.scheduleFn === null || !this.animationsEnabled;
     this.headSampler = new OverlaySampler<string>({
       windowMs: STREAM_PACING_PARAMS.headMinDwellMs,
+      passthrough: this.trackADirect,
+    });
+    this.labelSampler = new OverlaySampler<string>({
+      windowMs: STREAM_PACING_PARAMS.labelMinDwellMs,
       passthrough: this.trackADirect,
     });
     // 收尾行时制（R29/spec-95）：注入优先、缺席系统探测——构造期定格（同屏一致）
@@ -5046,6 +5058,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (this.taskLine.taskState === 'error') return; // ④在屏——任务行不动（收态不改写最新态）
     this.taskLine.goIdle(); // 先离场（态⑤ 守卫下的态①②③写入须在离场后）
     this.headSampler.reset(); // 记录在场期拦下的活头不承接——采样位随离场复位（下一活头重新领沿）
+    this.labelSampler.reset(); // 折叠标签暂存同清（不跨收态冲出）
     if (record === undefined) {
       this.touchFixed();
       return;
@@ -5928,6 +5941,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /** 活体信封呈现：渲染归约 + 聚焦态状态面消费（非聚焦摘要行瀑布已退役——07 §4.1 V-0 注①） */
   onEnvelope(env: SessionEnvelope, focused: boolean): void {
     this.transcript.applyEvent(env, focused);
+    // 轨道 A 折叠思考标签覆盖采样（流式节拍律批①——L220 ①）：取样与写回须在 applyEvent 之后、
+    // enqueuePresent 之前——present op 取块对象引用（见 enqueuePresent），写回晚于入队即本帧
+    // 不生效（窗内值多滞一帧）
+    if (focused) this.sampleThinkingLabel(env.event);
     // R107（07 篇 L196 R31 批注尾）：后到引用定义的定稿权威重建——message_end 摘槽
     // 时流式期字面呈现的引用在终态定义表命中即请求（scrollback 早期字面行物理不可
     // 回改），此处走既有 authoritativeRepaint（r-079 既有路；对标 codex
@@ -6007,6 +6024,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // （界面美化役批 4：忙态呈现归任务行——中途附着 elapsed 无起点诚实缺席）
     this.taskLine.goIdle();
     this.headSampler.reset(); // 重画清账——活头采样位随任务行归闲复位（切焦不承接他会话暂存）
+    this.labelSampler.reset(); // 折叠标签采样位同清（投影重建无在飞槽——R134 首条 update 重新领沿）
     if ((this.inFlightBySession.get(sessionId) ?? 0) > 0) {
       this.taskLine.enterWorking();
     } else {
@@ -6075,6 +6093,35 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
+   * 折叠思考标签取样（轨道 A——L220 ①「折叠思考标签」；义务 #1 / #2 / #3）：assistant
+   * message_update 取当前槽在驱动列宽下的显示预览候选（与渲染同预算同算法）经采样位
+   * offer——领沿 / 直通产出即写回槽采样预览位（等值时 transcript 侧零变更）；窗内入暂存。
+   * settled 翻真帧（思考先于正文——此后标签行入稳定面可被冻结）先复位采样位再取最新：
+   * 强制冲出后才允许冻结 / 定稿（防 < 驻留窗的短思考把窗内陈旧标签永久冻进 inline
+   * scrollback）。message_start / message_end / agent_end 清暂存槽（不跨消息冲出）。
+   */
+  private sampleThinkingLabel(event: AgentEvent): void {
+    switch (event.type) {
+      case 'message_update': {
+        if (event.role !== 'assistant') return;
+        const columns = this.driver.geometry.columns;
+        const candidate = this.transcript.slotThinkingPreviewCandidate(columns);
+        if (candidate === undefined) return; // 无槽 / 槽无思考——无标签可采样
+        if (this.transcript.slotSettleFlipped) this.labelSampler.reset(); // 结算翻真——先冲出最新
+        const emitted = this.labelSampler.offer(candidate, this.now());
+        if (emitted !== null) this.transcript.setSlotThinkingPreview(emitted.value, columns);
+        return;
+      }
+      case 'message_start':
+      case 'message_end':
+      case 'agent_end':
+        this.labelSampler.reset(); // 消息 / run 边界——暂存槽、窗、在屏值账同清
+        return;
+      default:
+    }
+  }
+
+  /**
    * 活头写口（轨道 A 领沿与窗满冲出的统一落位——07 篇 L220 ①；写位闭集登记在
    * compaction-write-register「拦下」栏）：同值零通知由组件自带（setThinkingHeader 等值
    * 短路——在屏值全等的冲出不触 touchFixed）。态⑤ 守恒闸在此一处拦下（记录在场期任务行
@@ -6100,6 +6147,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 轨道 A 活头窗满冲出（驻留窗未满 / 无暂存 / 等值——due 返 null 零开销）
     const headDue = this.headSampler.due(this.now());
     if (headDue !== null) this.applyThinkingHead(headDue.value);
+    // 轨道 A 折叠标签窗满冲出：写回槽采样预览位后推转录区帧（enqueuePresent / requestRender）
+    // ——不触 touchFixed（固定区无可见变化）；候选等值时 transcript 侧零变更、零推帧
+    const labelDue = this.labelSampler.due(this.now());
+    if (labelDue !== null && this.transcript.setSlotThinkingPreview(labelDue.value, this.driver.geometry.columns)) {
+      this.enqueuePresent();
+      this.requestRender();
+    }
     // 溢出释放排空腿（挖掘 43 轮件 B——首例 tick 触转录面）：停流期
     //（message_update 静默）积压仍在——tick 读主屏帧末快照推帧续释放（释放
     // 步进按「目标−已释放」差值驱动非每 tick 定增；与 message_update 帧同窗
@@ -6218,6 +6272,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // onRepaint）：清点后、几何重取全量重画前（引导按新态新几何落画）
     this.transientLanded = rescued.length > 0;
     this.syncEmptyGuide();
+    // 轨道 A 折叠标签采样位随几何权威重建失效（流式节拍律批①）：采样文按旧宽截尾——
+    // 清位后重建帧按新宽自原文现算；采样位复位，下一 delta 重新领沿
+    this.labelSampler.reset();
+    this.transcript.clearSlotThinkingPreview();
     this.pendingOps = [];
     this.needFixed = false;
     this.runInFrame(() => {
