@@ -93,8 +93,8 @@ export const PLACEHOLDER_REASONING_MAX_TOKENS = 32_768;
 export const MIN_EMBEDDED_WINDOW_TOKENS = 8_192;
 
 /**
- * 厂商 K 进制表（04 §9 ⑥ item 1 v2.8.12——兼辖表内取整值钉定与第 ⑤ 阶窗口词换算两处）：
- * - 十进制 1,000（1M = 1,000,000）：Anthropic、xAI、阿里、Amazon、Microsoft、Upstage、Cohere；
+ * 厂商 K 进制表（04 §9 ⑥ item 1 v2.8.13——兼辖表内取整值钉定与第 ⑤ 阶窗口词换算两处）：
+ * - 十进制 1,000（1M = 1,000,000）：Anthropic、xAI、阿里、Amazon、Microsoft（MAI 系文档十进制；表内 Phi 系模型卡 NK 与官方配置 N×1024 对应另取二进制）、Upstage、Cohere；
  * - 二进制 1,024（1M = 1,048,576）：Google、Mistral、DeepSeek、智谱、月之暗面、豆包、腾讯、NVIDIA、Meta；
  * - OpenAI 特例：`-1m` 取 1,050,000，非 1M 的 `-Nk` 按十进制 K = 1,000 换算；
  * - 未列名在表厂商（MiniMax、百度文心、阶跃星辰、商汤、Inception Labs、Arcee AI 等）及未知厂商一律保守默认十进制 1,000，防高报撞 400。

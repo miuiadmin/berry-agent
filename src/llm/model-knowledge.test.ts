@@ -21,8 +21,8 @@ import {
 } from './model-knowledge.js';
 import { KNOWLEDGE_ROWS } from './model-knowledge.data.js';
 
-describe('内置模型知识表：数据不变量锁（04 §9 ⑥ v2.8.12）', () => {
-  it('行数与 id 数钉死（213 行 / 378 id）、ctx >= 4,096、out >= 1,024、out <= ctx（含 out===ctx 11 行）、id 小写去重唯一、不同行折叠零碰撞、asOf 符合 YYYY-MM-DD', () => {
+describe('内置模型知识表：数据不变量锁（04 §9 ⑥ v2.8.13）', () => {
+  it('行数与 id 数钉死（213 行 / 378 id）、ctx >= 4,096、out >= 1,024、out <= ctx（含 out===ctx 13 行）、id 小写去重唯一、不同行折叠零碰撞、asOf 符合 YYYY-MM-DD', () => {
     expect(KNOWLEDGE_AS_OF).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(KNOWLEDGE_ROWS).toHaveLength(213);
 
@@ -62,9 +62,9 @@ describe('内置模型知识表：数据不变量锁（04 §9 ⑥ v2.8.12）', (
       } else {
         outNullCount++;
       }
-      // v2.8.12：允许 out === ctx（如实保留 11 行：6 行一方上限等于整窗〔含 ernie-5.5-flash-preview〕+
-      // Grok 4.7/4.6 推导值 + Phi-4 三款自营托管；gpt-oss-120b / gpt-oss-20b 依第三方托管限额不入表口径覆写为 out: null），
-      // 严禁 out > ctx
+      // v2.8.13：允许 out === ctx（如实保留 13 行：7 行一方上限等于整窗〔含 ernie-5.5-flash-preview 与 NVIDIA Nano 30B〕+
+      // 3 行官方明示不单设输出上限的推导值〔grok-4.7 / grok-4.6 / step-3.7-flash〕+ 3 行 Phi-4 厂商自营托管口径；
+      // gpt-oss-120b / gpt-oss-20b 依第三方托管限额不入表口径覆写为 out: null），严禁 out > ctx
       if (row.ctx !== null && row.out !== null) {
         expect(row.out, `row#${i} (${row.ids[0]}) out <= ctx`).toBeLessThanOrEqual(row.ctx);
         if (row.out === row.ctx) outEqCtxCount++;
@@ -101,10 +101,10 @@ describe('内置模型知识表：数据不变量锁（04 §9 ⑥ v2.8.12）', (
     expect(exactSeen.size).toBe(378);
     expect(vendors.size).toBe(29);
     expect(ctxNullCount).toBe(5);
-    expect(outNullCount).toBe(63);
+    expect(outNullCount).toBe(61);
     expect(imgNullCount).toBe(13);
     expect(rsNullCount).toBe(0);
-    expect(outEqCtxCount).toBe(11);
+    expect(outEqCtxCount).toBe(13);
     expect(minCtx).toBe(4_096);
     expect(minOut).toBe(4_000);
   });
@@ -619,8 +619,9 @@ describe('官方真值锁（04 §9 ⑥ item 7）', () => {
       expect(oss.sources.input, `${ossId}.imgSrc`).toBe('catalog-exact');
     }
 
-    // v2.8.12 表内取整值按厂商 K 进制钉定：未列名厂商保守十进制（step-5 / ernie-5.5-flash-preview），
-    // 列名厂商 Meta 按二进制（llama-4-scout 10M = 10,485,760）
+    // v2.8.12/v2.8.13 表内取整值按厂商 K 进制钉定与无上限推导值：
+    // 未列名厂商保守十进制（step-5 / ernie-5.5-flash-preview / step-3.7-flash），
+    // 列名厂商按二进制（llama-4-scout 10M = 10,485,760、nvidia-nemotron-3-nano-30b-a3b-bf16 1M = 1,048,576）
     const step5 = resolveCustomModelMeta({}, 'step-5');
     expect(step5.contextWindow).toBe(1_000_000);
     expect(step5.maxTokens).toBe(64_000);
@@ -629,5 +630,13 @@ describe('官方真值锁（04 §9 ⑥ item 7）', () => {
     expect(ernie55.maxTokens).toBe(1_000_000);
     const llama4Scout = resolveCustomModelMeta({}, 'meta-llama/llama-4-scout-17b-16e-instruct');
     expect(llama4Scout.contextWindow).toBe(10_485_760);
+    const nano30b = resolveCustomModelMeta({}, 'nvidia/nvidia-nemotron-3-nano-30b-a3b-bf16');
+    expect(nano30b.contextWindow).toBe(1_048_576);
+    expect(nano30b.maxTokens).toBe(1_048_576);
+    expect(nano30b.sources.maxTokens).toBe('catalog-exact');
+    const step37Flash = resolveCustomModelMeta({}, 'step-3.7-flash');
+    expect(step37Flash.contextWindow).toBe(256_000);
+    expect(step37Flash.maxTokens).toBe(256_000);
+    expect(step37Flash.sources.maxTokens).toBe('catalog-exact');
   });
 });
