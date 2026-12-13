@@ -55,22 +55,34 @@ export interface ThinkingView {
    * `history-viewer.ts` 注入 `() => ''`）均恒注入 `keyText`，渲染面不存在缺席态差异。
    */
   readonly toggleHint?: string;
+  /**
+   * 采样预览文（轨道 A 折叠思考标签覆盖采样位——流式节拍律批①，07 篇 L220 ①）：
+   * 在场 = 标签预览取本值（驻留窗领沿 / 冲出时由编排层写入，窗内其他重绘读不到最新
+   * 原文——与 `text` 原文解耦）；缺席 / null = 未采样，渲染现算（`text` 直算——既有
+   * 直构用例与定稿块零改）。值 = 调用方按当时列宽算好的显示预览文（'' = 预览缺席形）。
+   */
+  readonly previewText?: string | null;
 }
 
 /** 预览分隔段（` · `——3 列；与 footer 仪表槽连接符同形） */
 const PREVIEW_SEPARATOR = ' · ';
 
 /**
- * 思考内容首行预览（件 C——2026-10-16 用户三反馈：「已思考」行可知所思；
- * codex ReasoningSummaryCell 折叠态内容可见先例族）：首非空行 → 剥
- * markdown 记号（`**` 对/行首 `#+` 标题/反引号对/`[文](址)` 链接对——呈现
- * 文不呈现址）→ sanitizeDisplayText 消毒（ESC 序列整段/C0 剥除——呈现面
- * 单源）+ 空白折叠单空格（单行几何律——段内换行已由取首行消解）→
- * ellipsize 预算宽截断（显示宽整字不产半字）。budget ≤ 0 返 ''（预览缺席
- * ——词面退化回无预览形）。纯函数导出（测试直锁）。
+ * 思考内容首行预览源文（件 C——2026-10-16 用户三反馈；流式节拍律批①去抖剥序——
+ * 07 篇 L212 ② / L220 ①）：首非空行 →
+ * ① 去行首空白并剥行首连续 `#` 标题记号（含前导空白形）；
+ * ② 闭合对替换且 `***...***` 先于 `**...**`（闭合粗斜体若先跑 `**` 对会被替成
+ *    `*x*` 反向右跳 2 列），行首 `***` 起头而同行未闭合 `***` 时不回落 `**...**`
+ *    配对（防拆帧中间态 `***标题**` 误配出残 `*`）；链接对与行内代码反引号对维持；
+ * ③ 循环剥除剩余行首未闭合的 `***` / `**` 与行内代码反引号（单趟固定序会残留
+ *    ``**`foo`` / `` `**foo`` 嵌套未闭合的内层标记），且行首未闭合开跑存续期间同步
+ *    剥除行尾长度短于该开跑的 `*` 尾跑（`**标题*` / `***标题**` 拆帧中间态皆得
+ *    `标题`——闭合帧不左缩）；
+ * ④ 剥后只剩行首 `*` 跑（其后尚无正文字符——含 `*` → `**` 起手帧）返 ''（回退
+ *    件 C 预览缺席形，防先现 ` · *` 后失踪的 1→0→1 翻转）。
+ * 单 `*`（斜体 / 列表符）与行中标记不碰。纯函数导出（测试直锁）。
  */
-export function thinkingPreviewText(text: string, budget: number): string {
-  if (budget <= 0) return '';
+export function thinkingPreviewSource(text: string): string {
   // 首非空行（跨行思考取首段——多思考块合并形首块首行即此；后文不进预览）
   let first = '';
   for (const line of text.split('\n')) {
@@ -80,42 +92,103 @@ export function thinkingPreviewText(text: string, budget: number): string {
     }
   }
   if (first === '') return ''; // 空文/纯空白 = 预览缺席
-  const stripped = first
-    .replace(/\*\*(.+?)\*\*/g, '$1') // 粗体对
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1') // 链接对（呈现文不呈现址）
-    .replace(/^#+\s*/, '') // 行首标题记号（含前导空白）
-    .replace(/`([^`]*)`/g, '$1'); // 行内码反引号对
-  const preview = sanitizeDisplayText(stripped)
+  let source = first.replace(/^[ \t]+/, '').replace(/^#+\s*/, ''); // ① 去行首空白 + 剥标题记号
+  // ② 闭合对替换——粗斜体对先于粗体对
+  source = source.replace(/\*\*\*(.+?)\*\*\*/g, '$1');
+  source = source.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1'); // 链接对（呈现文不呈现址）
+  const leadingRun = /^\*+/.exec(source)?.[0].length ?? 0;
+  const tripleOpenUnclosed = leadingRun >= 3 && source.indexOf('***', leadingRun) < 0;
+  if (!tripleOpenUnclosed) source = source.replace(/\*\*(.+?)\*\*/g, '$1'); // 粗体对（*** 未闭合不回落）
+  source = source.replace(/`([^`]*)`/g, '$1'); // 行内码反引号对
+  // ③ 循环剥除行首未闭合标记（嵌套未闭合的内层标记随循环逐层露出）
+  for (;;) {
+    const before = source;
+    const open = /^(\*{2,})(.*)$/.exec(source);
+    if (open !== null) {
+      // 行尾长度短于该开跑的 * 尾跑同步剥除（闭合跑拆帧到达的中间态）
+      const tail = /\*+$/.exec(open[2]!);
+      source = tail !== null && tail[0].length < open[1]!.length ? open[2]!.slice(0, -tail[0].length) : open[2]!;
+    }
+    const tick = /^(`+)(.*)$/.exec(source);
+    if (tick !== null && !tick[2]!.includes(tick[1]!)) source = tick[2]!; // 未闭合成对等长跑的反引号
+    if (source === before) break;
+  }
+  // ④ 行首 * 跑之后尚无正文字符（含 `*` → `**` 起手帧、剥后只剩空白）——预览缺席形
+  if (source.trim() === '' || /^\*+[ \t]*$/.test(source)) return '';
+  return source;
+}
+
+/**
+ * 思考内容首行预览（件 C——2026-10-16 用户三反馈：「已思考」行可知所思；
+ * codex ReasoningSummaryCell 折叠态内容可见先例族）：首非空行按去抖剥序取源文
+ * （thinkingPreviewSource）→ sanitizeDisplayText 消毒（ESC 序列整段/C0 剥除——呈现面
+ * 单源）+ 空白折叠单空格（单行几何律——段内换行已由取首行消解）→ ellipsize 预算宽
+ * 截断（显示宽整字不产半字）。budget ≤ 0 返 ''（预览缺席——词面退化回无预览形）。
+ * 纯函数导出（测试直锁）。
+ */
+export function thinkingPreviewText(text: string, budget: number): string {
+  if (budget <= 0) return '';
+  const source = thinkingPreviewSource(text);
+  if (source === '') return ''; // 空文 / 起手帧 / 纯记号 = 预览缺席
+  const preview = sanitizeDisplayText(source)
     .replace(/\s+/g, ' ') // 空白折叠单空格（tab 展开后一并归一）
     .trim();
-  if (preview === '') return ''; // 剥记号+消毒后空（首行纯记号/控制字符）——缺席
+  if (preview === '') return ''; // 消毒后空（纯控制字符）——缺席
   return ellipsize(preview, budget);
+}
+
+/** 预览预算（列宽 − 新词面非预览段显示宽〔prefix + hint〕− 分隔段宽 3——冷读闸 MINOR-C1：按新词面精确计） */
+function previewBudget(prefix: string, hint: string, columns: number): number {
+  return columns - stringWidth(prefix) - stringWidth(hint) - stringWidth(PREVIEW_SEPARATOR);
+}
+
+/**
+ * 标签预览文单源（采样位在场取采样值，缺席按 text 现算）：
+ * 采样值 = 调用方按当时列宽算好的显示预览文（编排层轨道 A 冲出时写入——与原文解耦）。
+ */
+function previewOf(text: string, sampled: string | null | undefined, budget: number): string {
+  if (sampled !== null && sampled !== undefined) return budget <= 0 ? '' : sampled;
+  return thinkingPreviewText(text, budget);
+}
+
+/**
+ * 槽标签预览候选（轨道 A 折叠思考标签采样输入——编排层在 message_update 取样、驻留窗
+ * 领沿 / 冲出时经预览位写回）：当前视图在给定列宽下的显示预览文（'' = 预览缺席形）。
+ * 与渲染同预算同算法——首行占满预算后等值（零变更短路的前提）。
+ */
+export function thinkingPreviewFor(view: ThinkingView, columns: number): string {
+  const hint = view.toggleHint ? `（${view.toggleHint} ${view.expanded ? '收起' : '展开'}）` : '';
+  const prefix = view.phase === 'streaming' ? '思考中' : thinkingSettledPrefix(view);
+  return previewOf(view.text, undefined, previewBudget(prefix, hint, columns));
+}
+
+/** 定稿档态词（本地钟时长前缀；repaint/历史形无钟账诚实缺席——不虚构时长） */
+function thinkingSettledPrefix(view: ThinkingView): string {
+  return view.durationMs !== undefined ? `思考 · ${formatElapsedCompact(view.durationMs)}` : '思考';
 }
 
 /**
  * 预览嵌位（件 C 内部件）：词面 = `prefix · {preview}hint`——预览嵌在态词
- * 与键名提示段之间（hint 恒居尾）；预算 = 列宽 − **新词面**非预览段显示宽
- * （prefix + hint）− 分隔段宽 3（冷读闸 MINOR-C1——按新词面精确计，不按含
- * 退役省略号的原词面）；columns 缺席（直呼面两参形）/预算 ≤0/空文三态
- * 预览缺席 → fallback 词面逐字零回归。
+ * 与键名提示段之间（hint 恒居尾）；预算见 previewBudget。columns 缺席（直呼面两参
+ * 形）/预算 ≤0/空文三态预览缺席 → fallback 词面逐字零回归。
  */
 function withPreview(
-  text: string,
+  view: ThinkingView,
   prefix: string,
   hint: string,
   columns: number | undefined,
   fallback: string,
 ): string {
   if (columns === undefined) return fallback;
-  const budget = columns - stringWidth(prefix) - stringWidth(hint) - stringWidth(PREVIEW_SEPARATOR);
-  const preview = thinkingPreviewText(text, budget);
+  const preview = previewOf(view.text, view.previewText, previewBudget(prefix, hint, columns));
   if (preview === '') return fallback;
   return `${prefix}${PREVIEW_SEPARATOR}${preview}${hint}`;
 }
 
 /**
  * 思考标签行（单行——折叠档全量 + 展开档首行；时长 = 本地钟整秒档单源）。
- * 件 C：columns 在场且预览预算有余时嵌内容首行预览（词面见头注三档）。
+ * 件 C：columns 在场且预览预算有余时嵌内容首行预览（词面见头注三档）；折叠标签与
+ * 展开态头行同一函数——采样预览位（view.previewText）两形统一生效。
  */
 export function thinkingLabelText(view: ThinkingView, action: '展开' | '收起', columns?: number): string {
   // L253 落码注⑥：显式解绑后的显示消费位认空键名——提示段整段不出（修前空串入文案
@@ -123,12 +196,12 @@ export function thinkingLabelText(view: ThinkingView, action: '展开' | '收起
   const hint = view.toggleHint ? `（${view.toggleHint} ${action}）` : '';
   if (view.phase === 'streaming') {
     // 流式档：预览在场去原尾省略号（与预览截断省略号语义撞）；缺席省略号归位
-    return withPreview(view.text, '思考中', hint, columns, `思考中…${hint}`);
+    return withPreview(view, '思考中', hint, columns, `思考中…${hint}`);
   }
   // 定稿档：本地钟时长；repaint/历史形无钟账诚实缺席（不虚构时长）——两形
   // 的预览嵌位对称（prefix 态词、hint 同构）
-  const prefix = view.durationMs !== undefined ? `思考 · ${formatElapsedCompact(view.durationMs)}` : '思考';
-  return withPreview(view.text, prefix, hint, columns, `${prefix}${hint}`);
+  const prefix = thinkingSettledPrefix(view);
+  return withPreview(view, prefix, hint, columns, `${prefix}${hint}`);
 }
 
 /**

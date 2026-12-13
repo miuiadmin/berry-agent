@@ -12,7 +12,14 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_THEME } from '../theme/index.js';
 import { MarkdownDoc } from '../markdown/markdown.js';
 import { StreamingMarkdown } from '../markdown/streaming.js';
-import { renderThinkingStyledLines, thinkingLabelText, thinkingPreviewText, type ThinkingView } from './thinking.js';
+import {
+  renderThinkingStyledLines,
+  thinkingLabelText,
+  thinkingPreviewFor,
+  thinkingPreviewSource,
+  thinkingPreviewText,
+  type ThinkingView,
+} from './thinking.js';
 
 const view = (text: string, expanded: boolean, phase: ThinkingView['phase'], durationMs?: number): ThinkingView => ({
   text,
@@ -200,6 +207,109 @@ describe('显式解绑后的标签（Wave 8 R152 ① / 07 篇 L253 落码注⑥�
     // 对照：键名在场照常出段
     expect(thinkingLabelText(view('先想了个开头', false, 'settled', 4000), '展开', 60)).toBe(
       '思考 · 4s · 先想了个开头（ctrl+t 展开）',
+    );
+  });
+});
+
+describe('thinkingPreviewSource 纯函数（流式节拍律批①折叠思考标签去抖剥序——07 篇 L212 ② / L220 ①）', () => {
+  /** 逐帧序列（每帧 = 首行前缀到达后的全量快照）预览须恒等——闭合跑拆帧到达不左缩不右跳 */
+  const expectStable = (frames: readonly string[], expected: string, label: string): void => {
+    for (const frame of frames) expect(thinkingPreviewSource(frame), `${label}: |${frame}|`).toBe(expected);
+  };
+
+  it('粗体闭合跑拆帧：**标题 → **标题* → **标题** 逐帧恒「标题」（修前：**标题 → 残 ** / **标题* → 残 *）', () => {
+    expectStable(['**标题', '**标题*', '**标题**'], '标题', '粗体');
+    expect(thinkingPreviewSource('**标题** 后文')).toBe('标题 后文'); // 闭合对替换维持（内文取整、尾文照留）
+  });
+
+  it('粗斜体闭合跑拆帧：***标题* → ***标题** → ***标题*** 逐帧恒「标题」（修前：闭合帧被 ** 对误替换成 *标题* 反向右跳 2 列）', () => {
+    expectStable(['***标题*', '***标题**', '***标题***'], '标题', '粗斜体');
+    expect(thinkingPreviewSource('***分析中***')).toBe('分析中'); // 修前红：*分析中*
+  });
+
+  it('去行首空白 + 剥行首连续 # 标题记号（修前 /^#+\\s*/ 不吃前导空白——与「含前导空白」注释不符）', () => {
+    expect(thinkingPreviewSource('  ### foo')).toBe('foo');
+    expect(thinkingPreviewSource('\t## **标题**')).toBe('标题');
+  });
+
+  it('循环剥除嵌套未闭合标记（修前单趟固定序残留 **`foo / `**foo）', () => {
+    expect(thinkingPreviewSource('**`foo')).toBe('foo');
+    expect(thinkingPreviewSource('`**foo')).toBe('foo');
+    expect(thinkingPreviewSource('`code` 后文')).toBe('code 后文'); // 闭合对维持
+  });
+
+  it('起手帧回退预览缺席形：* / ** / *** / **` / 纯 ` 皆返空串（防 1→0→1 翻转）', () => {
+    for (const frame of ['*', '**', '***', '**`', '`', '``', '* ', '**   ']) {
+      expect(thinkingPreviewSource(frame), `|${frame}|`).toBe('');
+      expect(thinkingPreviewText(frame, 60), `|${frame}|`).toBe('');
+    }
+  });
+
+  it('行首未闭合开跑存续期同步剥行尾较短 * 尾跑（内文含星形的拆帧中间态）', () => {
+    expectStable(['**2*3=6', '**2*3=6*', '**2*3=6**'], '2*3=6', '内文星形');
+    // 行尾 * 尾跑不短于开跑（真实闭合跑）由闭合对替换处理——不在此剥
+    expect(thinkingPreviewSource('***a****')).toBe('a*'); // 四枚尾跑 ≥ 3：闭合 ***…*** 先替换、余 * 字面
+  });
+
+  it('单 * 与行中标记不碰（斜体 / 列表符维持字面——闭合对替换范围不变）', () => {
+    expect(thinkingPreviewSource('*斜体*')).toBe('*斜体*');
+    expect(thinkingPreviewSource('- 列表项 **粗** 后')).toBe('- 列表项 粗 后');
+  });
+});
+
+describe('标签预览文去抖（thinkingPreviewText 同享去抖剥序——修前红：残 * / 反向右跳 / 起手帧先现后失踪）', () => {
+  const previews = (frames: readonly string[]): string[] => frames.map((frame) => thinkingPreviewText(frame, 60));
+
+  it('逐帧序列标签预览恒等（粗体 / 粗斜体闭合跑拆帧到达零变宽）', () => {
+    expect(previews(['**标题', '**标题*', '**标题**'])).toEqual(['标题', '标题', '标题']);
+    expect(previews(['***标题*', '***标题**', '***标题***'])).toEqual(['标题', '标题', '标题']);
+    expect(previews(['**`foo', '**`foo`', '**`foo`x', '**`foo`x**'])).toEqual(['foo', 'foo', 'foox', 'foox']);
+  });
+
+  it('闭合粗斜体不被粗体对误替换、前导空白标题记号剥除、起手帧缺席形', () => {
+    expect(thinkingPreviewText('***分析中***', 60)).toBe('分析中');
+    expect(thinkingPreviewText('  ### foo', 60)).toBe('foo');
+    expect(previews(['*', '**', '***', '***标'])).toEqual(['', '', '', '标']);
+  });
+});
+
+describe('采样预览位（view.previewText——轨道 A 折叠思考标签覆盖采样；07 篇 L220 ① 义务 #1）', () => {
+  const withPreviewText = (text: string, previewText?: string | null): ThinkingView => ({
+    ...view(text, false, 'streaming'),
+    ...(previewText !== undefined ? { previewText } : {}),
+  });
+
+  it('在场取采样值（窗内其他重绘读不到最新原文）；缺席 / null 按 text 现算（既有直构零改）；缺席形归省略号', () => {
+    expect(thinkingLabelText(withPreviewText('原文已长出很多很多字', '分'), '展开', 80)).toBe(
+      '思考中 · 分（ctrl+t 展开）',
+    );
+    expect(thinkingLabelText(withPreviewText('原文已长出很多很多字', null), '展开', 80)).toBe(
+      '思考中 · 原文已长出很多很多字（ctrl+t 展开）',
+    );
+    expect(thinkingLabelText(withPreviewText('原文已长出很多很多字'), '展开', 80)).toBe(
+      '思考中 · 原文已长出很多很多字（ctrl+t 展开）',
+    );
+    expect(thinkingLabelText(withPreviewText('*', ''), '展开', 80)).toBe('思考中…（ctrl+t 展开）'); // 采样缺席形
+  });
+
+  it('thinkingPreviewFor = 渲染同预算同算法的显示预览候选（首行占满预算后等值；定稿档前缀更宽预算更小）', () => {
+    const growing = (n: number): string => 'a'.repeat(n);
+    expect(thinkingPreviewFor(view(growing(5), false, 'streaming'), 40)).toBe('aaaaa');
+    // 首行占满预算后继续增长——候选等值（零变更短路的前提）
+    expect(thinkingPreviewFor(view(growing(200), false, 'streaming'), 40)).toBe(
+      thinkingPreviewFor(view(growing(300), false, 'streaming'), 40),
+    );
+    expect(thinkingPreviewFor(view(growing(200), false, 'settled', 72_000), 40)!.length).toBeLessThan(
+      thinkingPreviewFor(view(growing(200), false, 'streaming'), 40)!.length,
+    );
+    // 采样位写入候选后，标签行 === 直接按原文渲染的同行宽标签（同预算同算法）
+    const sampled = thinkingPreviewFor(view(growing(200), false, 'streaming'), 40);
+    expect(thinkingLabelText(withPreviewText(growing(300), sampled), '展开', 40)).toBe(
+      thinkingLabelText(view(growing(200), false, 'streaming'), '展开', 40),
+    );
+    // 展开态头行同一函数——同一预览位统一生效
+    expect(renderThinkingStyledLines({ ...withPreviewText('体文', '采样头'), expanded: true }, 40)[0]!.plain).toBe(
+      '思考中 · 采样头（ctrl+t 收起）',
     );
   });
 });
