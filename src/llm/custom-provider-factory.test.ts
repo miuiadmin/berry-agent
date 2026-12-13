@@ -14,8 +14,11 @@ import {
   customCompatDomain,
   customCompatInertKeys,
   customCompatKeys,
+  builtinProviderIds,
   customContextWindowByModelShapeProblem,
   customContextWindowProblem,
+  customInputByModelShapeProblem,
+  customInputProblem,
   customMaxTokensByModelShapeProblem,
   customMaxTokensProblem,
   customSamplingParamsByThinkingLevelProblem,
@@ -26,7 +29,9 @@ import {
   MAX_TOKENS_RULE,
   MIN_DECLARED_CONTEXT_WINDOW,
   MIN_DECLARED_MAX_TOKENS,
+  modelMetaSourceOf,
   pruneContextWindowByModel,
+  pruneInputByModel,
   pruneMaxTokensByModel,
   resolveModel,
   unregisterCustomProviderDef,
@@ -740,5 +745,204 @@ describe('2026-12-10 输出上限可声明（maxTokens 键对——04 §9 ⑥ �
     expect(pruned.dropped).toEqual([{ model: '__proto__', problem: expect.stringContaining('不允许作为覆盖键') }]);
     expect(Object.hasOwn(pruned.kept, '__proto__')).toBe(false);
     expect(pruned.kept['model-a']).toBe(64_000);
+  });
+});
+
+describe('2026-12-13 内置模型知识表批：占位改走漏斗 + input 声明键对 + 溯源侧表', () => {
+  /** 声明面最小渠道定义件 */
+  function declaredDef(extra: Partial<CustomProviderDef>): CustomProviderDef {
+    return {
+      protocol: 'openai-completions',
+      baseUrl: 'https://gw.example.test/v1',
+      models: ['model-a', 'model-b'],
+      ...extra,
+    };
+  }
+
+  it('Model 构造接线（修前红：工厂硬挂占位 128K / 8,192 / 仅文本）——知识表精确命中的模型取官方值', () => {
+    const provider = createCustomChannelProvider(
+      'mk-wired',
+      declaredDef({ models: ['glm-5.4', 'unknown-model'] }),
+      () => 'sk-test',
+    );
+    try {
+      const byId = new Map(provider.getModels().map((m) => [m.id, m]));
+      const glm = byId.get('glm-5.4')!;
+      expect(glm.contextWindow).toBe(1_048_576); // 修前 128,000
+      expect(glm.maxTokens).toBe(131_072); // 修前 8,192
+      expect(glm.input).toEqual(['text', 'image']); // 修前 ['text']
+      // 未命中知识表的未知模型仍走分层占位（既有保守面零变化）
+      const unknown = byId.get('unknown-model')!;
+      expect(unknown.contextWindow).toBe(128_000);
+      expect(unknown.maxTokens).toBe(8_192);
+      expect(unknown.input).toEqual(['text']);
+    } finally {
+      unregisterCustomProviderDef('mk-wired');
+    }
+  });
+
+  it('既有声明零行为变化：渠道级 / 按模型声明照旧压过知识表（显式胜隐式）', () => {
+    const provider = createCustomChannelProvider(
+      'mk-declared',
+      declaredDef({
+        models: ['glm-5.4'],
+        contextWindow: 200_000,
+        maxTokens: 32_768,
+        input: ['text'],
+      }),
+      () => 'sk-test',
+    );
+    const byModel = createCustomChannelProvider(
+      'mk-by-model',
+      declaredDef({
+        models: ['glm-5.4'],
+        contextWindowByModel: { 'glm-5.4': 111_111 },
+        maxTokensByModel: { 'glm-5.4': 22_222 },
+        inputByModel: { 'glm-5.4': ['text'] },
+      }),
+      () => 'sk-test',
+    );
+    try {
+      const m = provider.getModels()[0]!;
+      expect(m.contextWindow).toBe(200_000);
+      expect(m.maxTokens).toBe(32_768);
+      expect(m.input).toEqual(['text']);
+      expect(modelMetaSourceOf('mk-declared', 'glm-5.4')).toEqual({
+        contextWindow: 'user-channel',
+        maxTokens: 'user-channel',
+        input: 'user-channel',
+      });
+      const b = byModel.getModels()[0]!;
+      expect(b.contextWindow).toBe(111_111);
+      expect(b.maxTokens).toBe(22_222);
+      expect(modelMetaSourceOf('mk-by-model', 'glm-5.4')).toEqual({
+        contextWindow: 'user-model',
+        maxTokens: 'user-model',
+        input: 'user-model',
+      });
+    } finally {
+      unregisterCustomProviderDef('mk-declared');
+      unregisterCustomProviderDef('mk-by-model');
+    }
+  });
+
+  it('input 声明：顺序归一为规范序 + 各模型产出独立数组（防跨模型共享引用串写）', () => {
+    const provider = createCustomChannelProvider(
+      'mk-input',
+      declaredDef({ models: ['model-a', 'model-b'], input: ['image', 'text'] }),
+      () => 'sk-test',
+    );
+    try {
+      const [a, b] = provider.getModels();
+      expect(a!.input).toEqual(['text', 'image']);
+      expect(b!.input).toEqual(['text', 'image']);
+      expect(a!.input).not.toBe(b!.input);
+    } finally {
+      unregisterCustomProviderDef('mk-input');
+    }
+  });
+
+  it('溯源侧表生命周期：注册写入、重注册覆写整槽清陈化项、除名同步清槽、未注册返 undefined', () => {
+    const first = createCustomChannelProvider(
+      'mk-lifecycle',
+      declaredDef({ models: ['glm-5.4', 'gone-soon'] }),
+      () => 'sk-test',
+    );
+    expect(modelMetaSourceOf('mk-lifecycle', 'glm-5.4')?.contextWindow).toBe('catalog-exact');
+    expect(modelMetaSourceOf('mk-lifecycle', 'gone-soon')?.contextWindow).toBe('placeholder');
+    void first;
+    // 重注册：已删模型的陈化项被清除
+    createCustomChannelProvider('mk-lifecycle', declaredDef({ models: ['gpt-5-pro'] }), () => 'sk-test');
+    expect(modelMetaSourceOf('mk-lifecycle', 'gone-soon')).toBeUndefined();
+    expect(modelMetaSourceOf('mk-lifecycle', 'gpt-5-pro')?.contextWindow).toBe('catalog-exact');
+    // 除名同步清槽
+    unregisterCustomProviderDef('mk-lifecycle');
+    expect(modelMetaSourceOf('mk-lifecycle', 'gpt-5-pro')).toBeUndefined();
+    // 未注册渠道 / 内置一方 provider 恒 undefined
+    expect(modelMetaSourceOf('never-registered', 'glm-5.4')).toBeUndefined();
+    expect(modelMetaSourceOf('anthropic', 'glm-5.4')).toBeUndefined();
+  });
+
+  it('撞名防护（工厂侧第一道）：id 命中内置保留字时不写入 channelDefs 与溯源侧表', () => {
+    // 取一枚真实内置 provider id 作撞名夹具（内置目录 id 集——非硬编码具体厂商）
+    const builtinId = builtinProviderIds()[0]!;
+    const provider = createCustomChannelProvider(
+      builtinId,
+      declaredDef({ models: ['glm-5.4'], thinkingBudgets: { low: 2048 } }),
+      () => 'sk-test',
+    );
+    try {
+      // Provider 对象照常返回（注册口 stack.registerCustomProvider 负责 reject）
+      expect(provider.id).toBe(builtinId);
+      // 但工厂侧两张表均不写——防先写后拒污染内置一方 provider 溯源与思考预算
+      expect(modelMetaSourceOf(builtinId, 'glm-5.4')).toBeUndefined();
+      expect(customThinkingBudgetsFor(builtinId)).toBeUndefined();
+    } finally {
+      unregisterCustomProviderDef(builtinId); // 幂等清理
+    }
+  });
+
+  it('溯源查询返回浅拷贝（外部改写不污染侧表）', () => {
+    createCustomChannelProvider('mk-copy', declaredDef({ models: ['glm-5.4'] }), () => 'sk-test');
+    try {
+      const got = modelMetaSourceOf('mk-copy', 'glm-5.4')!;
+      expect(got).not.toBe(modelMetaSourceOf('mk-copy', 'glm-5.4'));
+    } finally {
+      unregisterCustomProviderDef('mk-copy');
+    }
+  });
+
+  it('判据单源 customInputProblem：非空 / 闭集 text|image / 必含 text / 禁重复 / 顺序不限', () => {
+    for (const good of [['text'], ['text', 'image'], ['image', 'text']]) {
+      expect(customInputProblem(good), `好值 ${JSON.stringify(good)}`).toBeUndefined();
+    }
+    for (const bad of [
+      [],
+      ['image'],
+      ['text', 'text'],
+      ['text', 'image', 'image'],
+      ['text', 'audio'],
+      'text',
+      null,
+      42,
+      {},
+    ]) {
+      expect(customInputProblem(bad), `坏值 ${JSON.stringify(bad)}`).toBe(
+        'input 须为非空字符串数组，元素仅限 text|image、必含 text 且不可重复',
+      );
+    }
+    // 缺席（undefined）= 未声明——非坏值
+    expect(customInputProblem(undefined)).toBeUndefined();
+  });
+
+  it('覆盖表形判据 + 修剪 pruneInputByModel：清单外键 / 坏值 / __proto__ 丢弃点名；保留子键产出规范序副本', () => {
+    for (const bad of ['x', ['text'], 42, null]) {
+      expect(customInputByModelShapeProblem(bad), `坏形 ${JSON.stringify(bad)}`).toContain('须为对象');
+    }
+    expect(customInputByModelShapeProblem({})).toBeUndefined();
+    expect(customInputByModelShapeProblem({ 'model-a': ['text'] })).toBeUndefined();
+
+    const raw = {
+      gone: ['text' as const],
+      'model-a': ['image' as const, 'text' as const],
+      'model-b': ['image' as const],
+    };
+    const pruned = pruneInputByModel(raw, ['model-a', 'model-b']);
+    expect(pruned.kept).toEqual({ 'model-a': ['text', 'image'] }); // 顺序归一
+    expect(pruned.kept['model-a']).not.toBe(raw['model-a']); // 新副本
+    expect(pruned.dropped).toEqual([
+      { model: 'gone', problem: '不在该渠道模型清单内' },
+      { model: 'model-b', problem: '值须为非空字符串数组，元素仅限 text|image、必含 text 且不可重复' },
+    ]);
+    // __proto__ 自有键点名丢弃
+    const protoTable = JSON.parse('{"__proto__":["text"],"model-a":["text"]}') as Record<
+      string,
+      readonly ('text' | 'image')[]
+    >;
+    const protoPruned = pruneInputByModel(protoTable, ['__proto__', 'model-a']);
+    expect(Object.keys(protoPruned.kept)).toEqual(['model-a']);
+    expect(protoPruned.dropped).toEqual([{ model: '__proto__', problem: expect.stringContaining('不允许作为覆盖键') }]);
+    // 空表无操作
+    expect(pruneInputByModel({}, ['model-a'])).toEqual({ kept: {}, dropped: [] });
   });
 });

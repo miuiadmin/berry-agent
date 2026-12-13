@@ -19,6 +19,7 @@ export {
 export { createLlmRuntime, builtinProviderIds, type LlmRuntime, type LlmRuntimeOptions } from './runtime.js';
 export {
   createCustomChannelProvider,
+  CUSTOM_INPUT_RULE,
   CUSTOM_PROVIDER_PROTOCOLS,
   customCompatProblem,
   customCompatKeys,
@@ -26,6 +27,8 @@ export {
   customCompatInertKeys,
   customContextWindowByModelShapeProblem,
   customContextWindowProblem,
+  customInputByModelShapeProblem,
+  customInputProblem,
   customMaxTokensByModelShapeProblem,
   customMaxTokensProblem,
   customSamplingParamsByThinkingLevelProblem,
@@ -35,15 +38,30 @@ export {
   MAX_TOKENS_RULE,
   MIN_DECLARED_CONTEXT_WINDOW,
   MIN_DECLARED_MAX_TOKENS,
+  normalizeCustomInput,
   pruneContextWindowByModel,
+  pruneInputByModel,
   pruneMaxTokensByModel,
   unregisterCustomProviderDef,
   type ContextWindowByModelPrune,
   type CustomProviderDef,
   type CustomProviderProtocol,
+  type InputByModelPrune,
   type MaxTokensByModelPrune,
   type ResolveCustomProviderKey,
 } from './custom-provider-factory.js';
+export {
+  KNOWLEDGE_AS_OF,
+  modelMetaSourceOf,
+  resolveCustomModelMeta,
+  type CustomModelMetaDeclarations,
+  type KnowledgeRow,
+  type KnowledgeStatus,
+  type ModelInputModality,
+  type ModelMetaSource,
+  type ModelMetaSources,
+  type ResolvedCustomModelMeta,
+} from './model-knowledge.js';
 export { createStreamFn, type StreamFnDefaults } from './stream-fn.js';
 export {
   DISCOVER_MODELS_MAX_BYTES,

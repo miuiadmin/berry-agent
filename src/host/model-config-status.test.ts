@@ -16,11 +16,13 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { KNOWLEDGE_AS_OF } from '../llm/index.js';
 import { Persistence } from '../persist/index.js';
 import { runCredentialsEntry } from './credentials-cmd.js';
 import { HOST_MIGRATION_TAIL } from './runtime.js';
 import {
   modelConfigStatusJson,
+  modelResolutionVerdict,
   readModelConfigStatus,
   renderModelConfigStatus,
   type ModelConfigStatus,
@@ -262,8 +264,9 @@ describe('readModelConfigStatus（状态读面单源——零装配纯读）', (
 });
 
 describe('model-config-status 类型面（契约先行——结构化形稳定）', () => {
-  it('ModelConfigStatus 键集稳定（聚合端编程消费面）', () => {
+  it('ModelConfigStatus 键集稳定（聚合端编程消费面——2026-12-13 新增 knowledgeAsOf）', () => {
     const status: ModelConfigStatus = readModelConfigStatus(dir, {}, 'default');
+    expect(status.knowledgeAsOf).toBe(KNOWLEDGE_AS_OF);
     expect(Object.keys(status).sort()).toEqual([
       'builtinCredentialReady',
       'channels',
@@ -272,6 +275,7 @@ describe('model-config-status 类型面（契约先行——结构化形稳定�
       'dataDirSource',
       'dbAvailable',
       'effectiveModel',
+      'knowledgeAsOf',
       'nextSteps',
       'settingsExists',
       'settingsHealthy',
@@ -279,5 +283,219 @@ describe('model-config-status 类型面（契约先行——结构化形稳定�
       'settingsWarnings',
     ]);
     expect(existsSync(join(dir, 'settings.json'))).toBe(false);
+  });
+});
+
+describe('2026-12-13 内置模型知识表批：modelMetas / knowledgeAsOf / 渠道级压制冲突判据', () => {
+  it('已注册渠道逐模型列出三项参数与来源，人读凸显当前生效自定义模型与知识表截止日', () => {
+    writeFileSync(
+      join(dir, 'settings.json'),
+      JSON.stringify({
+        defaultModel: 'newapi/glm-5.4',
+        customProviders: {
+          newapi: {
+            protocol: 'openai-completions',
+            baseUrl: 'https://gw.example.test/v1',
+            models: ['glm-5.4', 'acme-unknown'],
+          },
+        },
+      }),
+    );
+    const status = readModelConfigStatus(dir, {}, 'default');
+    expect(status.knowledgeAsOf).toBe(KNOWLEDGE_AS_OF);
+    const ch = status.channels.find((row) => row.id === 'newapi')!;
+    expect(ch.state).toBe('registered');
+    expect(ch.modelMetas).toEqual([
+      {
+        modelId: 'glm-5.4',
+        contextWindow: 1_048_576,
+        contextWindowSource: 'catalog-exact',
+        maxTokens: 131_072,
+        maxTokensSource: 'catalog-exact',
+        input: ['text', 'image'],
+        inputSource: 'catalog-exact',
+      },
+      {
+        modelId: 'acme-unknown',
+        contextWindow: 128_000,
+        contextWindowSource: 'placeholder',
+        maxTokens: 8_192,
+        maxTokensSource: 'placeholder',
+        input: ['text'],
+        inputSource: 'placeholder',
+      },
+    ]);
+    // 无冲突时省略 overriddenByChannel 可选键
+    expect(Object.hasOwn(ch.modelMetas[0]!, 'overriddenByChannel')).toBe(false);
+    expect(Object.hasOwn(ch.modelMetas[1]!, 'overriddenByChannel')).toBe(false);
+    // JSON 与人读同源（--json 保留精确整数，人读 token 计数遵 07 L279 走 formatTokensCompact 紧凑形）
+    const parsed = JSON.parse(modelConfigStatusJson(status)) as ModelConfigStatus;
+    expect(parsed.knowledgeAsOf).toBe(KNOWLEDGE_AS_OF);
+    expect(parsed.channels[0]?.modelMetas).toHaveLength(2);
+    expect(parsed.channels[0]?.modelMetas[0]?.contextWindow).toBe(1_048_576);
+    expect(parsed.channels[0]?.modelMetas[0]?.maxTokens).toBe(131_072);
+    const rendered = renderModelConfigStatus(status).join('\n');
+    expect(rendered).toContain(KNOWLEDGE_AS_OF);
+    expect(rendered).toContain('生效参数：'); // 当前模型属已注册自定义渠道时凸显
+    expect(rendered).toContain('上下文 1.05M（知识表精确）');
+    expect(rendered).toContain('输出 131K（知识表精确）');
+    expect(rendered).toContain('上下文 128K（估算）');
+    expect(rendered).toContain('输出 8.19K（估算）');
+    expect(rendered).not.toContain('占位'); // 机制词不入用户面
+    expect(status.nextSteps.some((s) => s.includes('ByModel'))).toBe(false); // 无冲突不弹建议
+  });
+
+  it('异常态渠道（dropped / builtin-collision）固定返回 modelMetas=[] 且不参与压制冲突提示与 nextSteps', () => {
+    writeFileSync(
+      join(dir, 'settings.json'),
+      JSON.stringify({
+        customProviders: {
+          // 读侧丢条（坏 baseUrl）但含 2 模型 + 冲突渠道级声明
+          'bad-gw': {
+            protocol: 'openai-completions',
+            baseUrl: 'not-a-url',
+            models: ['glm-5.4', 'gpt-5-pro'],
+            contextWindow: 64_000,
+          },
+          // 撞内置保留字（anthropic）但含 2 模型 + 冲突渠道级声明
+          anthropic: {
+            protocol: 'anthropic-messages',
+            baseUrl: 'https://gw.example.test',
+            models: ['glm-5.4', 'gpt-5-pro'],
+            contextWindow: 64_000,
+          },
+        },
+      }),
+    );
+    const status = readModelConfigStatus(dir, {}, 'default');
+    const bad = status.channels.find((c) => c.id === 'bad-gw')!;
+    const collision = status.channels.find((c) => c.id === 'anthropic')!;
+    expect(bad.state).toBe('dropped');
+    expect(bad.modelMetas).toEqual([]);
+    expect(collision.state).toBe('builtin-collision');
+    expect(collision.modelMetas).toEqual([]);
+    expect(status.nextSteps.some((s) => s.includes('ByModel'))).toBe(false);
+    expect(renderModelConfigStatus(status).join('\n')).not.toContain('覆盖了内置知识表');
+  });
+
+  it('渠道级压制冲突判据：单模型渠道不报；多模型渠道逐项独立判（user-channel ∧ ref≠placeholder ∧ 值不等）', () => {
+    writeFileSync(
+      join(dir, 'settings.json'),
+      JSON.stringify({
+        customProviders: {
+          // 单模型渠道（models.length === 1）：即使渠道级声明与知识表不同也不报冲突
+          'single-gw': {
+            protocol: 'openai-completions',
+            baseUrl: 'https://single.example.test/v1',
+            models: ['glm-5.4'],
+            contextWindow: 64_000,
+            maxTokens: 16_384,
+            input: ['text'],
+          },
+          // 多模型渠道（models.length >= 2）：覆盖全部边界情况
+          'multi-gw': {
+            protocol: 'openai-completions',
+            baseUrl: 'https://multi.example.test/v1',
+            models: ['glm-5.4', 'minimax-m4', 'gpt-5-pro', 'acme-unknown'],
+            // glm-5.4: ctx 1,048,576(不等→冲突), out 131,072(相等→不冲突), input ['text','image'](倒序归一后相等→不冲突)
+            // minimax-m4: ctx 1,000,000(不等→冲突), out null/placeholder(合理补齐→不冲突), input ['text','image'](相等→不冲突)
+            // gpt-5-pro: ctx 被 contextWindowByModel 覆盖(user-model→不冲突), out 272,000(不等→冲突), input ['text','image'](相等→不冲突)
+            // acme-unknown: ref 三项均 placeholder → 全部不冲突
+            contextWindow: 200_000,
+            contextWindowByModel: { 'gpt-5-pro': 300_000 },
+            maxTokens: 131_072,
+            input: ['image', 'text'],
+          },
+          // 多模型渠道 input 冲突验证：渠道级 input=['text'] 压过 glm-5.4 的 ['text','image']
+          'input-conflict-gw': {
+            protocol: 'openai-completions',
+            baseUrl: 'https://img.example.test/v1',
+            models: ['glm-5.4', 'deepseek-v4-pro'],
+            input: ['text'],
+          },
+        },
+      }),
+    );
+    const status = readModelConfigStatus(dir, {}, 'default');
+
+    // 单模型渠道：零冲突
+    const single = status.channels.find((c) => c.id === 'single-gw')!;
+    expect(single.modelMetas).toHaveLength(1);
+    expect(Object.hasOwn(single.modelMetas[0]!, 'overriddenByChannel')).toBe(false);
+
+    // 多模型渠道逐模型精确校验
+    const multi = status.channels.find((c) => c.id === 'multi-gw')!;
+    const byId = new Map(multi.modelMetas.map((m) => [m.modelId, m]));
+    expect(byId.get('glm-5.4')?.overriddenByChannel).toEqual(['contextWindow']); // out 相等、input 归一相等均不冲突
+    expect(byId.get('minimax-m4')?.overriddenByChannel).toEqual(['contextWindow']); // out 为官方未公布 null（placeholder）合理补齐不冲突
+    expect(byId.get('gpt-5-pro')?.overriddenByChannel).toEqual(['maxTokens']); // ctx 走 user-model 不冲突，out 272000 ≠ 131072 冲突
+    expect(Object.hasOwn(byId.get('acme-unknown')!, 'overriddenByChannel')).toBe(false); // 未知模型 ref 全 placeholder 不冲突
+
+    // input 压制冲突验证：glm-5.4 报 input，deepseek-v4-pro（本身仅文本）不报
+    const imgGw = status.channels.find((c) => c.id === 'input-conflict-gw')!;
+    const imgById = new Map(imgGw.modelMetas.map((m) => [m.modelId, m]));
+    expect(imgById.get('glm-5.4')?.overriddenByChannel).toEqual(['input']);
+    expect(Object.hasOwn(imgById.get('deepseek-v4-pro')!, 'overriddenByChannel')).toBe(false);
+
+    // 人读提示与 nextSteps 触发
+    const rendered = renderModelConfigStatus(status).join('\n');
+    expect(rendered).toContain('覆盖了内置知识表');
+    expect(status.nextSteps.some((s) => s.includes('contextWindowByModel'))).toBe(true);
+  });
+
+  it('原型链键名防护（__proto__ / constructor / toString / valueOf）：丢弃渠道不崩且 state=dropped、modelMetas=[]；生效模型解析同防原型链键（冷读第 2 轮回归锁）', () => {
+    // 必须手写原始 JSON 文本（JSON.stringify({ __proto__: ... }) 不会写出 "__proto__" 自有键）
+    writeFileSync(
+      join(dir, 'settings.json'),
+      `{
+        "customProviders": {
+          "__proto__": {
+            "protocol": "openai-completions",
+            "baseUrl": "https://gw.example.test/v1",
+            "models": ["m1"]
+          },
+          "constructor": {
+            "protocol": "bad-proto",
+            "baseUrl": "https://gw.example.test/v1",
+            "models": ["m1"]
+          },
+          "toString": {
+            "protocol": "openai-completions",
+            "baseUrl": "https://gw.example.test/v1",
+            "models": ["m1"]
+          },
+          "valueOf": {
+            "protocol": "openai-completions",
+            "baseUrl": "https://gw.example.test/v1",
+            "models": ["m1"]
+          }
+        }
+      }`,
+    );
+
+    const statusDefaultEnv = readModelConfigStatus(dir, {}, 'default');
+    expect(statusDefaultEnv.channels.map((c) => c.id).sort()).toEqual([
+      '__proto__',
+      'constructor',
+      'toString',
+      'valueOf',
+    ]);
+    for (const key of ['__proto__', 'constructor', 'toString', 'valueOf']) {
+      const row = statusDefaultEnv.channels.find((c) => c.id === key);
+      expect(row).toBeDefined();
+      expect(row!.state).toBe('dropped');
+      expect(row!.modelMetas).toEqual([]);
+    }
+    // 人读与 JSON 序列化均不抛异常
+    expect(renderModelConfigStatus(statusDefaultEnv).join('\n')).toContain('读侧丢条');
+    expect(() => JSON.parse(modelConfigStatusJson(statusDefaultEnv))).not.toThrow();
+
+    // resolutionVerdictWith（L152）同防原型链键名（无对应自定义渠道时不误把 Object.prototype[provider] 当 CustomProviderDef）
+    const statusProtoEnv = readModelConfigStatus(dir, { BERRY_AGENT_MODEL: 'constructor/x' }, 'default');
+    expect(statusProtoEnv.effectiveModel.resolvable).toBe(false);
+    for (const spec of ['constructor/x', '__proto__/x', 'toString/x', 'valueOf/x']) {
+      const verdict = modelResolutionVerdict(dir, spec);
+      expect(verdict.resolvable).toBe(false);
+    }
   });
 });

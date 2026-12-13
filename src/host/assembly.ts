@@ -36,7 +36,12 @@ import type { UiRewindActions, UiRewindEntry } from '../contracts/index.js';
 import { EventDispatch, LogLevelState, Scope, canonicalWorkspaceRoot, createLogger } from '../context/index.js';
 import type { Logger, Scope as ScopeType } from '../context/index.js';
 import type { Provider } from '../llm/index.js';
-import { createCustomChannelProvider, builtinProviderIds, SUBAGENT_RESERVE_THRESHOLD } from '../llm/index.js';
+import {
+  createCustomChannelProvider,
+  builtinProviderIds,
+  SUBAGENT_RESERVE_THRESHOLD,
+  unregisterCustomProviderDef,
+} from '../llm/index.js';
 import { llmTextOf } from '../../plugins/memory/index.js';
 import type { MemoryLlmFace } from '../../plugins/memory/index.js';
 import type { GoalSummarizerFace } from '../../plugins/goal/index.js';
@@ -928,6 +933,9 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
           createCustomChannelProvider(id, def, () => stack.bindingApiKeyOf(id)),
         );
         if (!registration.ok) {
+          // 撞名防护第二道（宿主侧——04 §9 ⑥ 2026-12-13 批注）：注册被拒（含撞插件 provider id）
+          // 时同步回撤工厂侧表 channelDefs 与溯源侧表，防残留陈值
+          unregisterCustomProviderDef(id);
           logger.warn(`自定义渠道 ${id} 注册被拒：${registration.reason}——忽略该条；手编 settings.json 删该条即清`);
         }
       }

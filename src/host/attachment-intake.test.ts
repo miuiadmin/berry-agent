@@ -20,7 +20,13 @@ import { createAttachmentStore } from '../persist/index.js';
 import type { AttachmentStore } from '../persist/index.js';
 import { truncateContent } from '../session/budget.js';
 import type { ContentBlock } from '../session/event-data.js';
-import { fauxProvider } from '../llm/index.js';
+import {
+  createCustomChannelProvider,
+  createLlmRuntime,
+  createLlmService,
+  fauxProvider,
+  unregisterCustomProviderDef,
+} from '../llm/index.js';
 import type { Provider } from '../llm/index.js';
 
 import { createConversationStack } from './conversation-stack.js';
@@ -733,6 +739,77 @@ describe('webui 装配桥 submitPrompt images 接线（03 §10.4 ②→⑤ 全�
     } finally {
       mount.detach();
       await rt.shutdown();
+    }
+  });
+});
+
+/* ---------------- 2026-12-13 内置模型知识表批：图片能力门联动（04 §9 ⑥ item 7） ---------------- */
+
+describe('2026-12-13 图片能力门联动：自定义渠道知识表命中视觉模型放行、占位模型仍拒、inputByModel 纠偏生效', () => {
+  /** 1×1 合法 PNG 魔数+头（宽高 1×1，满足嗅探与尺寸帽） */
+  const TINY_PNG_B64 = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
+  ]).toString('base64');
+
+  it('知识表视觉模型（glm-5.4）放行、占位未知模型（acme-unknown）拒收、inputByModel 双向纠偏生效（修前红：工厂硬写死 input=["text"] 一律拒收）', () => {
+    const providerId = 'img-gate-gw';
+    const provider = createCustomChannelProvider(
+      providerId,
+      {
+        protocol: 'openai-completions',
+        baseUrl: 'https://gw.example.test/v1',
+        models: ['glm-5.4', 'acme-unknown', 'override-vision', 'override-text'],
+        inputByModel: {
+          'override-vision': ['image', 'text'],
+          'override-text': ['text'],
+        },
+      },
+      () => 'sk-test',
+    );
+    // 同通道对比：把原本知识表为视觉的 glm-5.4 用 inputByModel 显式压回 ['text']
+    const overrideTextProvider = createCustomChannelProvider(
+      'img-gate-override',
+      {
+        protocol: 'openai-completions',
+        baseUrl: 'https://gw.example.test/v1',
+        models: ['glm-5.4'],
+        inputByModel: { 'glm-5.4': ['text'] },
+      },
+      () => 'sk-test',
+    );
+    const runtime = createLlmRuntime({ providers: [provider, overrideTextProvider] });
+    const llm = createLlmService({ runtime, defaultModel: () => `${providerId}/glm-5.4` });
+    const store = createAttachmentStore(rigDir('img-gate-store-'));
+    const oneImage: readonly PasteImageInput[] = [{ mimeType: 'image/png', data: TINY_PNG_B64 }];
+    const admitFor = (spec: string) =>
+      admitPasteImages({
+        sessionId: 'sess-1',
+        images: oneImage,
+        store,
+        capability: {
+          modelOf: () => spec,
+          modelInfoOf: (id) => llm.getModel(id),
+        },
+      });
+    try {
+      // 1. 知识表命中的视觉模型 glm-5.4 → 放行（修前必红：工厂硬写死 ['text'] 拒收）
+      const okBlocks = admitFor(`${providerId}/glm-5.4`);
+      expect(okBlocks).toHaveLength(1);
+      expect(okBlocks[0]!.type).toBe('image-ref');
+
+      // 2. 未命中知识表的占位模型 acme-unknown → 仍拒收
+      expect(() => admitFor(`${providerId}/acme-unknown`)).toThrow(AttachmentIntakeRejectionError);
+
+      // 3. 未知模型经 inputByModel 声明视觉能力（倒序归一）→ 放行
+      const overrideOk = admitFor(`${providerId}/override-vision`);
+      expect(overrideOk).toHaveLength(1);
+
+      // 4. 知识表视觉模型经 inputByModel 显式压回纯文本 → 拒收（纠偏口双向生效）
+      expect(() => admitFor('img-gate-override/glm-5.4')).toThrow(AttachmentIntakeRejectionError);
+    } finally {
+      unregisterCustomProviderDef(providerId);
+      unregisterCustomProviderDef('img-gate-override');
     }
   });
 });
