@@ -3173,12 +3173,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /** 对称出屏：先置停再交驱动终退（在场副屏先收 + 模式串反序 + DECSTBM 复位 + raw 复原）+ 定时器与外显全收 */
   stop(): void {
     if (!this.running) return;
-    // 贴底设置面板在场时终退（2026-12-13 冷读第 2 轮清偿）：先收层并按常态几何落固定区——
-    // 终端滚动转录模式下面板遮住的已定稿末段只在回填环里，须随收层重写回屏；否则随后的
-    // 置停令已排帧作废，这段对话随 LEAVE_MAIN 后的 ED 0 清固定区一并消失在终端
+    // 贴底设置面板在场时终退（2026-12-13 冷读第 2 轮清偿 + 第 4 轮挂起闸补齐）：先收层并按常态
+    // 几何落固定区——终端滚动转录模式下面板遮住的已定稿末段只在回填环里，须随收层重写回屏；
+    // 否则随后的置停令已排帧作废，这段对话随 LEAVE_MAIN 后的 ED 0 清固定区一并消失在终端。
+    // 挂起态（副屏 / 外编 / ctrl+z 交出 shell）只置态收层，绝不向已交还终端写出内容帧
     if (this.pickerHandle !== null) {
       this.closePicker();
-      this.runInFrame(() => this.renderFixed());
+      if (!this.suspendedMain) this.runInFrame(() => this.renderFixed());
       this.pendingPanelPresent = false;
     }
     // 先置停再收副屏（挖掘 27 轮 [8]）：驱动 closeFull → resume 守卫即 skip，避免终退发出探测

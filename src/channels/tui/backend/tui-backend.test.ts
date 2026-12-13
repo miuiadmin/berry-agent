@@ -23068,7 +23068,7 @@ describe('五枚设置选择器统一为贴底设置面板：布局预算、双�
       expect(rebuilt.view.some((l) => l.includes('输入消息'))).toBe(true); // 固定区按常态几何补落位
     });
 
-    it('面板在场期过滤缩高（needFixed 脏位未落帧）即被权威重建抢先：同步预收敛新面板高度并落屏，零陈旧面板残留', async () => {
+    it('面板在场期过滤缩高（needFixed 脏位未落帧）即被权威重建抢先：权威重建同帧即预收敛新面板高度并落屏，零陈旧面板残留', async () => {
       const rig = makeInlineRig(56, 20);
       const { io, backend } = rig;
       for (let i = 0; i < 16; i++) backend.notify(`滤高锚-${String(i).padStart(2, '0')}`);
@@ -23080,8 +23080,17 @@ describe('五枚设置选择器统一为贴底设置面板：布局预算、双�
       // 按 '/' 开启搜索并过滤至唯一条目（仅置 needFixed，尚未 pump 落帧）
       io.emitInput('/n-14');
       const beforeRebuild = io.frames.length;
-      // 权威重建抢先：须按过滤后新高度预收敛并重画，不丢弃过滤态且全缓冲零重复
+      // 权威重建抢先：不等后续 touchFixed 帧（rig.pump 之前），含 3J 的权威重建帧自身就须按过滤后
+      // 新高度预收敛并重画（2J/3J 前零陈旧面板字节，该帧直接落出 n-14 且不含被过滤掉的 m-00）
       backend.rebindKeybindings();
+      const rebuildFramesImmediate = io.frames.slice(beforeRebuild);
+      const purgeFrame = rebuildFramesImmediate.find((f) => f.includes('\x1b[3J'));
+      expect(purgeFrame).toBeDefined();
+      expect(purgeFrame!.slice(0, purgeFrame!.indexOf('\x1b[3J'))).not.toContain('m-00');
+      const rebuiltImmediate = await replayFrames(rebuildFramesImmediate, 56, 20);
+      expect(rebuiltImmediate.view.some((l) => l.includes('n-14'))).toBe(true);
+      expect(rebuiltImmediate.view.some((l) => l.includes('m-00'))).toBe(false);
+      // 紧随 pump 后全缓冲零重复、过滤态保持
       rig.pump();
       const rebuilt = await replayFrames(io.frames.slice(beforeRebuild), 56, 20);
       for (let i = 0; i < 16; i++) {
@@ -23090,6 +23099,26 @@ describe('五枚设置选择器统一为贴底设置面板：布局预算、双�
       }
       expect(rebuilt.view.some((l) => l.includes('n-14'))).toBe(true);
       expect(rebuilt.view.some((l) => l.includes('m-00'))).toBe(false);
+    });
+
+    it('贴底设置面板在场期挂起（ctrl+z / 外编）后被 stop()：只置态收层，向已交还终端零内容帧写出（冷读第 4 轮修前红：无 suspendedMain 闸，向 shell 写出回填与固定区重画帧）', () => {
+      const rig = makeInlineRig(80, 24);
+      const { io, backend } = rig;
+      for (let i = 0; i < 12; i++) backend.notify(`停屏锚-${String(i).padStart(2, '0')}`);
+      rig.settle();
+
+      expect(backend.openModelPicker(MODELS_30, 'alpha/m-00', () => {})).toBe(true);
+      rig.pump();
+      backend.suspendMain('shell');
+      expect(backend.lifecycle).toBe('suspended');
+
+      const beforeStop = io.frames.length;
+      backend.stop();
+      const stopBytes = io.frames.slice(beforeStop).join('');
+      expect(stopBytes).not.toContain('停屏锚-'); // 不向 shell 回填转录
+      expect(stopBytes).not.toContain('输入消息'); // 不向 shell 重画编辑器
+      expect(stopBytes).not.toContain('切换模型'); // 不向 shell 重画面板
+      expect(stopBytes).not.toContain('\x1b[?2026h'); // 不发内容同步帧
     });
   });
 });

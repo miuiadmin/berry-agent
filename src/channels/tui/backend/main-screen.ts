@@ -883,7 +883,11 @@ export class MainScreen {
     let total = 0;
     for (let i = this.durableRing.length - 1; i >= 0; i--) {
       const entry = this.durableRing[i]!;
-      if (picked.length > 0 && total + entry.physical > rows - 1) break;
+      // 严格遵守累计物理高 ≤ rows − 1（满屏稳态「区底留空」、零触滚——2026-12-14 冷读第 4 轮清偿）：
+      // 环末单条多物理行超过 rows − 1 时不得免帽入选（收层前 row 0 已完整保留其末物理行、
+      // 前段已在 scrollback；强行整条重写会经尾随 LF 或 autowrap 越区底把前段二次推入 scrollback，
+      // 省略 LF 又会令 durableEndRow 停在区底致下笔覆写末物理行）
+      if (total + entry.physical > rows - 1) break;
       picked.push(entry);
       total += entry.physical;
     }

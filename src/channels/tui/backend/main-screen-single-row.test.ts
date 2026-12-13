@@ -450,6 +450,84 @@ describe('MainScreen 单行正文区——贴底设置面板占满外硬帽（07
     expect(view3[1]?.trim()).toBe(''); // 间隔行零污染
     expect(view3[2]).toBe('[tall18 r0]');
     expect(countOf(after3, 'KEEP-AT-R2')).toBe(1); // row 0 被覆写后归档副本仍在，零丢失零重复
+
+    // 4) 同上（rows === 1 常规单行滚动区），环末为 2 物理行不预折 URL（冷读第 4 轮补锁）：
+    //    验证 refillTranscript 确实经 terminalWrapTailRow 仅截末物理行原位重写（若退化为整行
+    //    last.text 写出，终端软折越入 row 1 污染间隔行且 row 0 误呈首段）
+    const rig4 = makeRig(ROWS);
+    rig4.screen.present(FULL_HISTORY);
+    rig4.screen.setFixed(fixedGrid('panel', PANEL_FIXED), { suppressGap: true });
+    const urlR2 = `https://example.test/${'w'.repeat(42)}-TAILR2`;
+    rig4.screen.appendTransient([urlR2]);
+    rig4.screen.setFixed(fixedGrid('tall18', ROWS - 2), { suppressGap: false });
+    const after4 = await bufferOf(rig4.io, ROWS);
+    const view4 = viewOf(after4, ROWS);
+    expect(view4[0]).toContain('-TAILR2');
+    expect(view4[0]).not.toContain('https://example.test/'); // row 0 仅呈末物理行片段
+    expect(view4[1]?.trim()).toBe(''); // 常规间隔行零软折越界污染
+    expect(view4[2]).toBe('[tall18 r0]');
+    expect(countOf(after4, 'https://example.test/')).toBe(1); // 首段只在 scrollback 中出现 1 次
+  });
+
+  it('多物理行环末条目收层至 2 行正文区（固定区 rows − 3）：refillTranscript 严格守 rows − 1 上限不重复推滚，且后续追加不覆写末段（冷读第 4 轮修前红：免帽入选带 LF 重写致 head/mid 二次入 scrollback）', async () => {
+    // 1) 单行正文区（面板占满外硬帽）驻留 2 物理行 URL → 收层至 2 行正文区（固定区 rows − 3 = 17）
+    const head2 = `https://head2.test/${'a'.repeat(37)}`; // 56 列恰满首物理行
+    const tail2 = 'TAIL-TWO-ROW';
+    const rig2 = makeRig(ROWS);
+    rig2.screen.present(FULL_HISTORY);
+    rig2.screen.setFixed(fixedGrid('panel', PANEL_FIXED), { suppressGap: true });
+    rig2.screen.appendTransient([head2 + tail2]);
+    rig2.screen.setFixed(fixedGrid('tall17', ROWS - 3), { suppressGap: false });
+    let lines2 = await bufferOf(rig2.io, ROWS);
+    let view2 = viewOf(lines2, ROWS);
+    expect(countOf(lines2, 'https://head2.test/')).toBe(1); // 首段绝不重复推入 scrollback
+    expect(countOf(lines2, tail2)).toBe(1);
+    expect(lines2.findIndex((l) => l.includes(tail2))).toBeGreaterThan(
+      lines2.findIndex((l) => l.includes('https://head2.test/')),
+    );
+    expect(view2[0]).toBe(tail2);
+    expect(view2[1]?.trim()).toBe(''); // 区底留空稳态保持
+    expect(view2[2]?.trim()).toBe(''); // 常规间隔行素空
+    expect(view2[3]).toBe('[tall17 r0]');
+    // 紧随追加新行落 row 1（不覆写 row 0 驻留的 tail2），触滚后全缓冲顺序与计数守恒
+    rig2.screen.appendTransient(['• 收层后新行']);
+    lines2 = await bufferOf(rig2.io, ROWS);
+    view2 = viewOf(lines2, ROWS);
+    expect(countOf(lines2, 'https://head2.test/')).toBe(1);
+    expect(countOf(lines2, tail2)).toBe(1);
+    expect(countOf(lines2, '收层后新行')).toBe(1);
+    expect(view2[0]).toContain('收层后新行');
+    expect(view2[2]?.trim()).toBe('');
+
+    // 2) 同上，3 物理行 URL（head + mid + tail）→ 全缓冲顺序 head → mid → tail 各恰 1 次
+    const head3 = `https://head3.test/${'b'.repeat(37)}`; // 56 列
+    const mid3 = 'MID3-'.padEnd(56, 'm'); // 56 列
+    const tail3 = 'TAIL-THREE-ROW';
+    const rig3 = makeRig(ROWS);
+    rig3.screen.present(FULL_HISTORY);
+    rig3.screen.setFixed(fixedGrid('panel', PANEL_FIXED), { suppressGap: true });
+    rig3.screen.appendTransient([head3 + mid3 + tail3]);
+    rig3.screen.setFixed(fixedGrid('tall17', ROWS - 3), { suppressGap: false });
+    const lines3 = await bufferOf(rig3.io, ROWS);
+    expect(countOf(lines3, 'https://head3.test/')).toBe(1);
+    expect(countOf(lines3, 'MID3-')).toBe(1);
+    expect(countOf(lines3, tail3)).toBe(1);
+    const iH = lines3.findIndex((l) => l.includes('https://head3.test/'));
+    const iM = lines3.findIndex((l) => l.includes('MID3-'));
+    const iT = lines3.findIndex((l) => l.includes(tail3));
+    expect(iH).toBeGreaterThanOrEqual(0);
+    expect(iM).toBeGreaterThan(iH);
+    expect(iT).toBeGreaterThan(iM);
+
+    // 3) 非单行 suppressGap 面板（fixed = 18、2 行正文区）在场期写 2 物理行 URL → 收层至常规 17 行固定区（同 2 行正文区）
+    const rigNonSingle = makeRig(ROWS);
+    rigNonSingle.screen.present(FULL_HISTORY);
+    rigNonSingle.screen.setFixed(fixedGrid('panel18', ROWS - 2), { suppressGap: true });
+    rigNonSingle.screen.appendTransient([head2 + tail2]);
+    rigNonSingle.screen.setFixed(fixedGrid('tall17', ROWS - 3), { suppressGap: false });
+    const linesNS = await bufferOf(rigNonSingle.io, ROWS);
+    expect(countOf(linesNS, 'https://head2.test/')).toBe(1);
+    expect(countOf(linesNS, tail2)).toBe(1);
   });
 
   it('单行正文区物理行超屏高（physical > rows）与未复位着色多物理行：前段全按序入 scrollback、末段完整驻留 row 0 且面板零污染', async () => {
