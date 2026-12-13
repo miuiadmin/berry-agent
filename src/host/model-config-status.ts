@@ -149,7 +149,8 @@ function resolutionVerdictWith(
   if (slash <= 0 || slash === spec.length - 1) return { resolvable: false };
   const provider = spec.slice(0, slash);
   const id = spec.slice(slash + 1);
-  const customEntry = projected[provider];
+  // 自有键守卫：projected 为普通对象，防 prototype 键（如 constructor / __proto__ / toString）误命中原型链抛 TypeError
+  const customEntry = Object.hasOwn(projected, provider) ? projected[provider] : undefined;
   const providerRegistered = builtinSet.has(provider) || customEntry !== undefined;
   const modelInCatalog = builtinSet.has(provider)
     ? runtime.models.getModel(provider, id) !== undefined
@@ -226,15 +227,17 @@ export function readModelConfigStatus(
     const modelsRaw =
       record !== undefined && Array.isArray(record['models']) ? (record['models'] as unknown[]) : undefined;
     const modelCount = modelsRaw !== undefined ? modelsRaw.filter((m) => typeof m === 'string').length : 0;
+    // 自有键守卫：projected 为普通对象，防手编 __proto__ / constructor / toString 等原型链键误判 registered 并传给 buildModelMetasOf 抛 TypeError
+    const projectedDef = Object.hasOwn(projected, id) ? projected[id] : undefined;
     const state: ModelConfigChannelRow['state'] = builtinSet.has(id)
       ? 'builtin-collision'
-      : projected[id] !== undefined
+      : projectedDef !== undefined
         ? 'registered'
         : 'dropped';
     // 2026-12-13 内置模型知识表批（04 §5 状态面扩展同步）：
     // state === 'registered' 按读侧投影 def.models 逐模型计算生效三项、来源与渠道级压制冲突；
     // dropped / builtin-collision 两类异常态渠道固定返回 [] 且不参与压制冲突提示与 nextSteps
-    const modelMetas = state === 'registered' ? buildModelMetasOf(projected[id]!) : [];
+    const modelMetas = state === 'registered' ? buildModelMetasOf(projectedDef!) : [];
     channels.push({
       id,
       protocol,

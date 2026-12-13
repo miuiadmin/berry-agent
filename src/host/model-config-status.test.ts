@@ -22,6 +22,7 @@ import { runCredentialsEntry } from './credentials-cmd.js';
 import { HOST_MIGRATION_TAIL } from './runtime.js';
 import {
   modelConfigStatusJson,
+  modelResolutionVerdict,
   readModelConfigStatus,
   renderModelConfigStatus,
   type ModelConfigStatus,
@@ -440,5 +441,61 @@ describe('2026-12-13 内置模型知识表批：modelMetas / knowledgeAsOf / 渠
     const rendered = renderModelConfigStatus(status).join('\n');
     expect(rendered).toContain('覆盖了内置知识表');
     expect(status.nextSteps.some((s) => s.includes('contextWindowByModel'))).toBe(true);
+  });
+
+  it('原型链键名防护（__proto__ / constructor / toString / valueOf）：丢弃渠道不崩且 state=dropped、modelMetas=[]；生效模型解析同防原型链键（冷读第 2 轮回归锁）', () => {
+    // 必须手写原始 JSON 文本（JSON.stringify({ __proto__: ... }) 不会写出 "__proto__" 自有键）
+    writeFileSync(
+      join(dir, 'settings.json'),
+      `{
+        "customProviders": {
+          "__proto__": {
+            "protocol": "openai-completions",
+            "baseUrl": "https://gw.example.test/v1",
+            "models": ["m1"]
+          },
+          "constructor": {
+            "protocol": "bad-proto",
+            "baseUrl": "https://gw.example.test/v1",
+            "models": ["m1"]
+          },
+          "toString": {
+            "protocol": "openai-completions",
+            "baseUrl": "https://gw.example.test/v1",
+            "models": ["m1"]
+          },
+          "valueOf": {
+            "protocol": "openai-completions",
+            "baseUrl": "https://gw.example.test/v1",
+            "models": ["m1"]
+          }
+        }
+      }`,
+    );
+
+    const statusDefaultEnv = readModelConfigStatus(dir, {}, 'default');
+    expect(statusDefaultEnv.channels.map((c) => c.id).sort()).toEqual([
+      '__proto__',
+      'constructor',
+      'toString',
+      'valueOf',
+    ]);
+    for (const key of ['__proto__', 'constructor', 'toString', 'valueOf']) {
+      const row = statusDefaultEnv.channels.find((c) => c.id === key);
+      expect(row).toBeDefined();
+      expect(row!.state).toBe('dropped');
+      expect(row!.modelMetas).toEqual([]);
+    }
+    // 人读与 JSON 序列化均不抛异常
+    expect(renderModelConfigStatus(statusDefaultEnv).join('\n')).toContain('读侧丢条');
+    expect(() => JSON.parse(modelConfigStatusJson(statusDefaultEnv))).not.toThrow();
+
+    // resolutionVerdictWith（L152）同防原型链键名（无对应自定义渠道时不误把 Object.prototype[provider] 当 CustomProviderDef）
+    const statusProtoEnv = readModelConfigStatus(dir, { BERRY_AGENT_MODEL: 'constructor/x' }, 'default');
+    expect(statusProtoEnv.effectiveModel.resolvable).toBe(false);
+    for (const spec of ['constructor/x', '__proto__/x', 'toString/x', 'valueOf/x']) {
+      const verdict = modelResolutionVerdict(dir, spec);
+      expect(verdict.resolvable).toBe(false);
+    }
   });
 });
