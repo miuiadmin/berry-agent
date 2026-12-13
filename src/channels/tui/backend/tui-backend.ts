@@ -6092,7 +6092,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
             snap.tailKind === 'thinking' &&
             snap.lastThinkingBlockIndex !== null &&
             !this.slotStreamTailHiddenLocked &&
-            !this.compactionHoldsTaskLine
+            !this.compactionHoldsTaskLine &&
+            this.taskLine.taskState === 'thinking'
           ) {
             const mirror = this.pacer.mirroredThinkingOf(snap.lastThinkingBlockIndex);
             const header = mirror !== null ? extractThinkingHead(mirror) : null;
@@ -6419,8 +6420,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     const suppressTaskLineWake = opts?.fromTick === true && taskState === 'idle';
     if (tail === 'thinking') {
       if (!holdsTaskLine && !suppressTaskLineWake && taskState !== 'thinking') {
-        // 交错重入思考且 R80 单调锁已生效时原子承接隐藏位，同步直出模式亦零 0↔1 中间帧翻转
+        // 交错重入思考且 R80 单调锁已生效时原子承接隐藏位，同步直出模式亦零 0↔1 中间帧翻转；
+        // enterThinking 会清零组件 thinkingHeader，对称复位 headSampler 防在屏缓存失步卡死兜底词
         this.taskLine.enterThinking(hideForStreamTail);
+        this.headSampler.reset();
       }
       const blockIndex = snap.lastThinkingBlockIndex;
       if (blockIndex !== this.thinkingHeaderBlockIndex) {
@@ -7884,9 +7887,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           } else if (this.clearJobsCursor()) {
             // 后台任务段光标态在场——escape 收光标即消费（清后态——丁 N-1 补 return 防止穿透）
             return;
-          } else if (!this.editor.isSearchingHistory() && (this.taskLine.isBusy || this.pendingMessageEnd !== null)) {
+          } else if (
+            !this.editor.isSearchingHistory() &&
+            (this.taskLine.isBusy || this.pendingMessageEnd !== null || this.pendingAgentEndCompleted !== null)
+          ) {
             this.flushPacerAndCompletePending(); // 通用排空（07 §4.1 L220 ④）：Esc 忙态打断先全排
             this.disarmBacktrack(); // 忙态 Esc = 打断（或重提）——prime 态解除
+            // 排空后若挂起的 agent_end(completed) 已将本轮自然落位归闲且无在场压缩，
+            // 仅消费本次按键，不再向已完成 run 误发中断或触发转向重提假提示（与 Ctrl+C 同律）
+            if (!this.taskLine.isBusy && !this.compactionRecords.has(this.sessionId)) return;
             const liveGroups = this.readQueueGroups();
             const hasSteer = liveGroups !== null && liveGroups.steer.length > 0;
             if (hasSteer && this.onInterruptAndResubmit !== undefined) {
@@ -7946,6 +7955,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     ) {
       if (this.pacer.inTailDrain || this.pendingMessageEnd !== null) {
         this.flushPacerAndCompletePending();
+        // 同步落帧将定稿行集与固定区布局送入 OwnedDriver，避免 handleTranscriptKey 读旧流式槽快照致翻页失效或跳锚
+        this.flush();
       }
       if (this.driver.handleTranscriptKey(ev)) {
         this.syncFooterHint();
@@ -8401,7 +8412,6 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.flushPacerAndCompletePending();
       this.transcript.toggleThinking();
       this.authoritativeRepaint();
-      this.touchFixed(); // 权威重画清了 needFixed——排空终态落位（goIdle / endStream / ✓ 用量）随帧落地
       return;
     }
     const wasEffective = this.effectiveThinkingExpanded();
@@ -8416,9 +8426,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (snap !== null && snap.releasedChanged) {
       this.syncReleasedStream(snap, now, { skipRender: true });
     }
-    const fixedDirty = this.needFixed || this.pacer.hasPendingWork;
     this.authoritativeRepaint();
-    if (fixedDirty) this.touchFixed(); // 权威重画清了 needFixed——同步口 / 排空对任务行活头或相位的更新随帧落地
   }
 
   /**
@@ -8569,6 +8577,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 通用排空（07 §4.1 L220 ④ & 义务 #6）：repaint 分支排空余队再权威重建（若由
     // completeMessageEndNow 的 R107 触发，pending 与队列均已先排空此处自然早退）
     this.flushPacerAndCompletePending();
+    // 排空或调用前（如 toggleThinking 同步口、短收尾 agent_end 落位、R107 路径）可能已置 needFixed：
+    // driver.repaint() 只重发既有固定区快照、不重绘固定区，须单源保留 fixedDirty 于重建后补 touchFixed()
+    const fixedDirty = this.needFixed;
     const rescued = this.collectAllTransients();
     this.transientLanded = rescued.length > 0;
     this.syncEmptyGuide();
@@ -8578,6 +8589,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.driver.repaint(this.rowsSource());
       this.replayTransients(rescued); // 重建后按到达序补吐（槽让位/现宽收口编舞单源）
     });
+    if (fixedDirty) this.touchFixed();
   }
 
   /**

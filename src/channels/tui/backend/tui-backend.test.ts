@@ -23757,4 +23757,253 @@ describe('流式节拍律批②（③S2：轨道 B 匀速放行 / R80 槽内单�
     expect(probe.lastTailKind).toBeNull();
     expect(probe.thinkingHeaderBlockIndex).toBeNull();
   });
+
+  it('【冷读 r3 回归锁·MF1】authoritativeRepaint 单源保留 fixedDirty：短收尾挂起 agent_end(completed) 时按 ctrl+x o 排空后「✓ 用量」落地且忙态转轮离场', () => {
+    const rig = makeInteractive({}, 24);
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+    const longBody = Array.from({ length: 40 }, (_, i) => `长正文行-${i}`).join('\n') + '\n';
+    emit(rig.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [{ type: 'text', text: longBody }],
+        timestamp: 1,
+      } as AgentMessage,
+    });
+    rig.pump();
+    // message_end 进入 200 ms 短收尾，随后 agent_end(completed) 挂起
+    emit(rig.backend, {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: longBody }],
+        usage: { input: 1200, output: 300, cacheRead: 0, cacheWrite: 0, totalTokens: 1500 },
+        stopReason: 'stop',
+        timestamp: 2,
+      } as AgentMessage,
+    });
+    emit(rig.backend, { type: 'agent_end', status: 'completed' });
+    rig.pump();
+
+    const probe = rig.backend as unknown as {
+      taskLine: { taskState: string };
+      pacer: { inTailDrain: boolean };
+    };
+    expect(probe.pacer.inTailDrain).toBe(true);
+    expect(probe.taskLine.taskState).not.toBe('idle');
+
+    // 用户在短收尾挂起态按 ctrl+x o（tools.toggle-expand → toggleToolCards → authoritativeRepaint）
+    rig.io.bytes = '';
+    rig.io.emitInput('\x18');
+    rig.io.emitInput('o');
+    rig.clock.advance(5);
+    expect(probe.taskLine.taskState).toBe('idle');
+    // 固定区须随帧落地：状态栏出现 ✓ 用量，而非被 authoritativeRepaint 吞掉 needFixed 令忙态转轮永久冻结
+    expect(stripAnsi(rig.io.bytes)).toContain('✓');
+    rig.backend.stop();
+  });
+
+  it('【冷读 r3 回归锁·MF2】owned 短收尾挂起态按 PgUp：先同步 flush 定稿行集再翻页，跨屏（新块未落视图→40 行定稿）可离底且超屏（旧块→60 行新正文）不跳锚', () => {
+    const zeroUsage = { input: 100, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 200 };
+    // 场景 A：60fps 帧窗内（lastFlushAt 刚落完前帧）40 行回复到达并经 message_end 进入短收尾，
+    // OwnedDriver 仍持旧的不足一屏视图（尚未 flush 新槽）：短收尾挂起态按 PgUp 须先同步 flush 把 40 行定稿送入 OwnedDriver 再翻页
+    const rigA = makeInteractive({ driver: ownedDriverFactory, fpsCap: 60 }, 24);
+    emit(rigA.backend, { type: 'agent_start' });
+    rigA.clock.advance(20); // 落完起跑帧（lastFlushAt = now），OwnedDriver 仍为空（不足一屏）
+    emit(rigA.backend, { type: 'message_start', role: 'assistant' });
+    const lines40 = Array.from({ length: 40 }, (_, i) => `跨屏定稿行-${String(i).padStart(2, '0')}`).join('\n') + '\n';
+    emit(rigA.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: { role: 'assistant', content: [{ type: 'text', text: lines40 }], timestamp: 1 } as AgentMessage,
+    });
+    emit(rigA.backend, {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: lines40 }],
+        usage: zeroUsage,
+        stopReason: 'stop',
+        timestamp: 2,
+      } as AgentMessage,
+    });
+    emit(rigA.backend, { type: 'agent_end', status: 'completed' });
+    const driverA = (rigA.backend as unknown as { driver: { transcriptInteraction: unknown } }).driver;
+    expect(driverA.transcriptInteraction).toBeNull();
+
+    // 帧窗内按 PgUp：若不先同步 flush()，OwnedDriver 仅见旧空视图导致 scrollBy 返 false、翻页彻底失效
+    rigA.io.emitInput('\x1b[5~');
+    expect(driverA.transcriptInteraction).not.toBeNull();
+    rigA.clock.advance(40);
+    // 帧落地后依然保持离底，不被延迟帧拉回底
+    expect(driverA.transcriptInteraction).not.toBeNull();
+    rigA.backend.stop();
+
+    // 场景 B：已有 25 行前置历史（durable 消息，超一屏）落地 OwnedDriver，帧窗内新到 60 行回复进短收尾；
+    // 按 PgUp 须先同步 flush 把 60 行定稿送入 OwnedDriver，从新 60 行底端上翻一页（落第 25–45 行区间）而非按旧 25 行历史跳回旧历史行 00
+    const rigB = makeInteractive({ driver: ownedDriverFactory, fpsCap: 60 }, 24);
+    const hist25 = Array.from({ length: 25 }, (_, i) => `前置历史-${String(i).padStart(2, '0')}`).join('\n');
+    emit(rigB.backend, {
+      type: 'message_end',
+      message: { role: 'user', content: hist25, timestamp: 0 } as AgentMessage,
+    });
+    rigB.clock.advance(20); // 25 行前置历史落入 OwnedDriver（lastFlushAt = now）
+    emit(rigB.backend, { type: 'agent_start' });
+    emit(rigB.backend, { type: 'message_start', role: 'assistant' });
+    const lines60 = Array.from({ length: 60 }, (_, i) => `超屏定稿行-${String(i).padStart(2, '0')}`).join('\n') + '\n';
+    emit(rigB.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: { role: 'assistant', content: [{ type: 'text', text: lines60 }], timestamp: 1 } as AgentMessage,
+    });
+    emit(rigB.backend, {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: lines60 }],
+        usage: zeroUsage,
+        stopReason: 'stop',
+        timestamp: 2,
+      } as AgentMessage,
+    });
+    // 帧窗内按 PgUp
+    rigB.io.bytes = '';
+    rigB.io.emitInput('\x1b[5~');
+    rigB.clock.advance(40);
+    const screenB = stripAnsi(rigB.io.bytes);
+    const driverB = (rigB.backend as unknown as { driver: { transcriptInteraction: unknown } }).driver;
+    expect(driverB.transcriptInteraction).not.toBeNull();
+    // 从最新 60 行底端上翻一页应停在「超屏定稿行-35」附近，绝不应因读旧快照跳锚回「前置历史-00」
+    expect(screenB).not.toContain('前置历史-00');
+    expect(screenB).toContain('超屏定稿行-35');
+    rigB.backend.stop();
+  });
+
+  it('【冷读 r3 回归锁·MF3】并发压缩收态后展开思考活头不因 headSampler 缓存失步永久卡死「思考中」', () => {
+    const rig = makeInteractive({ sessionId: SESSION }, 24);
+    (rig.backend as unknown as { toggleThinking(): void }).toggleThinking(); // 展开思考
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+    const baseThinking = '**计划方案**\n' + Array.from({ length: 24 }, (_, i) => `思考步骤 ${i}`).join('\n') + '\n';
+    emit(rig.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: baseThinking }],
+        timestamp: 1,
+      } as AgentMessage,
+    });
+    rig.clock.advance(32); // 首拍放行 1 行，entered = true、活头确立「计划方案」、队列仍积压 20 余行
+    const probe = rig.backend as unknown as {
+      taskLine: { taskState: string; thinkingHeader: string | null };
+    };
+    expect(probe.taskLine.taskState).toBe('thinking');
+    expect(probe.taskLine.thinkingHeader).toBe('计划方案');
+
+    // 并发压缩入场并收态：settleCompactionPresentation 调 goIdle → headSampler.reset → enterWorking
+    emit(rig.backend, {
+      type: 'compaction_progress',
+      stage: 'planning',
+      startedAt: rig.clock.now(),
+    } as unknown as AgentEvent);
+    rig.backend.applyCompactionEndMirror(SESSION, 'aborted');
+    expect(probe.taskLine.taskState).toBe('working');
+    expect(probe.taskLine.thinkingHeader).toBeNull();
+
+    // 在下一拍 tick 前到达新思考增量（仅入队、releasedChanged = false）：不得在 working 态预填 headSampler.shown
+    emit(rig.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: baseThinking + '追加思考行\n' }],
+        timestamp: 2,
+      } as AgentMessage,
+    });
+    // 下一拍 tick 放行思考行进入 syncReleasedStream → enterThinking(false) + headSampler.reset → 活头即刻领沿恢复「计划方案」
+    rig.clock.advance(32);
+    expect(probe.taskLine.taskState).toBe('thinking');
+    expect(probe.taskLine.thinkingHeader).toBe('计划方案');
+    rig.clock.advance(320);
+    expect(probe.taskLine.thinkingHeader).toBe('计划方案');
+    rig.backend.stop();
+  });
+
+  it('【冷读 r3 回归锁·minor1】短收尾挂起 agent_end(completed) 时按 Esc：排空自然归闲后不误发 onInterrupt 或 onInterruptAndResubmit', () => {
+    const zeroUsage = { input: 100, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 200 };
+    const longBody = Array.from({ length: 40 }, (_, i) => `收尾行-${i}`).join('\n') + '\n';
+    // 子场景 A：无 steer 队列 → Esc 只排空归闲，不向已完成 run 多发 onInterrupt
+    const rigA = makeInteractive({}, 24);
+    emit(rigA.backend, { type: 'agent_start' });
+    emit(rigA.backend, { type: 'message_start', role: 'assistant' });
+    emit(rigA.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: { role: 'assistant', content: [{ type: 'text', text: longBody }], timestamp: 1 } as AgentMessage,
+    });
+    rigA.pump();
+    emit(rigA.backend, {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: longBody }],
+        usage: zeroUsage,
+        stopReason: 'stop',
+        timestamp: 2,
+      } as AgentMessage,
+    });
+    emit(rigA.backend, { type: 'agent_end', status: 'completed' });
+    rigA.pump();
+
+    rigA.io.emitInput('\x1b');
+    escapePump(rigA.clock);
+    expect(rigA.calls.interrupted).toEqual([]);
+    rigA.backend.stop();
+
+    // 子场景 B：有 steer 队列 + onInterruptAndResubmit → 排空归闲后不误调重提、不弹假提示、不残留 resubmitHintActive
+    let resubmitCalls = 0;
+    const rigB = makeInteractive(
+      {
+        queueGroupedFor: () => ({ steer: ['转向消息'], queued: [] }),
+        onInterruptAndResubmit: () => {
+          resubmitCalls += 1;
+          return true;
+        },
+      },
+      24,
+    );
+    emit(rigB.backend, { type: 'agent_start' });
+    emit(rigB.backend, { type: 'message_start', role: 'assistant' });
+    emit(rigB.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: { role: 'assistant', content: [{ type: 'text', text: longBody }], timestamp: 1 } as AgentMessage,
+    });
+    rigB.pump();
+    emit(rigB.backend, {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: longBody }],
+        usage: zeroUsage,
+        stopReason: 'stop',
+        timestamp: 2,
+      } as AgentMessage,
+    });
+    emit(rigB.backend, { type: 'agent_end', status: 'completed' });
+    rigB.pump();
+
+    rigB.io.bytes = '';
+    rigB.io.emitInput('\x1b');
+    escapePump(rigB.clock);
+    const probeB = rigB.backend as unknown as { resubmitHintActive: boolean };
+    expect(resubmitCalls).toBe(0);
+    expect(rigB.calls.interrupted).toEqual([]);
+    expect(probeB.resubmitHintActive).toBe(false);
+    expect(stripAnsi(rigB.io.bytes)).not.toContain('已中断当前回复');
+    rigB.backend.stop();
+  });
 });

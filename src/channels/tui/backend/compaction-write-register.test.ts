@@ -495,9 +495,9 @@ describe('态⑤ 写位闭集锁（07 篇 L271 批注 ⑩(h)）', () => {
         }
       }
       expect(constructionCount).toBe(1);
-      // 引用形总计 63（改写位调用 33 / 观测读取 24〔含 tick 活头冲出门控 taskState 观测〕/ 配置·推帧·落位 5 / 回调 1）
+      // 引用形总计 65（改写位调用 33 / 观测读取 26〔含 tick 与 onEnvelope 活头门控 taskState 及 Esc 排空后 isBusy 观测〕/ 配置·推帧·落位 5 / 回调 1）
       const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
-      expect(total).toBe(63);
+      expect(total).toBe(65);
       let rewrite = 0;
       let observe = 0;
       let other = 0;
@@ -509,10 +509,10 @@ describe('态⑤ 写位闭集锁（07 篇 L271 批注 ⑩(h)）', () => {
         else if (kind === 'callback') callback += count;
         else other += count;
       }
-      expect({ rewrite, observe, other, callback }).toEqual({ rewrite: 33, observe: 24, other: 5, callback: 1 });
+      expect({ rewrite, observe, other, callback }).toEqual({ rewrite: 33, observe: 26, other: 5, callback: 1 });
       // 逐员关键读数（漂移先在此定位）
-      expect(counts['taskState']).toBe(10);
-      expect(counts['isBusy']).toBe(9);
+      expect(counts['taskState']).toBe(11);
+      expect(counts['isBusy']).toBe(10);
       expect(counts['setCompactionProgress']).toBe(4);
       expect(counts['enterWorking']).toBe(6);
       expect(counts['errorReason']).toBe(1);
