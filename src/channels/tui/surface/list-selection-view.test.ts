@@ -2272,4 +2272,62 @@ describe('设置选择器贴底化批：整表超 9 项去编号律 / 窄窗描�
     // 内行帽 8 缺省值不变（R168——其余四枚设置选择器维持）
     expect(DEFAULT_MAX_VISIBLE_ROWS).toBe(8);
   });
+
+  it('setMaxVisibleRows 帽增大时窗顶回拉：选中末项（窗停尾段）后帽 8 → 16，量高与实显行数实际扩为 16；null 全显窗顶归零（冷读第 1 轮清偿）', () => {
+    const v = new ListSelectionView({ items: items(30) });
+    const base = v.measure(60); // 缺省 8 行帽 + 指示位 2
+    v.handleEvent(key('end')); // 选中末项 opt-29 → 窗顶停在 22、实显末尾 8 条
+    const tail = renderView(v, 60).lines.filter((line) => line.includes('opt-'));
+    expect(tail).toHaveLength(8);
+    expect(tail[0]).toContain('opt-22');
+    expect(tail.at(-1)).toContain('opt-29');
+    // 帽 8 → 16（终端 20 行 → 45 行的 /model 行帽重算）：窗顶回拉至 len − 帽，尾段 16 条实显
+    v.setMaxVisibleRows(16);
+    expect(v.measure(60)).toBe(base + 8); // 修前：窗顶不回拉、行高仍按末尾 8 条计
+    const grown = renderView(v, 60).lines;
+    const shown = grown.filter((line) => line.includes('opt-'));
+    expect(shown).toHaveLength(16); // 修前：仍只有末尾 8 条、上方照挂「↑ 22 更多」
+    expect(shown[0]).toContain('opt-14');
+    expect(shown.at(-1)).toContain('opt-29');
+    expect(v.selectedIndex).toBe(29);
+    expect(grown.some((line) => line.includes('↑') && line.includes('14'))).toBe(true);
+    // null = 不设帽 → 窗顶归零、30 条全显
+    v.setMaxVisibleRows(null);
+    expect(v.measure(60)).toBe(base + 22 - 2);
+    const all = renderView(v, 60).lines.filter((line) => line.includes('opt-'));
+    expect(all).toHaveLength(30);
+    expect(all[0]).toContain('opt-0');
+  });
+
+  it('measureFooterRows：底部说明行集 + 键位提示行按同宽实算（selectedBelowWhenNarrow 命中随宽翻转，与落位页脚同一账）', () => {
+    const v = new ListSelectionView({
+      items: [
+        { name: 'very-long-entry-name-that-forces-narrow', description: '条目说明文字' },
+        { name: 'short', description: '短说明' },
+      ],
+      footerHint: FOOTER,
+      footerNote: '视图级说明',
+      descriptionLayout: { selectedBelowWhenNarrow: 24 },
+    });
+    // 60 列：描述余宽 < 24 → 所选条目描述落底部说明位，与视图说明上下叠放（2 行）+ 键位提示 1 行
+    expect(v.measureFooterRows(60)).toBe(3);
+    const narrow = renderView(v, 60).lines;
+    expect(narrow.slice(-3)[0]).toContain('条目说明文字');
+    expect(narrow.slice(-3)[1]).toContain('视图级说明');
+    expect(narrow.slice(-3)[2]).toContain('选定');
+    // 100 列：描述回行内 → 仅视图说明 1 行 + 键位提示 1 行
+    expect(v.measureFooterRows(100)).toBe(2);
+    const wide = renderView(v, 100).lines;
+    expect(wide.slice(-2)[0]).toContain('视图级说明');
+    expect(wide.slice(-2)[1]).toContain('选定');
+    expect(wide.slice(0, -2).some((line) => line.includes('条目说明文字'))).toBe(true);
+    // 视图说明缺席时只剩所选条目描述（窄）/ 零说明行（宽）
+    const bare = new ListSelectionView({
+      items: [{ name: 'very-long-entry-name-that-forces-narrow', description: '条目说明文字' }],
+      footerHint: FOOTER,
+      descriptionLayout: { selectedBelowWhenNarrow: 24 },
+    });
+    expect(bare.measureFooterRows(60)).toBe(2);
+    expect(bare.measureFooterRows(100)).toBe(1);
+  });
 });

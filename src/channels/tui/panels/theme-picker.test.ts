@@ -202,6 +202,43 @@ describe('ThemePicker sideContent diff + 角色样例即时预览（R171 / 07 �
     expect(shortWide.lines.some((l) => l.includes('次要信息示例'))).toBe(false);
   });
 
+  it('宽屏并排态页脚按同宽实算：100 列长名自定义主题命中 SelectedBelowWhenNarrow{24} 时说明行计入量高，右侧 8 行 diff + 5 行角色样例完整呈现无死白（冷读第 1 轮清偿）', () => {
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const entries: readonly ThemePickEntry[] = [
+      { name: 'auto', detail: '跟随终端明暗（自动检测）', broken: false, isCustom: false },
+      { name: 'dark', detail: '内置暗色', broken: false, isCustom: false },
+      { name: 'light', detail: '内置亮色', broken: false, isCustom: false },
+      // 展示名「catppuccin-mocha (自定义)」占 25 列——100 列并排态下列表宽 49、描述余宽 20 < 24
+      { name: 'catppuccin-mocha', detail: '柔和暗色系自定义主题', broken: false, isCustom: true },
+    ];
+    // 平面布局（无 surface inset）与面板面（上下各 1 行 inset）两档同锁
+    for (const theme of [undefined, tc]) {
+      const { picker } = makePicker({
+        entries,
+        current: 'catppuccin-mocha',
+        onCopy: vi.fn(),
+        ...(theme !== undefined ? { theme } : {}),
+      });
+      const { grid, lines } = dumpLines(picker, 100);
+      // 所选条目描述落底部说明位、紧贴键位提示行之上；键位提示行之下只剩面板下 inset
+      const descIdx = lines.findIndex((l) => l.trimStart().startsWith('柔和暗色系自定义主题'));
+      const hintIdx = lines.findIndex((l) => l.includes('enter 选定'));
+      expect(descIdx).toBeGreaterThan(0);
+      expect(hintIdx).toBe(descIdx + 1);
+      expect(lines.slice(hintIdx + 1).every((l) => l.trim() === '')).toBe(true);
+      // 右侧并排栏自标签行起到说明行之前逐行有内容：1 标签 + 8 diff + 5 角色样例 = 14 行无死白
+      //（修前量高少算 1 行说明位 → 角色样例整块丢弃、并排栏下段 4 行死白）
+      const labelIdx = lines.findIndex((l) => l.includes('预览'));
+      expect(descIdx - labelIdx).toBe(14);
+      // 并排栏左缘 = 第 51 列（100 列 − 两侧间隙 2 后对半：侧栏宽 47 / 49）
+      const side = lines.slice(labelIdx, descIdx).map((_l, i) => readRow(grid, labelIdx + i, 49, 51));
+      side.forEach((line, i) => expect(line, `右侧并排栏第 ${i + 1} 行`).not.toBe(''));
+      expect(side.slice(1, 9).filter((l) => /^\d+\s+[-+ ]/.test(l))).toHaveLength(8);
+      const roleAnchors = ['帮我把这段代码重构一下', '改动 3 处', '"berry-agent"', '已完成', '次要信息示例'];
+      side.slice(9).forEach((line, i) => expect(line).toContain(roleAnchors[i]!));
+    }
+  });
+
   it('光标移动样例色与标签随在选条目即时换色（含自定义 overlay、auto / 坏文件诚实缺席）', () => {
     const overlay = { accent: { r: 9, g: 8, b: 7 } };
     const entries: readonly ThemePickEntry[] = [

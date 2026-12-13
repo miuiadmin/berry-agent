@@ -416,6 +416,26 @@ describe('ModelPicker 贴底设置面板新契约（2026-12-13 设置选择器�
     expect(rows20).toHaveLength(8);
   });
 
+  it('在场期 resize 增高时窗顶回拉：选中末项（窗停尾段）后由 20 行增至 45 行，量高与实显条目由 8 实扩至 16（冷读第 1 轮清偿）', () => {
+    const rowRe = /── |alpha\/m-\d+|beta\/n-\d+/;
+    const { picker, onSelect } = makePicker({ entries: MANY_24, current: 'alpha/m-0', viewportRows: 20 });
+    picker.handleEvent(k('end')); // 选中末项 beta/n-11 → 窗顶停在尾段、8 行帽下实显末尾 8 条
+    const h20 = picker.measure(80);
+    const tail = dumpLines(picker, 80).lines.filter((l) => rowRe.test(l));
+    expect(tail).toHaveLength(8);
+    expect(tail.at(-1)).toContain('beta/n-11');
+    // 终端 20 行 → 45 行：行帽 8 → 16，窗顶回拉至 len − 帽——尾段 16 条实显（修前仍只画末尾 8 条）
+    picker.setViewportRows(45);
+    expect(picker.measure(80) - h20).toBe(8); // 修前：量高按旧窗 8 条计、增量为 0
+    const grown = dumpLines(picker, 80).lines.filter((l) => rowRe.test(l));
+    expect(grown).toHaveLength(16);
+    expect(grown.at(-1)).toContain('beta/n-11');
+    expect(grown.some((l) => l.includes('alpha/m-9'))).toBe(true);
+    // 回拉窗顶不动选中：末项仍为选中行，Enter 选定即它
+    picker.handleEvent(k('enter'));
+    expect(onSelect).toHaveBeenCalledWith('beta/n-11');
+  });
+
   it('超过 9 项整表去编号、不留编号槽宽且数字直达 1–9 关闭；≤ 9 项维持编号直达', () => {
     const { picker, onSelect } = makePicker({ entries: MANY_24, current: 'alpha/m-0', viewportRows: 30 });
     const { lines } = dumpLines(picker, 80);

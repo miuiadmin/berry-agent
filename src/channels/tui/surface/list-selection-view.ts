@@ -1044,7 +1044,26 @@ export class ListSelectionView implements SurfaceView {
     if (next === this.maxVisibleRows) return;
     this.maxVisibleRows = next;
     this.renderedItems = 0;
-    this.ensureVisible(this.visibleLength(), this.scrollWindow(this.visibleLength()));
+    const len = this.visibleLength();
+    const visible = this.scrollWindow(len);
+    // 帽增大时窗顶先回拉（2026-12-13 冷读第 1 轮清偿）：`ensureVisible` 只保证选中行
+    // 落窗内、从不回拉——选中停在列表尾段（窗顶停在旧帽的末尾窗）时终端增高令行帽
+    // 8 → 16，窗顶不回拉则实显仍只有旧帽的尾段条目、上方照挂「↑ N 更多」，行帽随
+    // 终端高度动态扩容形同失效；`null`（不设帽）同路——窗顶归零全显
+    this.scrollTop = Math.min(this.scrollTop, Math.max(0, len - visible));
+    this.ensureVisible(len, visible);
+  }
+
+  /**
+   * 页脚占行数只读量（2026-12-13 冷读第 1 轮清偿）：底部说明行集（视图 `footerNote`
+   * 折行 + `selectedBelowWhenNarrow` 命中时所选条目描述折行）+ 键位提示行数——与
+   * `measure` / `render` 同一 `frame` 账。供带并排侧栏的宿主视图（`ThemePicker`
+   * 宽屏并排态）按同一宽算「侧栏共享内容区 = 总高 − 页脚」的扣减位：`measure` 既有
+   * 「并排侧栏不计高」契约不变，侧栏量高由宿主自取。
+   */
+  measureFooterRows(width: number): number {
+    const f = this.frame(width);
+    return f.noteLines.length + f.hintHeight;
   }
 
   /** 取最近一次接受的行（父视图重建时续接——`take_last_selected_index` 对位） */

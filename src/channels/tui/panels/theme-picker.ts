@@ -520,7 +520,10 @@ export class ThemePicker implements SurfaceView {
     const sideHeight = this.widePreview.measure();
     if (sideHeight === 0) return base;
     const insetRows = this.hasPanelSurface ? 2 : 0;
-    const footerRows = 1;
+    // 页脚两位按同宽实算（2026-12-13 冷读第 1 轮清偿）：`SelectedBelowWhenNarrow{24}` 命中时
+    // 所选条目描述落底部说明位、与键位提示行上下叠放——页脚 ≥ 2 行；修前硬编码 1 行致量高
+    // 少算，侧栏共享内容区被扣掉说明行、角色样例 5 行因余高不足整块丢弃留死白
+    const footerRows = this.list.measureFooterRows(width);
     const sideWanted = insetRows + footerRows + sideHeight;
     const wanted = Math.max(base, sideWanted);
     return this.maxHeight === null ? wanted : Math.min(this.maxHeight, wanted);
