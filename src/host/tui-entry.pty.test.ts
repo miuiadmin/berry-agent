@@ -1958,12 +1958,13 @@ const TRACK_B_LINES = Array.from(
 function trackBEntryScript(): string {
   const usage = '{ input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 }';
   const fastText = `${TRACK_B_LINES.join('\n')}\n`;
-  const interleaveThinking2 = [
-    '**二阶段复核（一）**\n持续核对交错思考窗口内任务行单调隐藏与滚动区几何一致性，确保长思考流跨越多个渲染帧。',
-    '**二阶段复核（二）**\n逐项校验折叠思考标签切回进行态后的驻留窗节奏，以及本轮计数读数跨 300 ms 窗口后的平稳刷新。',
-    '**二阶段复核（三）**\n确认前段已落屏正文在交错思考重入期间零重排、零闪烁，任务行隐藏单调锁在整槽生命周期内不回弹。',
-    '**二阶段复核（四）**\n核对多行长思考结束后切入第二段正文时的源序衔接、短收尾时限与终态全缓冲零丢行零重影。',
-  ].join('\n');
+  // 12 段各异长思考（约 720 字，500 tok/s 下持续约 1.4 s，稳跨多个 300 ms 折叠标签采样窗），
+  // 确保 #I01# 与 #I02# 之间在轨道 A+C 零变更零写出节制下仍稳定产生多帧交错思考更新（CI 共享机零竞窗）
+  const interleaveThinking2 = Array.from(
+    { length: 12 },
+    (_, idx) =>
+      `**二阶段复核（第 ${idx + 1} 节）**\n持续核对交错思考窗口第 ${idx + 1} 步的任务行单调隐藏与滚动区几何一致性，验证跨越多个 300 ms 驻留窗时任务行绝不复现。`,
+  ).join('\n');
   return [
     `const root = process.argv[2];`,
     `const { runTuiEntry } = await import(root + '/src/host/tui-entry.ts');`,
