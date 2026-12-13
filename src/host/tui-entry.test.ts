@@ -64,7 +64,7 @@ import { SessionLog } from '../session/index.js';
 import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
 import type { ApprovalSettledNotice } from '../conversation/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
-import { fauxProvider, unregisterCustomProviderDef } from '../llm/index.js';
+import { fauxProvider, modelMetaSourceOf, unregisterCustomProviderDef } from '../llm/index.js';
 import type { Provider } from '../llm/index.js';
 import { Persistence, resolveDatabasePathIn } from '../persist/index.js';
 
@@ -3498,6 +3498,52 @@ describe('/setup 配置向导装配（ob-3——07 §4.1 定形注 + 连通验�
     await nextFrame('向导已退出'); // 首问 esc → 中止（保存前零改动）
     io.send('\x04');
     expect(await entry).toBe(0);
+  });
+
+  // 宿主侧撞名防护第二道（tui-entry.ts 向导活注册 !registration.ok 回撤——04 §9 ⑥ 2026-12-13 批注，冷读第 2 轮回归锁）：
+  // faux-entry 为注入 provider id（非内置保留字，工厂侧第一道不拦截）；向导保存触发活注册被拒时，
+  // 宿主侧须同步回撤工厂侧表 channelDefs 与溯源侧表，防残留占位溯源污染同名插件模型 m1
+  it('向导活注册撞注入 provider id（faux-entry）被拒时回撤工厂侧表与溯源侧表（冷读第 2 轮回归锁）', async () => {
+    const dataDir = rigDir('tui-setup-collide-rollback-data-');
+    const ws = rigDir('tui-setup-collide-rollback-ws-');
+    const { entry, io } = await rigEntry(dataDir, ws, {
+      env: { FAUX_ENTRY_API_KEY: 'ready-key' },
+    });
+    try {
+      io.send('/setup\r');
+      await until(() => io.output.includes('选择模型渠道'));
+      io.send('\x1b[B\r'); // + 新建自定义渠道
+      await until(() => io.output.includes('渠道 id'));
+      io.send('faux-entry\r'); // 撞注入 provider id（非内置保留字——放行到保存后由 stack 拒注）
+      io.send('\r'); // 协议缺省首项
+      io.send('https://gw-collide.example.test/v1\r'); // Base URL
+      io.send('\r'); // API key 留空
+      io.send('\r'); // 模型清单来源：表单后再选
+      io.send('\r'); // 名称留空
+      io.send('\r'); // 上下文窗口留空
+      io.send('\r'); // 输出上限留空
+      await until(() => io.output.includes('› 保存'));
+      io.send('\r'); // 提交 → 模型清单步
+      await until(() => io.output.includes('· 模型清单'));
+      io.send('\x1b[B\r'); // 手动填写（↓ 兼解 R94 同键守卫）
+      await until(() => io.output.includes('· 模型 id（逗号分隔）'));
+      io.send('m1, hijack-model\r'); // 含与注入本体同名的 m1 与新 id hijack-model
+      await until(() => io.output.includes('添加自定义请求头？'));
+      io.send('n');
+      await until(() => io.output.includes('保存自定义渠道 faux-entry？'));
+      io.send('y');
+      // 活注册被拒（跳过切模型与探针问句）直达收尾 outro
+      await until(() => stripAnsi(io.output).includes('注册被拒'));
+      // 宿主侧回撤断定：被拒渠道不得在溯源侧表留脏项（删去 tui-entry.ts 的 unregisterCustomProviderDef 回撤必红）
+      expect(modelMetaSourceOf('faux-entry', 'm1')).toBeUndefined();
+      expect(modelMetaSourceOf('faux-entry', 'hijack-model')).toBeUndefined();
+      io.send('\r'); // outro 收屏
+      await until(() => io.output.includes('\x1b[?1049l'));
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      unregisterCustomProviderDef('faux-entry');
+    }
   });
 
   // #2 后半（major）：保存腿写侧合并基必须取原始文件（readRawCustomProviders

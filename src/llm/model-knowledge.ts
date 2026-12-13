@@ -549,7 +549,7 @@ export function resolveCustomModelMeta(def: CustomModelMetaDeclarations, modelId
 
   // 未经用户显式声明（落第 ③–⑦ 阶）的输出上限按生效 contextWindow 封顶，守住 maxTokens <= contextWindow 不变量：
   // - out === null 的分层占位（32,768 / 8,192）对小窗口行（如 phi-4-reasoning-vision-15b 16,384、olmo-2 4,096）不越窗；
-  // - ctx === null 落 128,000 占位而 out 已知大于 128,000 时（如 ernie-light-dt-1.0 131,072）不越窗，若用户声明更大窗口则如实保留；
+  // - 未来表内若存在 ctx === null 落 128,000 占位而 out > 128,000 的行，或用户显式声明更小 contextWindow 且未声明 maxTokens 时，同律不越窗（用户声明更大窗口则如实保留）；
   // - 第 ⑤ 阶内嵌窗口词（如 kimi-k3-256k / glm-5.4-8k / minimax-m4-16k）同律不越内嵌窗；
   // - 用户显式声明的 maxTokens / maxTokensByModel（①/② 阶）保持原值不动。
   const maxTokens =

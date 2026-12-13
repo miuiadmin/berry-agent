@@ -84,7 +84,12 @@ import { ansiColor } from '../channels/engine/index.js';
 import { LiveTranscript, renderBlockStyledLines, type TranscriptBlock } from '../channels/tui/backend/transcript.js';
 import type { GoalService } from '../../plugins/goal/index.js';
 import type { JobRegistry } from '../../plugins/subagent/index.js';
-import { fauxProvider } from '../llm/index.js';
+import {
+  customThinkingBudgetsFor,
+  fauxProvider,
+  modelMetaSourceOf,
+  unregisterCustomProviderDef,
+} from '../llm/index.js';
 // pi-ai 1.0 起 TranscriptContext 不再携带独立 systemPrompt 字段（normalizeContext
 // 折叠进 messages 头部 system message）——外发提示词面改经包公开 helper 提取
 import { getCurrentSystemPrompt } from '@earendil-works/pi-ai';
@@ -3800,6 +3805,8 @@ describe('自定义渠道 env 豁免快照过滤（R-1 评审修复役——修�
             protocol: 'openai-completions',
             baseUrl: 'https://gw.example.test/v1',
             models: ['hijack-model'],
+            // 显式声明 thinkingBudgets，确保 customThinkingBudgetsFor('plug-x') 断言非空洞（若未回撤 channelDefs 必非 undefined）
+            thinkingBudgets: { high: 16_384 },
           },
         },
       }),
@@ -3824,7 +3831,12 @@ describe('自定义渠道 env 豁免快照过滤（R-1 评审修复役——修�
       const models = asm.stack.llmRuntime.listModels('plug-x');
       expect(models.some((m) => m.id === 'plug-model')).toBe(true); // 注入本体在册
       expect(models.some((m) => m.id === 'hijack-model')).toBe(false); // 撞名条拒注
+      // 面三（宿主侧撞名防护第二道——04 §9 ⑥ 2026-12-13 批注，冷读第 2 轮回归锁）：
+      // plug-x 非内置保留字，工厂侧第一道不拦截；!registration.ok 时宿主侧须回撤工厂侧表 channelDefs 与溯源侧表
+      expect(modelMetaSourceOf('plug-x', 'hijack-model')).toBeUndefined();
+      expect(customThinkingBudgetsFor('plug-x')).toBeUndefined();
     } finally {
+      unregisterCustomProviderDef('plug-x');
       await asm.runtime.shutdown();
     }
   });
