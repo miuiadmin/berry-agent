@@ -1090,9 +1090,9 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
       await waitForStartup(session.name);
       sendLiteral(session.name, '/tui');
       sendKey(session.name, 'Enter');
-      // inline 1049 承载：提示只落选择器帧内（标题下）——notify 行须待收层复起才补吐，故 inline 不发（真终端可见性判据）
+      // inline 贴底设置面板承载：提示只落选择器帧内（标题下）——零 1049、零 notify warn
       await waitForScreen(
-        '/tui 副屏进屏（标题 + 帧内提示行 + 保守沿用 scrollback (current)）',
+        '/tui 贴底面板进屏（标题 + 帧内提示行 + 保守沿用 scrollback (current)）',
         STEP_TIMEOUT_MS,
         session.name,
         (lines) =>
@@ -1100,8 +1100,9 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
           lines.some((line) => line.includes('当前标注可能已过期，本次选定不会保存')) &&
           lines.some((line) => line.includes('scrollback (current)')) &&
           lines.some((line) => line.includes('重启后生效；启动旗标仍优先')) &&
-          !lines.some((line) => line.includes('⚠')), // 选择器帧内无 notify 行形
+          !lines.some((line) => line.includes('⚠') && line.includes('当前标注可能已过期')),
       );
+      expect(alternateOn(session.name)).toBe('0'); // 贴底面板零 1049 切屏
       sendKey(session.name, 'q');
       await waitForScreen(
         '/tui 收屏回主屏（标题消失 + footer 复在场）',
@@ -1318,6 +1319,221 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
       // （壳层 printf 落盘——优雅退出序走完非 kill 形）
       await waitForSessionGone(session.name);
       expect(await readExitCode(session)).toBe('0');
+    },
+    90_000,
+  );
+});
+
+/* ---------------- 2026-12-13 设置选择器贴底化批——真终端实拍锁（100×30 与 56×20、双模式） ---------------- */
+
+/**
+ * 启动带合成多渠道模型的 TUI 会话（用于 `/model` 真终端实拍锁：零真实凭证、零联网；
+ * 通过 `OPENAI_API_KEY` + `ANTHROPIC_API_KEY` 伪造值触发内建多渠道目录 > 20 个模型，
+ * 验证行帽动态重算、超 9 项去编号空槽、窄窗描述折底与 `s 仅本会话` 保留、面板锚底、
+ * 上方对话可见与 inline 滚动缓冲保留）。
+ */
+function startMultiModelSession(mode: 'inline' | 'owned', width: number, height: number): TmuxSession {
+  const name = `${SOCK}-picker-${mode}-${width}x${height}-${++sessionCounter}`;
+  const dataDir = makeTmpDir(`tui-tmux-picker-${mode}-data-`);
+  const wsDir = makeTmpDir(`tui-tmux-picker-${mode}-ws-`);
+  const exitFile = join(makeTmpDir('tui-tmux-picker-meta-'), 'exit-code');
+  const envPrefix =
+    `cd '${wsDir}' && env -u COLORTERM -u BERRY_AGENT_DB_PATH -u BERRY_AGENT_TUI_FULLSCREEN_TRANSCRIPT ` +
+    `BERRY_AGENT_DATA_DIR='${dataDir}' BERRY_AGENT_LOG_LEVEL=silent BERRY_AGENT_MODEL='openai/gpt-4o' ` +
+    `BERRY_AGENT_SKIP_UPDATE_CHECK=1 OPENAI_API_KEY='fake-e2e-openai' ANTHROPIC_API_KEY='fake-e2e-anthropic' ` +
+    `TERM=xterm-256color `;
+  let command: string;
+  if (mode === 'owned') {
+    const scriptPath = join(makeTmpDir('tui-tmux-picker-script-'), 'owned-entry.mts');
+    writeFileSync(scriptPath, OWNED_TMUX_SCRIPT);
+    command =
+      `${envPrefix}'${process.execPath}' --import '${TSX_LOADER}' '${scriptPath}' '${REPO_ROOT}'; ` +
+      `printf %s "$?" > '${exitFile}'; sleep 90`;
+  } else {
+    command = `${envPrefix}'${process.execPath}' '${TSX_CLI}' '${MAIN_TS}'; printf %s "$?" > '${exitFile}'`;
+  }
+  const created = tmux(['new-session', '-d', '-x', String(width), '-y', String(height), '-s', name, command]);
+  if (created.status !== 0) {
+    throw new Error(`tmux new-session（picker ${mode}）失败（status=${created.status}）：${created.stderr ?? ''}`);
+  }
+  if (serverPid === undefined) serverPid = captureServerPid(name);
+  liveSessions.push(name);
+  return { name, dataDir, wsDir, exitFile };
+}
+
+describe('贴底设置面板真终端实拍锁（100×30 与 56×20、inline 与 owned——07 篇 L220 ⑦）', () => {
+  it.skipIf(!hasUsableTmux())(
+    'inline 模式 100×30 与 56×20：/model 贴底锚定、对话与头卡可见、零 1049、超 9 项无编号槽、关闭后滚动缓冲保留',
+    async () => {
+      const session = startMultiModelSession('inline', 100, 30);
+      await waitForStartup(session.name);
+      // 先向对话流写一枚瞬时回执锚（`/rename` 回执不入 durable 块，若关闭 /model 误发 `\x1b[3J` 会永久消失），
+      // 再发多条 `/pwd` 将锚行推入 tmux 原生 scrollback（且留最后一条 `/pwd` 在可视正文区作对话可见锚）
+      sendLiteral(session.name, '/rename PICKER-SCROLLBACK-ANCHOR');
+      sendKey(session.name, 'Enter');
+      await waitForScreen('rename 锚行落屏', STEP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((line) => line.includes('PICKER-SCROLLBACK-ANCHOR')),
+      );
+      for (let i = 0; i < 24; i += 1) {
+        sendLiteral(session.name, '/pwd');
+        sendKey(session.name, 'Enter');
+        await sleep(80);
+      }
+      await waitForScreen('锚行已推入原生滚动缓冲', STEP_TIMEOUT_MS, session.name, (lines) => {
+        const visible = lines.join('\n');
+        return (
+          visible.includes('tui-tmux-picker-inline-ws-') &&
+          !visible.includes('PICKER-SCROLLBACK-ANCHOR') &&
+          captureWithHistory(session.name).includes('PICKER-SCROLLBACK-ANCHOR')
+        );
+      });
+
+      // 1) 100×30 打开 /model：主屏原地贴底（alternate_on=0），面板锚底、上方对话可见、无编号槽、>8 行可见
+      sendLiteral(session.name, '/model');
+      sendKey(session.name, 'Enter');
+      await waitForScreen(
+        'inline 100×30 /model 贴底呈现',
+        STEP_TIMEOUT_MS,
+        session.name,
+        (lines) =>
+          lines.some((line) => line.includes('切换模型')) &&
+          lines.some((line) => line.includes('openai/gpt-4o (current)')) &&
+          lines.some((line) => line.includes('s 仅本会话')),
+      );
+      expect(alternateOn(session.name)).toBe('0'); // 绝不切 1049 备用屏
+      const wideLines = captureLines(session.name);
+      const wideTitleRow = wideLines.findIndex((line) => line.includes('切换模型'));
+      const wideFooterRow = wideLines.findIndex((line) => line.includes('工作区写'));
+      // 面板锚底（非屏顶 row 0），状态行在最底行，无下半屏死黑
+      expect(wideTitleRow).toBeGreaterThan(2);
+      expect(wideFooterRow).toBe(29);
+      // 面板上方仍可见对话/头卡内容
+      const aboveWide = wideLines.slice(0, wideTitleRow).join('\n');
+      expect(aboveWide).toMatch(/>_ berry-agent|tui-tmux-picker-inline-ws-/);
+      // 30 行终端：行帽 = floor(30×0.4) = 12 → 可见条目行（含分组头）> 8，且超过 9 项无数字编号
+      const wideItemRows = wideLines
+        .slice(wideTitleRow, wideFooterRow)
+        .filter((line) => /openai\/|anthropic\/|── /.test(line));
+      expect(wideItemRows.length).toBeGreaterThan(8);
+      expect(wideItemRows.some((line) => /^\s*[› ]\s*\d+\./.test(line))).toBe(false);
+
+      // 2) Esc 关闭 /model（未 resize）：回到主输入框，且启动前滚动缓冲锚行完整保留（零 3J 清缓冲）
+      sendKey(session.name, 'Escape');
+      await waitForScreen(
+        'inline 100×30 /model 收层回主输入框',
+        ESC_DISMISS_TIMEOUT_MS,
+        session.name,
+        (lines) => !lines.some((line) => line.includes('切换模型')) && lines.some(isComposerLine),
+      );
+      expect(alternateOn(session.name)).toBe('0');
+      expect(captureWithHistory(session.name)).toContain('PICKER-SCROLLBACK-ANCHOR');
+
+      // 3) 缩窗至 56×20 再开 /model：窄窗描述折至下方说明位且与 notice 并显、页脚保住 s 仅本会话、零 1049
+      const resized = tmux(['resize-window', '-t', session.name, '-x', '56', '-y', '20']);
+      expect(resized.status).toBe(0);
+      await waitForScreen(
+        'inline 缩窗至 56×20 就绪',
+        STEP_TIMEOUT_MS,
+        session.name,
+        (lines) => lines.length === 21, // capture-pane 末带换行 → 20 行 + 尾空串
+      );
+      await sleep(300); // 越过 75ms resize 权威重建窗
+      sendLiteral(session.name, '/model');
+      sendKey(session.name, 'Enter');
+      await waitForScreen(
+        'inline 56×20 /model 窄矮屏呈现',
+        STEP_TIMEOUT_MS,
+        session.name,
+        (lines) =>
+          lines.length === 21 &&
+          lines.some((line) => line.includes('切换模型')) &&
+          lines.some((line) => line.includes('s 仅本会话')),
+      );
+      expect(alternateOn(session.name)).toBe('0');
+      const narrowLines = captureLines(session.name);
+      const narrowText = narrowLines.join('\n');
+      expect(narrowText).toContain('128K 上下文'); // 窄窗描述不消失（折底并显）
+      expect(narrowText).toContain('仅显示已配置渠道的模型'); // 视图 footerNote 不被覆盖
+      expect(narrowText).toContain('s 仅本会话'); // 关键次要动作不被截掉
+      expect(narrowLines[19] ?? '').toMatch(/Auto|工作区写/); // 底栏仍在屏底（行 20）
+      sendKey(session.name, 'Escape');
+      await waitForScreen(
+        'inline 56×20 /model 收层回主输入框',
+        ESC_DISMISS_TIMEOUT_MS,
+        session.name,
+        (lines) => !lines.some((line) => line.includes('切换模型')) && lines.some(isComposerLine),
+      );
+      expect(alternateOn(session.name)).toBe('0');
+    },
+    90_000,
+  );
+
+  it.skipIf(!hasUsableTmux())(
+    'owned 模式 100×30 与 56×20：/model 贴底锚定、转录可见、56×20 解除 ownedCap 二次夹紧且窄窗描述与 s 仅本会话齐全',
+    async () => {
+      const session = startMultiModelSession('owned', 100, 30);
+      await waitForStartup(session.name);
+      sendLiteral(session.name, '/pwd');
+      sendKey(session.name, 'Enter');
+      await waitForScreen('owned /pwd 回执落屏', STEP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((line) => line.includes('tui-tmux-picker-owned-ws-')),
+      );
+
+      // 1) 100×30 打开 /model：贴底替换 composer、上方转录可见、可见行 > 8
+      sendLiteral(session.name, '/model');
+      sendKey(session.name, 'Enter');
+      await waitForScreen(
+        'owned 100×30 /model 贴底呈现',
+        STEP_TIMEOUT_MS,
+        session.name,
+        (lines) =>
+          lines.some((line) => line.includes('切换模型')) &&
+          lines.some((line) => line.includes('openai/gpt-4o (current)')) &&
+          lines.some((line) => line.includes('s 仅本会话')),
+      );
+      expect(alternateOn(session.name)).toBe('1');
+      const wideLines = captureLines(session.name);
+      const wideTitleRow = wideLines.findIndex((line) => line.includes('切换模型'));
+      const wideFooterRow = wideLines.findIndex((line) => line.includes('工作区写'));
+      expect(wideTitleRow).toBeGreaterThan(2);
+      expect(wideFooterRow).toBe(29);
+      const aboveWide = wideLines.slice(0, wideTitleRow).join('\n');
+      expect(aboveWide).toMatch(/>_ berry-agent|tui-tmux-picker-owned-ws-/);
+      const wideItemRows = wideLines
+        .slice(wideTitleRow, wideFooterRow)
+        .filter((line) => /openai\/|anthropic\/|── /.test(line));
+      expect(wideItemRows.length).toBeGreaterThan(8);
+      expect(wideItemRows.some((line) => /^\s*[› ]\s*\d+\./.test(line))).toBe(false);
+
+      // 2) 缩窗至 56×20：ownedCap(13) 二次夹紧已解除，可见条目行 > 3（告别旧 3 行窥孔），窄窗描述 + note + s 仅本会话齐全
+      const resized = tmux(['resize-window', '-t', session.name, '-x', '56', '-y', '20']);
+      expect(resized.status).toBe(0);
+      await waitForScreen(
+        'owned 56×20 /model 窄矮屏收敛',
+        STEP_TIMEOUT_MS,
+        session.name,
+        (lines) =>
+          lines.length === 21 &&
+          lines.some((line) => line.includes('切换模型')) &&
+          lines.some((line) => line.includes('s 仅本会话')),
+      );
+      const narrowLines = captureLines(session.name);
+      const narrowTitleRow = narrowLines.findIndex((line) => line.includes('切换模型'));
+      const narrowItemRows = narrowLines.slice(narrowTitleRow).filter((line) => /openai\/|anthropic\/|── /.test(line));
+      expect(narrowItemRows.length).toBeGreaterThan(3); // 解除 ownedCap 二次夹紧（修前 56×20 仅余 3 行）
+      const narrowText = narrowLines.join('\n');
+      expect(narrowText).toContain('128K 上下文');
+      expect(narrowText).toContain('仅显示已配置渠道的模型');
+      expect(narrowText).toContain('s 仅本会话');
+
+      // 3) Esc 关闭 /model → 主输入框复现
+      sendKey(session.name, 'Escape');
+      await waitForScreen(
+        'owned /model 收层回主输入框',
+        ESC_DISMISS_TIMEOUT_MS,
+        session.name,
+        (lines) => !lines.some((line) => line.includes('切换模型')) && lines.some(isComposerLine),
+      );
     },
     90_000,
   );
