@@ -5086,3 +5086,56 @@ describe('轨道 A 折叠思考标签采样预览位（流式节拍律批①—�
     expect(t.slotSettleFlipped).toBe(false);
   });
 });
+
+describe('LiveTranscript 轨道 B 节拍写入面（isThinkingExpanded & applyPacedStreamingUpdate）', () => {
+  it('【修前红】isThinkingExpanded 只读观测随 toggleThinking 同步翻转', () => {
+    const t = new LiveTranscript();
+    expect(t.isThinkingExpanded).toBe(false);
+    t.toggleThinking();
+    expect(t.isThinkingExpanded).toBe(true);
+    t.toggleThinking();
+    expect(t.isThinkingExpanded).toBe(false);
+  });
+
+  it('【修前红】applyPacedStreamingUpdate：thinkingSettled 按已放行面控制冻结面、thinkingSettledAt 取上游钟戳（义务 #4）、无槽自动开槽（R134）', () => {
+    const slotOf = (tr: LiveTranscript): Extract<TranscriptBlock, { kind: 'streaming' }> => {
+      const last = tr.snapshot.at(-1);
+      if (last === undefined || last.kind !== 'streaming') throw new Error('expected streaming slot');
+      return last;
+    };
+    let clock = 1000;
+    const t = new LiveTranscript({ now: () => clock });
+    // 未显式 message_start —— R134 自动开槽
+    t.applyPacedStreamingUpdate({
+      text: '',
+      thinking: '思1\n思2\n',
+      thinkingSettled: false,
+      thinkingStartAt: 100,
+      thinkingSettledAt: 250, // 上游虽已切正文，但放行面未到
+    });
+    expect(t.isSlotOpen).toBe(true);
+    expect(t.slotSettleFlipped).toBe(false);
+    expect(slotOf(t).thinkingSettled).toBe(false);
+    expect(stableSlotLineCount(slotOf(t), 60, false)).toBe(0); // 冻结面前缀连续律：未 settled 恒 0
+
+    // 墙钟已过 5000 ms，放行面推进到正文，settled 翻真，但定稿钟戳须取上游 250（非当前钟 5000）
+    clock = 5000;
+    t.applyPacedStreamingUpdate({
+      text: '正文第一行\n',
+      thinking: '思1\n思2\n',
+      thinkingSettled: true,
+      thinkingStartAt: 100,
+      thinkingSettledAt: 250,
+    });
+    expect(t.slotSettleFlipped).toBe(true);
+    expect(slotOf(t).thinkingSettled).toBe(true);
+    expect(slotOf(t).thinkingStartAt).toBe(100);
+    expect(slotOf(t).thinkingSettledAt).toBe(250);
+    expect(stableSlotLineCount(slotOf(t), 60, false)).toBeGreaterThan(0);
+
+    // message_end 摘槽：定稿 thinking 块时长取上游钟差 250 - 100 = 150 ms（不含放行延迟）
+    apply(t, { type: 'message_end', message: assistantMsg('正文第一行\n', [], '思1\n思2\n') });
+    const thinkingBlock = t.snapshot.find((b) => b.kind === 'thinking');
+    expect(thinkingBlock?.kind === 'thinking' ? thinkingBlock.durationMs : null).toBe(150);
+  });
+});

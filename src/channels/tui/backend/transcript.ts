@@ -68,6 +68,7 @@ import {
   type StyleRun,
   type StyledLine,
 } from './ansi-rows.js';
+import { thinkingSettledBeforeText } from './stream-pacer.js';
 import { MarkdownDoc, type RowsSource } from '../markdown/markdown.js';
 import { processLinkContext, type LinkRenderContext } from '../markdown/link-display.js';
 import { renderThinkingStyledLines, thinkingPreviewFor, type ThinkingView } from '../blocks/thinking.js';
@@ -2100,33 +2101,13 @@ function joinThinkingBlocks(blocks: readonly { type: string; thinking?: string }
   return parts.join('\n\n');
 }
 
-/**
- * 思考已定判据（批 10i）：末思考块先于末文本块（文本已起且其后无思考）。
- * 纯思考期（无文本块）恒未定——标签字数逐帧变。判据非单调（思考/文本交错
- * 形：后到思考使 settled 翻回 false）——settled true 只是「此刻无后到思考」
- * 的观察、非终态承诺（「此后思考文不再变」前提被交错形证伪——2026-09-15
- * 挂账解挂批勘正：原句「冻结面收缩、正确性不破」与码行为不符，冻结账不清
- * 时陈旧字数永久呈现），已冻思考行随之变不稳内容、由 main-screen 冻结账
- * 让位重算兜底。
- */
-function thinkingSettledBeforeText(content: readonly { type: string }[]): boolean {
-  let lastText = -1;
-  let lastThinking = -1;
-  for (let i = 0; i < content.length; i++) {
-    const type = content[i]!.type;
-    if (type === 'text') lastText = i;
-    else if (type === 'thinking') lastThinking = i;
-  }
-  return lastThinking !== -1 && lastText > lastThinking;
-}
-
 /** 思考文抽取（宽面消息守卫归一——非 assistant/自定义角色返 ''） */
 function thinkingOf(message: AgentMessage): string {
   if (!isStandardMessage(message) || message.role !== 'assistant') return '';
   return joinThinkingBlocks(message.content);
 }
 
-/** 思考已定判据的宽面守卫形（同上——非 assistant 恒未定） */
+/** 思考已定判据的宽面守卫形（单源复调 stream-pacer.ts thinkingSettledBeforeText——非 assistant 恒未定） */
 function thinkingSettledOf(message: AgentMessage): boolean {
   if (!isStandardMessage(message) || message.role !== 'assistant') return false;
   return thinkingSettledBeforeText(message.content);
@@ -2707,6 +2688,11 @@ export class LiveTranscript {
     return this.settleFlipped;
   }
 
+  /** 思考块会话级展开态只读观测（07 篇 L220 ② 有效思考展开态布尔并集真源之一） */
+  get isThinkingExpanded(): boolean {
+    return this.thinkingExpanded;
+  }
+
   /** 思考块会话级开关（批 10i ctrl+t → Wave 8 R154 起缺省 leader 和弦 ctrl+x t——翻转 + 已落账块改写，呈现侧 repaint 收口） */
   toggleThinking(): void {
     this.thinkingExpanded = !this.thinkingExpanded;
@@ -3225,6 +3211,54 @@ export class LiveTranscript {
   /** 槽是否在场（R80 / R134 观测面） */
   get isSlotOpen(): boolean {
     return this.slotOpen;
+  }
+
+  /**
+   * 轨道 B 节拍写入面（流式节拍律批②——07 §4.1 L220 ② & 义务 #4 / #5）：
+   * 承接 StreamPacer 已放行面更新——`thinkingSettled` 读已放行块序列（控制冻结面连续律），
+   * `thinkingStartAt` / `thinkingSettledAt` 取上游切换钟戳（定稿思考时长不含放行延迟）。
+   * 保留 R134 无槽自动开槽与 R109 首次非空可见内容前收口探索组窗不变量；与直调 applyEvent
+   * 的既有单测路径并存互补。
+   */
+  applyPacedStreamingUpdate(state: {
+    readonly text: string;
+    readonly thinking: string;
+    readonly thinkingSettled: boolean;
+    readonly thinkingStartAt: number | null;
+    readonly thinkingSettledAt: number | null;
+  }): void {
+    this.settleFlipped = false;
+    if (!this.slotOpen) this.openStreamingSlot();
+    if ((state.text !== '' || state.thinking !== '') && this.groupWindow.length > 0) {
+      const lastBlock = this.blocks[this.blocks.length - 1];
+      const tail = lastBlock?.kind === 'streaming' ? this.blocks.pop() : undefined;
+      this.flushGroupWindow(this.blocks);
+      if (tail !== undefined) this.blocks.push(tail);
+    }
+    const slot = this.blocks[this.blocks.length - 1];
+    if (slot === undefined || slot.kind !== 'streaming') return;
+    if (state.text !== slot.text) slot.doc?.update(state.text);
+    if (slot.thinkingExpanded && state.thinking !== slot.thinking) {
+      slot.thinkingDoc?.update(state.thinking);
+    }
+    const startAt = slot.thinkingStartAt ?? state.thinkingStartAt ?? (state.thinking !== '' ? this.now() : null);
+    const settledNow = state.thinkingSettled;
+    this.settleFlipped = settledNow && !slot.thinkingSettled;
+    let settledAt = slot.thinkingSettledAt;
+    if (this.settleFlipped) {
+      const rawSettledAt = state.thinkingSettledAt ?? this.now();
+      settledAt = startAt !== null ? Math.max(startAt, rawSettledAt) : rawSettledAt;
+    } else if (settledNow && state.thinkingSettledAt !== null && settledAt === null) {
+      settledAt = startAt !== null ? Math.max(startAt, state.thinkingSettledAt) : state.thinkingSettledAt;
+    }
+    this.blocks[this.blocks.length - 1] = {
+      ...slot,
+      text: state.text,
+      thinking: state.thinking,
+      thinkingSettled: settledNow,
+      thinkingStartAt: startAt,
+      thinkingSettledAt: settledAt,
+    };
   }
 
   /**
