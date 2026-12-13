@@ -490,16 +490,17 @@ function applyInputByModelPrune(def: CustomProviderDef): {
   readonly def: CustomProviderDef;
   readonly dropped: ReturnType<typeof pruneInputByModel>['dropped'];
 } {
-  if (def.inputByModel === undefined) return { def, dropped: [] };
-  const pruned = pruneInputByModel(def.inputByModel, def.models);
-  if (Object.keys(pruned.kept).length === 0 && pruned.dropped.length === 0) return { def, dropped: [] };
-  const { inputByModel: _droppedTable, ...rest } = def;
-  // 渠道级 input 同步归一（合法值必过 customInputProblem——此处仅整序，产出新数组）
-  const normalizedInput = def.input !== undefined ? { input: normalizeCustomInput(def.input) } : {};
-  const kept =
-    Object.keys(pruned.kept).length > 0
-      ? { ...rest, ...normalizedInput, inputByModel: pruned.kept }
-      : { ...rest, ...normalizedInput };
+  // 渠道级 input 一律产出规范序副本（['image', 'text'] → ['text', 'image']），
+  // 无论 inputByModel 缺席、显式空表 {} 或零丢弃均不得跳过顺序归一
+  const baseDef: CustomProviderDef = def.input !== undefined ? { ...def, input: normalizeCustomInput(def.input) } : def;
+  if (baseDef.inputByModel === undefined) return { def: baseDef, dropped: [] };
+  const pruned = pruneInputByModel(baseDef.inputByModel, baseDef.models);
+  // 显式空表 {} 维持「无操作」键存留语义（新空对象副本）
+  if (Object.keys(pruned.kept).length === 0 && pruned.dropped.length === 0) {
+    return { def: { ...baseDef, inputByModel: {} }, dropped: [] };
+  }
+  const { inputByModel: _droppedTable, ...rest } = baseDef;
+  const kept: CustomProviderDef = Object.keys(pruned.kept).length > 0 ? { ...rest, inputByModel: pruned.kept } : rest;
   return { def: kept, dropped: pruned.dropped };
 }
 

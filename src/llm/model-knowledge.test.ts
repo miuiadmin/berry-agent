@@ -20,10 +20,10 @@ import {
 } from './model-knowledge.js';
 import { KNOWLEDGE_ROWS } from './model-knowledge.data.js';
 
-describe('内置模型知识表：数据不变量锁', () => {
-  it('每行字段形合法、id 小写去重唯一、不同行经 canon 与预处理折叠后零碰撞、asOf 符合 YYYY-MM-DD', () => {
+describe('内置模型知识表：数据不变量锁（04 §9 ⑥ v2.8.10）', () => {
+  it('行数与 id 数钉死（213 行 / 378 id）、ctx >= 4,096、out >= 1,024、out <= ctx、id 小写去重唯一、不同行折叠零碰撞、asOf 符合 YYYY-MM-DD', () => {
     expect(KNOWLEDGE_AS_OF).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(KNOWLEDGE_ROWS.length).toBeGreaterThan(0);
+    expect(KNOWLEDGE_ROWS).toHaveLength(213);
 
     const exactSeen = new Map<string, number>();
     const canonSeen = new Map<string, number>();
@@ -38,12 +38,15 @@ describe('内置模型知识表：数据不变量锁', () => {
       expect(row.asOf, `row#${i} asOf`).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       expect(row.src.trim().length, `row#${i} src 非空`).toBeGreaterThan(0);
 
+      // v2.8.10：ctx 下界 4,096（现行表最小值 allenai/olmo-2-0325-32b-instruct = 4,096），
+      // 与第 ⑤ 阶内嵌窗口词下界护栏 8,192 目的不同；数据锁只校验，不为过锁改官方核实值
       if (row.ctx !== null) {
-        expect(Number.isSafeInteger(row.ctx) && row.ctx > 0, `row#${i} ctx 正整数`).toBe(true);
+        expect(Number.isSafeInteger(row.ctx) && row.ctx >= 4_096, `row#${i} (${row.ids[0]}) ctx >= 4096`).toBe(true);
       }
       if (row.out !== null) {
-        expect(Number.isSafeInteger(row.out) && row.out >= 1_024, `row#${i} out >= 1024`).toBe(true);
+        expect(Number.isSafeInteger(row.out) && row.out >= 1_024, `row#${i} (${row.ids[0]}) out >= 1024`).toBe(true);
       }
+      // v2.8.10：允许 out === ctx（如实保留官方上限等于整窗的 12 行），严禁 out > ctx
       if (row.ctx !== null && row.out !== null) {
         expect(row.out, `row#${i} (${row.ids[0]}) out <= ctx`).toBeLessThanOrEqual(row.ctx);
       }
@@ -73,6 +76,8 @@ describe('内置模型知识表：数据不变量锁', () => {
         }
       }
     }
+
+    expect(exactSeen.size).toBe(378);
   });
 });
 
@@ -483,5 +488,20 @@ describe('官方真值锁（04 §9 ⑥ item 7）', () => {
     const cyber = resolveCustomModelMeta({}, 'gpt-5.6-cyber');
     expect(cyber.contextWindow).toBe(400_000);
     expect(cyber.sources.contextWindow).toBe('catalog-exact');
+
+    // v2.8.10 多档输出取较小档（qwen4-max：思考 262,144 / 非思考 131,072 → 131,072）
+    const qwen4Max = resolveCustomModelMeta({}, 'qwen4-max');
+    expect(qwen4Max.contextWindow).toBe(1_000_000);
+    expect(qwen4Max.maxTokens).toBe(131_072);
+    expect(qwen4Max.input).toEqual(['text', 'image']);
+    expect(qwen4Max.sources.maxTokens).toBe('catalog-exact');
+
+    // 快照参数差异不被逐层剥离抹平：gpt-4o-2024-05-13 (4,096) vs gpt-4o (16,384)
+    const gpt4oMay = resolveCustomModelMeta({}, 'openai/gpt-4o-2024-05-13:free');
+    expect(gpt4oMay.maxTokens).toBe(4_096);
+    expect(gpt4oMay.sources.maxTokens).toBe('catalog-normalized');
+    const gpt4oBase = resolveCustomModelMeta({}, 'gpt-4o');
+    expect(gpt4oBase.maxTokens).toBe(16_384);
+    expect(gpt4oBase.sources.maxTokens).toBe('catalog-exact');
   });
 });

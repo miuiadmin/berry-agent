@@ -58,6 +58,7 @@ import {
   mergeDiscoveredModels,
   MIN_DECLARED_CONTEXT_WINDOW,
   MIN_DECLARED_MAX_TOKENS,
+  normalizeCustomInput,
   pruneInputByModel,
   resolveCustomModelMeta,
   type ModelInputModality,
@@ -1285,7 +1286,7 @@ function buildDraft(
       ...(byMaxTokens !== undefined ? { maxTokensByModel: byMaxTokens } : {}),
       // 输入模态两键透传（2026-12-13 内置模型知识表批——04 §9 ⑥ 同日批注：向导不新增输入项，
       // 渠道级 input 与覆盖表 inputByModel 供手编 settings.json，编辑保存必透传防丢键）
-      ...(existing?.def.input !== undefined ? { input: existing.def.input } : {}),
+      ...(existing?.def.input !== undefined ? { input: normalizeCustomInput(existing.def.input) } : {}),
       ...(byInput !== undefined ? { inputByModel: byInput } : {}),
     },
     apiKey: values.apiKey,
@@ -1298,10 +1299,10 @@ function buildDraft(
 /**
  * 草稿模型清单的知识表命中 / 估算汇总（2026-12-13 内置模型知识表批——07 §4.1 向导条 ③）：
  * 调 llm 域无状态导出 `resolveCustomModelMeta` 按当前所选未落盘草稿模型清单逐模型解析，
- * 按三项参数各自独立计数——`known` = 该项溯源非 `'placeholder'`（知识表 / id 内嵌窗口 /
- * 家族规则命中，含用户按模型声明）；`estimated` = 该项溯源为 `'placeholder'`（走估算）。
- * 渠道级声明对全部模型同值、不区分模型，故计数时**剥离渠道级声明**只看按模型声明与
- * 知识表——否则渠道级一填即「全部命中」，回执失去信息量。
+ * 按三项参数各自独立计数，严格划分三互斥桶（`known + estimated + overrides === def.models.length`）：
+ * - `'user-model'` 归按模型单独声明（由 `overridesNote` 另行呈现，不重复计入知识表命中）；
+ * - `'catalog-exact' | 'catalog-normalized' | 'id-window' | 'family'` 计入 `known`（知识表匹配）；
+ * - `'placeholder'` 计入 `estimated`（估算）。
  */
 function draftMetaTally(
   def: CustomProviderDef,
@@ -1321,9 +1322,9 @@ function draftMetaTally(
   for (const modelId of def.models) {
     const meta = resolveCustomModelMeta(channelLevelStripped, modelId);
     if (meta.sources.contextWindow === 'placeholder') tally.contextWindow.estimated += 1;
-    else tally.contextWindow.known += 1;
+    else if (meta.sources.contextWindow !== 'user-model') tally.contextWindow.known += 1;
     if (meta.sources.maxTokens === 'placeholder') tally.maxTokens.estimated += 1;
-    else tally.maxTokens.known += 1;
+    else if (meta.sources.maxTokens !== 'user-model') tally.maxTokens.known += 1;
   }
   return tally;
 }

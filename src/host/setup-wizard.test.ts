@@ -2412,9 +2412,9 @@ describe('批 C·① 上下文窗口字段（选填校验 / 编辑清空删键 /
     });
     await runSetupWizard(blankDeps.deps);
     const blankConfirm = blankCase.recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!;
-    // 清单不动 ['old-a','old-b']：两条均有按模型声明（计入命中）；回执附注单独声明数量
+    // 清单不动 ['old-a','old-b']：两条均由按模型覆盖表单独声明（与知识表命中互斥，不重复计数）
     expect(blankConfirm.lines).toContain(
-      '上下文窗口：未填（2 个模型按内置模型知识表匹配、0 个按估算）；另有 2 个模型单独声明',
+      '上下文窗口：未填（0 个模型按内置模型知识表匹配、0 个按估算）；另有 2 个模型单独声明',
     );
     // 已填 + 覆盖表在场（修剪后 1 条——text 换清单只留 old-a）
     const filledCase = makePrompter({ ...EDIT_SCRIPT, form: [editAnswer({ contextWindow: '96000' })] });
@@ -2583,7 +2583,7 @@ describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / �
     await runSetupWizard(blankDeps.deps);
     const blankConfirm = blankCase.recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!;
     expect(blankConfirm.lines).toContain(
-      '输出上限：未填（2 个模型按内置模型知识表匹配、0 个按估算）；另有 2 个模型单独声明',
+      '输出上限：未填（0 个模型按内置模型知识表匹配、0 个按估算）；另有 2 个模型单独声明',
     );
     // 已填 + 覆盖表在场（修剪后 1 条——text 换清单只留 old-a）
     const filledCase = makePrompter({ ...EDIT_SCRIPT, form: [editAnswer({ maxTokens: '16384' })] });
@@ -2893,9 +2893,10 @@ describe('2026-12-13 内置模型知识表批：保存回执汇总命中/估算�
     expect(lines).toContain('输出上限：未填（1 个模型按内置模型知识表匹配、1 个按估算）');
   });
 
-  it('按模型声明计入命中（覆盖表在场附注单独声明数量与汇总并存）', async () => {
+  it('覆盖表单独声明与知识表命中 / 估算三互斥计数（不重复计入知识表命中）', async () => {
     const existing: CustomProviderDef = {
       ...EXISTING,
+      models: ['glm-5.4', 'old-a', 'old-b'],
       contextWindowByModel: { 'old-a': 64_000 },
       maxTokensByModel: { 'old-b': 8_192 },
     };
@@ -2904,7 +2905,7 @@ describe('2026-12-13 内置模型知识表批：保存回执汇总命中/估算�
       makeDeps(prompter, { customChannels: { 'my-gw': existing }, currentApiKeyOf: CURRENT_KEY }).deps,
     );
     const lines = recorded.confirms.find((c) => c.title.includes('更新自定义渠道'))!.lines ?? [];
-    // old-a 有按模型声明计命中、old-b 未收录计估算；附注单独声明 1 条
+    // glm-5.4 命中知识表（1）、old-a 单独声明（1）、old-b 走估算（1）——三互斥之和 = 3
     expect(lines).toContain('上下文窗口：未填（1 个模型按内置模型知识表匹配、1 个按估算）；另有 1 个模型单独声明');
     expect(lines).toContain('输出上限：未填（1 个模型按内置模型知识表匹配、1 个按估算）；另有 1 个模型单独声明');
   });

@@ -1045,8 +1045,10 @@ describe('customProviders 第五键（2026-09-28 模型渠道批 C-1——条目
         customProviders: {
           // 渠道级与覆盖表元素均给倒序 ['image','text']——读侧投影须归一为 ['text','image']
           'in-gw': { ...GOOD['oa-gw'], input: ['image', 'text'], inputByModel: { g1: ['image', 'text'] } },
-          // 仅渠道级
-          'in-chan': { ...GOOD['oa-gw'], input: ['text'] },
+          // 仅渠道级（含倒序，验证 inputByModel 缺席时渠道级 input 仍被归一）
+          'in-chan': { ...GOOD['oa-gw'], input: ['image', 'text'] },
+          // 渠道级倒序 + 显式空覆盖表 {}（验证空表无操作存留且渠道级仍被归一）
+          'in-chan-empty': { ...GOOD['oa-gw'], input: ['image', 'text'], inputByModel: {} },
           // 仅覆盖表且顺序已是规范序
           'in-by': { ...GOOD['oa-gw'], inputByModel: { g1: ['text'] } },
         },
@@ -1055,11 +1057,13 @@ describe('customProviders 第五键（2026-09-28 模型渠道批 C-1——条目
     const { warnings, warn } = captureWarn();
     const load = readHostSettings(dir, { warn });
     const providers = load.settings.customProviders ?? {};
-    expect(Object.keys(providers).sort()).toEqual(['in-by', 'in-chan', 'in-gw']);
+    expect(Object.keys(providers).sort()).toEqual(['in-by', 'in-chan', 'in-chan-empty', 'in-gw']);
     expect(providers['in-gw']?.input).toEqual(['text', 'image']);
     expect(providers['in-gw']?.inputByModel).toEqual({ g1: ['text', 'image'] });
-    expect(providers['in-chan']?.input).toEqual(['text']);
+    expect(providers['in-chan']?.input).toEqual(['text', 'image']);
     expect(providers['in-chan']).not.toHaveProperty('inputByModel');
+    expect(providers['in-chan-empty']?.input).toEqual(['text', 'image']);
+    expect(providers['in-chan-empty']?.inputByModel).toEqual({});
     expect(providers['in-by']?.inputByModel).toEqual({ g1: ['text'] });
     expect(providers['in-by']).not.toHaveProperty('input');
     expect(warnings).toEqual([]); // 全好零 warn
