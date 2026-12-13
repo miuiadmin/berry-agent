@@ -256,6 +256,13 @@ describe('thinkingPreviewSource 纯函数（流式节拍律批①折叠思考标
     expect(thinkingPreviewSource('*斜体*')).toBe('*斜体*');
     expect(thinkingPreviewSource('- 列表项 **粗** 后')).toBe('- 列表项 粗 后');
   });
+
+  it('【冷读 r2 回归锁】CRLF 换行与尾随裸 CR 拆帧不阻断行尾 * 尾跑剥除（与 extractThinkingHead 口径一致）', () => {
+    expectStable(['**标题\r\n正文', '**标题*\r\n正文', '**标题**\r\n正文'], '标题', 'CRLF 粗体拆帧');
+    expectStable(['***标题*\r\n正文', '***标题**\r\n正文', '***标题***\r\n正文'], '标题', 'CRLF 粗斜体拆帧');
+    expect(thinkingPreviewSource('**标题*\r')).toBe('标题');
+    expect(thinkingPreviewText('**标题*\r\n正文', 60)).toBe('标题');
+  });
 });
 
 describe('标签预览文去抖（thinkingPreviewText 同享去抖剥序——修前红：残 * / 反向右跳 / 起手帧先现后失踪）', () => {

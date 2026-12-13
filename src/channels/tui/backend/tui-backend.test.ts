@@ -23363,4 +23363,398 @@ describe('流式节拍律批②（③S2：轨道 B 匀速放行 / R80 槽内单�
     expect(rendered.indexOf('次条直注正文')).toBeGreaterThan(rendered.indexOf('首条第12行'));
     rig.backend.stop();
   });
+
+  it('【冷读 r2 回归锁】短收尾窗内 pendingAgentEndCompleted 已挂起时按 Ctrl+C（空稿分支 ⑥ 与模态穿透分支 ③）只排空收口、绝不畸变为退出终端', () => {
+    // 子场景 A：空稿分支 ⑥ —— 短收尾窗内按 Ctrl+C 同步落位本轮并归闲，不调用 onQuit；再按一次才退出
+    const rig = makeInteractive({}, 24);
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+    const body = Array.from({ length: 12 }, (_, i) => `收尾行${i + 1}\n`).join('');
+    const finalMsg = {
+      role: 'assistant',
+      content: [{ type: 'text', text: body }],
+      usage: usage10,
+      stopReason: 'stop',
+      timestamp: 1,
+    } as unknown as AgentMessage;
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: finalMsg });
+    emit(rig.backend, { type: 'message_end', message: finalMsg }); // 挂起 pendingMessageEnd
+    emit(rig.backend, { type: 'agent_end', status: 'completed', durationMs: 300 }); // 挂起 pendingAgentEndCompleted
+    rig.clock.advance(32); // 仍在短收尾窗内，任务行尚忙、✓ 用量未现
+    const taskLine = (rig.backend as unknown as { taskLine: { readonly isBusy: boolean; readonly taskState: string } })
+      .taskLine;
+    expect(taskLine.isBusy).toBe(true);
+    expect(stripAnsi(rig.io.bytes)).not.toContain('✓ 用量');
+
+    // 空稿首击 Ctrl+C：排空并完成终态落位，不误触退出
+    rig.io.emitInput('\x03');
+    rig.pump();
+    expect(rig.calls.quit).toBe(0);
+    expect(rig.calls.interrupted).toEqual([]);
+    expect(taskLine.taskState).toBe('idle');
+    expect(stripAnsi(rig.io.bytes)).toContain('收尾行12');
+    expect(stripAnsi(rig.io.bytes)).toContain('✓ 用量');
+
+    // 已回纯闲态后二次 Ctrl+C：正常退出
+    rig.io.emitInput('\x03');
+    rig.pump();
+    expect(rig.calls.quit).toBe(1);
+    rig.backend.stop();
+
+    // 子场景 B：模态不处理穿透分支 ③ —— 同样只排空收口不误退
+    const modalRig = makeInteractive({}, 24);
+    emit(modalRig.backend, { type: 'agent_start' });
+    emit(modalRig.backend, { type: 'message_start', role: 'assistant' });
+    emit(modalRig.backend, { type: 'message_update', role: 'assistant', partial: finalMsg });
+    emit(modalRig.backend, { type: 'message_end', message: finalMsg });
+    emit(modalRig.backend, { type: 'agent_end', status: 'completed', durationMs: 300 });
+    modalRig.clock.advance(32);
+    const silentModal: OverlayContent = {
+      measure: () => 1,
+      render: () => {},
+      handleEvent: () => true,
+    };
+    (modalRig.backend as unknown as { stack: { open: (v: OverlayContent) => void } }).stack.open(silentModal);
+    modalRig.pump();
+
+    modalRig.io.emitInput('\x03');
+    modalRig.pump();
+    expect(modalRig.calls.quit).toBe(0);
+    expect(modalRig.calls.interrupted).toEqual([]);
+    expect((modalRig.backend as unknown as { taskLine: { readonly taskState: string } }).taskLine.taskState).toBe(
+      'idle',
+    );
+    modalRig.backend.stop();
+
+    // 子场景 C：短收尾但 run 仍在飞（尚无 agent_end，如携 toolCall）—— 排空后仍忙态，照常发 onInterrupt 且不退出
+    const busyRig = makeInteractive({}, 24);
+    emit(busyRig.backend, { type: 'agent_start' });
+    emit(busyRig.backend, { type: 'message_start', role: 'assistant' });
+    const toolFinalMsg = {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: body },
+        { type: 'toolCall', id: 'tc-1', name: 'read', arguments: {} },
+      ],
+      usage: usage10,
+      stopReason: 'toolUse',
+      timestamp: 2,
+    } as unknown as AgentMessage;
+    emit(busyRig.backend, { type: 'message_update', role: 'assistant', partial: toolFinalMsg });
+    emit(busyRig.backend, { type: 'message_end', message: toolFinalMsg });
+    busyRig.clock.advance(32);
+    busyRig.io.emitInput('\x03');
+    busyRig.pump();
+    expect(busyRig.calls.quit).toBe(0);
+    expect(busyRig.calls.interrupted).toEqual(['s1']);
+    busyRig.backend.stop();
+  });
+
+  it('【冷读 r2 回归锁】轨道 A 终态失效与活头冲出门控：短收尾终拍复位采样位零幽灵活头、agent_end(failed) 立即失效三路并零滞后冲出', () => {
+    // 场景 1：展开思考短收尾期间重起 headSampler / labelSampler 窗并在终拍摘槽归 working（携 toolCall）——
+    // 终拍须复位两路采样器（不留脏窗 / 脏暂存）且窗满后零幽灵写回
+    const rig1 = makeInteractive({}, 24);
+    (rig1.backend as unknown as { toggleThinking(): void }).toggleThinking();
+    emit(rig1.backend, { type: 'agent_start' });
+    emit(rig1.backend, { type: 'message_start', role: 'assistant' });
+
+    const longHeaderLine = '**标题A持续展开长行渲染边界核查内容**\n';
+    const fillerA = Array.from({ length: 12 }, (_, i) => `思路A${i + 1}\n`).join('');
+    const partial1 = {
+      role: 'assistant',
+      content: [{ type: 'thinking', thinking: `${longHeaderLine.slice(0, 8)}` }],
+      timestamp: 1,
+    } as unknown as AgentMessage;
+    emit(rig1.backend, { type: 'message_update', role: 'assistant', partial: partial1 });
+    rig1.clock.advance(10); // t=10：部分积压在途
+
+    // t=10 到达携 toolCall 的 message_end（进入 ≤ 200 ms 短收尾，多拍放行首行成长并触发 headSampler / labelSampler 重起窗）
+    const final1 = {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: `${longHeaderLine}${fillerA}` },
+        { type: 'toolCall', id: 'tc-a', name: 'read', arguments: {} },
+      ],
+      usage: usage10,
+      stopReason: 'toolUse',
+      timestamp: 2,
+    } as unknown as AgentMessage;
+    emit(rig1.backend, { type: 'message_end', message: final1 });
+    // 推拍直至短收尾终拍摘槽归 working 态
+    rig1.clock.advance(224);
+    const probe1 = rig1.backend as unknown as {
+      taskLine: { readonly taskState: string; thinkingHeader: string | null; onChange?: () => void };
+      headSampler: { windowStart: number | null; hasPending: boolean };
+      labelSampler: { windowStart: number | null; hasPending: boolean };
+    };
+    expect(probe1.taskLine.taskState).toBe('working');
+    expect(probe1.taskLine.thinkingHeader).toBeNull();
+    expect(probe1.headSampler.windowStart).toBeNull();
+    expect(probe1.headSampler.hasPending).toBe(false);
+    expect(probe1.labelSampler.windowStart).toBeNull();
+    expect(probe1.labelSampler.hasPending).toBe(false);
+    rig1.backend.stop();
+
+    // 场景 1b：tick() 活头冲出守卫 —— 非 thinking 态（如 working）下即便 headSampler 有到期暂存，亦不得写入 taskLine 或触发 onChange
+    const rig1b = makeInteractive({}, 24);
+    emit(rig1b.backend, { type: 'agent_start' });
+    const probe1b = rig1b.backend as unknown as {
+      taskLine: {
+        readonly taskState: string;
+        thinkingHeader: string | null;
+        setThinkingHeader(t: string | null): void;
+      };
+      headSampler: { offer(v: string, now: number): unknown };
+    };
+    expect(probe1b.taskLine.taskState).toBe('working');
+    probe1b.headSampler.offer('领沿头', rig1b.clock.t);
+    probe1b.headSampler.offer('窗内滞留头', rig1b.clock.t + 50);
+    let ghostHeaderCalls = 0;
+    const origSetHeader = probe1b.taskLine.setThinkingHeader.bind(probe1b.taskLine);
+    probe1b.taskLine.setThinkingHeader = (t: string | null) => {
+      ghostHeaderCalls += 1;
+      origSetHeader(t);
+    };
+    rig1b.clock.advance(360);
+    expect(ghostHeaderCalls).toBe(0);
+    expect(probe1b.taskLine.thinkingHeader).toBeNull();
+    rig1b.backend.stop();
+
+    // 场景 2：纯思考期直达 agent_end(failed)（无 message_end）—— 三路轨道 A 立即失效、窗满零幽灵冲出
+    const rig2 = makeInteractive({}, 24);
+    emit(rig2.backend, { type: 'agent_start' });
+    emit(rig2.backend, { type: 'message_start', role: 'assistant' });
+    // t=0 首包领沿起 300 ms 窗（活头「标题A」+ 折叠预览「标题A」+ 初始计数）
+    emit(rig2.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: '**标题A**' }],
+        timestamp: 1,
+      } as unknown as AgentMessage,
+    });
+    rig2.pump();
+    const probe2 = rig2.backend as unknown as {
+      taskLine: { readonly taskState: string; thinkingHeader: string | null };
+      countDisplay: { readonly turn: string; readonly context: string } | null;
+      headSampler: { windowStart: number | null; hasPending: boolean };
+      labelSampler: { windowStart: number | null; hasPending: boolean };
+      countSampler: { windowStart: number | null; hasPending: boolean };
+      transcript: {
+        readonly snapshot: readonly { kind: string; thinkingPreview?: { readonly text: string } | null }[];
+      };
+    };
+    const initialTurnText = probe2.countDisplay?.turn ?? '';
+    expect(probe2.taskLine.thinkingHeader).toBe('标题A');
+    const slotBeforeFail = probe2.transcript.snapshot.at(-1);
+    expect(slotBeforeFail?.kind === 'streaming' ? slotBeforeFail.thinkingPreview?.text : null).toBe('标题A');
+
+    // t=50 窗内新思考 delta：写入「标题B」+ 更多文本（增大本轮估值 token）进三路暂存槽
+    rig2.clock.advance(50);
+    const expandedThinking = `**标题A补充长文本${'细节'.repeat(80)}**\n**标题B**`;
+    emit(rig2.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: expandedThinking }],
+        timestamp: 2,
+      } as unknown as AgentMessage,
+    });
+    rig2.pump();
+    // 窗内仍停留在领沿值
+    expect(probe2.taskLine.thinkingHeader).toBe('标题A');
+    expect(probe2.countDisplay?.turn).toBe(initialTurnText);
+
+    // t=100 网络断流无 message_end 直达 agent_end(failed)
+    rig2.clock.advance(50);
+    emit(rig2.backend, { type: 'agent_end', status: 'failed', errorMessage: 'network reset' });
+    rig2.pump();
+    // 轨道 A 终态失效作用于 agent_end 到达当拍：三路采样器已清空，且计数显示缓存已刷新至最新估值
+    expect(probe2.headSampler.windowStart).toBeNull();
+    expect(probe2.headSampler.hasPending).toBe(false);
+    expect(probe2.labelSampler.windowStart).toBeNull();
+    expect(probe2.labelSampler.hasPending).toBe(false);
+    expect(probe2.countSampler.windowStart).toBeNull();
+    expect(probe2.countSampler.hasPending).toBe(false);
+    expect(probe2.countDisplay?.turn).not.toBe(initialTurnText);
+
+    // 留在 failed 持有档期与随后 retry_wait_start 期间推过原 300 ms 窗满时刻：
+    // 绝不冲出陈旧「标题B」或陈旧折叠预览
+    let failedGhostHeadCalls = 0;
+    const taskLine2 = (rig2.backend as unknown as { taskLine: { setThinkingHeader(t: string | null): void } }).taskLine;
+    const origSetHeader2 = taskLine2.setThinkingHeader.bind(taskLine2);
+    taskLine2.setThinkingHeader = (t: string | null) => {
+      failedGhostHeadCalls += 1;
+      origSetHeader2(t);
+    };
+    // 先在 failed 持有档期（taskState 仍为 'thinking'）推过原 [0, 300) 窗满：
+    // 须由 agent_end(failed) 终态失效拦住，绝不冲出「标题B」或陈旧折叠预览
+    rig2.clock.advance(250); // t=350，跨过原 300 ms 窗满
+    expect(failedGhostHeadCalls).toBe(0);
+    expect(probe2.taskLine.thinkingHeader).toBe('标题A');
+    expect(
+      (probe2.transcript.snapshot.at(-1) as { kind: string; thinkingPreview?: { readonly text: string } | null })
+        ?.thinkingPreview?.text,
+    ).toBe('标题A');
+    // 随后进入 retry_wait_start 再推拍：同样零冲出
+    emit(rig2.backend, { type: 'retry_wait_start', attempt: 1, maxAttempts: 3, nextAt: rig2.clock.t + 5000 });
+    rig2.clock.advance(100);
+    expect(probe2.taskLine.taskState).toBe('retrying');
+    expect(failedGhostHeadCalls).toBe(0);
+    expect(probe2.taskLine.thinkingHeader).not.toBe('标题B');
+    const slotAfterWindow = probe2.transcript.snapshot.at(-1);
+    expect(slotAfterWindow?.kind === 'streaming' ? slotAfterWindow.thinkingPreview?.text : null).toBe('标题A');
+    rig2.backend.stop();
+  });
+
+  it('【冷读 r2 回归锁】toggleThinking() 走统一同步口：展开切折叠不永久卡死半截预览且不冗余更新 thinkingDoc；未放行首包折叠同步更新活头与 lastTailKind', () => {
+    // 场景 1：展开态单行长思考游标首拍放行前 10 列后在 300 ms 窗内切折叠 → 窗内守住驻留窗、窗满收敛至完整预览
+    const rig1 = makeInteractive({}, 24);
+    (rig1.backend as unknown as { toggleThinking(): void }).toggleThinking();
+    emit(rig1.backend, { type: 'agent_start' });
+    emit(rig1.backend, { type: 'message_start', role: 'assistant' });
+
+    const longOneLine = '**分析核心渲染引擎架构边界条件详情';
+    emit(rig1.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: longOneLine }],
+        timestamp: 1,
+      } as AgentMessage,
+    });
+    // t=32 游标首拍放行前 10 列（“**分析核心” → 预览“分析核心”），labelSampler 起 300 ms 窗 [32, 332)
+    rig1.clock.advance(32);
+    const probe1 = rig1.backend as unknown as {
+      transcript: {
+        readonly snapshot: readonly {
+          kind: string;
+          thinking?: string;
+          thinkingPreview?: { readonly text: string; readonly columns: number } | null;
+          thinkingDoc?: { update(text: string): void } | null;
+        }[];
+      };
+    };
+    const slotBeforeToggle = probe1.transcript.snapshot.at(-1);
+    expect(slotBeforeToggle?.kind).toBe('streaming');
+    const partialPreview = slotBeforeToggle?.thinkingPreview?.text ?? '';
+    expect(partialPreview.length).toBeGreaterThan(0);
+    expect(partialPreview).not.toContain('详情');
+
+    // 监视 thinkingDoc.update：true → false 折叠路径不得再白跑全量 thinkingDoc.update
+    let thinkingDocUpdatesOnFold = 0;
+    if (slotBeforeToggle?.thinkingDoc) {
+      const origUpdate = slotBeforeToggle.thinkingDoc.update.bind(slotBeforeToggle.thinkingDoc);
+      slotBeforeToggle.thinkingDoc.update = (text: string) => {
+        thinkingDocUpdatesOnFold += 1;
+        origUpdate(text);
+      };
+    }
+
+    // t=50 窗内切回折叠（true → false）
+    rig1.clock.advance(18);
+    (rig1.backend as unknown as { toggleThinking(): void }).toggleThinking();
+    rig1.pump();
+    expect(thinkingDocUpdatesOnFold).toBe(0);
+    // 窗内仍守住 300 ms 驻留窗不立即击穿
+    expect(probe1.transcript.snapshot.at(-1)?.thinkingPreview?.text).toBe(partialPreview);
+
+    // 推过 t=332 窗满：折叠标签自动冲出收敛到完整预览（修前永久卡在半截）
+    rig1.clock.advance(320);
+    const converged = probe1.transcript.snapshot.at(-1)?.thinkingPreview?.text ?? '';
+    expect(converged).toContain('分析核心渲染引擎架构边界条件详情');
+    expect(stripAnsi(rig1.io.bytes)).toContain('分析核心渲染引擎架构边界条件详情');
+    rig1.backend.stop();
+
+    // 场景 2：展开态未放行首包（3 行含 **规划方案**，entered=false）在 t=10 切折叠 → 活头、lastTailKind 与屏面即时同步
+    const rig2 = makeInteractive({}, 24);
+    (rig2.backend as unknown as { toggleThinking(): void }).toggleThinking();
+    emit(rig2.backend, { type: 'agent_start' });
+    emit(rig2.backend, { type: 'message_start', role: 'assistant' });
+    emit(rig2.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: '**规划方案**\n第2行\n第3行\n' }],
+        timestamp: 1,
+      } as AgentMessage,
+    });
+    rig2.clock.advance(10); // 尚未过首拍，entered=false、lastTailKind=null
+    const probe2 = rig2.backend as unknown as {
+      lastTailKind: 'thinking' | 'text' | null;
+      thinkingHeaderBlockIndex: number | null;
+      taskLine: { thinkingHeader: string | null };
+    };
+    expect(probe2.lastTailKind).toBeNull();
+    expect(probe2.taskLine.thinkingHeader).toBeNull();
+
+    rig2.io.bytes = '';
+    (rig2.backend as unknown as { toggleThinking(): void }).toggleThinking();
+    rig2.pump();
+    expect(probe2.lastTailKind).toBe('thinking');
+    expect(probe2.thinkingHeaderBlockIndex).toBe(0);
+    expect(probe2.taskLine.thinkingHeader).toBe('规划方案');
+    expect(stripAnsi(rig2.io.bytes)).toContain('规划方案');
+    rig2.backend.stop();
+  });
+
+  it('【冷读 r2 回归锁】onRepaint() 与 stop() 复位 lastTailKind 与 thinkingHeaderBlockIndex，杜绝跨会话切焦 R134 首包状态串台', () => {
+    const rig = makeInteractive({}, 24);
+    // 会话 s1 流式思考块 0 确立 lastTailKind = 'thinking' 与 thinkingHeaderBlockIndex = 0
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+    emit(rig.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: '**会话A标题**' }],
+        timestamp: 1,
+      } as AgentMessage,
+    });
+    rig.pump();
+    const probe = rig.backend as unknown as {
+      lastTailKind: 'thinking' | 'text' | null;
+      thinkingHeaderBlockIndex: number | null;
+      taskLine: { thinkingHeader: string | null };
+    };
+    expect(probe.lastTailKind).toBe('thinking');
+    expect(probe.thinkingHeaderBlockIndex).toBe(0);
+
+    // 切焦到后台在飞会话 s2：onRepaint 重建无流式槽并复位两项跨包账
+    rig.backend.onEnvelope({ sessionId: 's2', event: { type: 'agent_start' } }, false);
+    rig.backend.onRepaint('s2', [], null);
+    expect(probe.lastTailKind).toBeNull();
+    expect(probe.thinkingHeaderBlockIndex).toBeNull();
+
+    // s2 收到 R134 首条思考块 0（纯散文无粗体标题）→ 正确建新块界（0 !== null）且不承接旧头
+    rig.backend.onEnvelope(
+      {
+        sessionId: 's2',
+        event: {
+          type: 'message_update',
+          role: 'assistant',
+          partial: {
+            role: 'assistant',
+            content: [{ type: 'thinking', thinking: '纯散文思考首行\n' }],
+            timestamp: 2,
+          } as AgentMessage,
+        },
+      },
+      true,
+    );
+    rig.pump();
+    expect(probe.lastTailKind).toBe('thinking');
+    expect(probe.thinkingHeaderBlockIndex).toBe(0);
+    expect(probe.taskLine.thinkingHeader).toBeNull();
+
+    // stop() 同样对称复位两项状态
+    rig.backend.stop();
+    expect(probe.lastTailKind).toBeNull();
+    expect(probe.thinkingHeaderBlockIndex).toBeNull();
+  });
 });

@@ -3238,6 +3238,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.pendingMessageEnd = null;
     this.pendingAgentEndCompleted = null;
     this.slotStreamTailHiddenLocked = false;
+    this.lastTailKind = null;
+    this.thinkingHeaderBlockIndex = null;
     this.altHandle = null;
     this.closePicker();
     this.approvalAltOwner = null;
@@ -6200,11 +6202,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /** 重画呈现：投影重建行集 + 清屏全量重写（widget 槽值不支撑——忽略） */
   onRepaint(sessionId: string, projection: readonly AgentMessage[], _widget: { node: unknown } | null): void {
-    // 投影是新真相：直接复位节拍件、短收尾挂起态与 R80 槽内单调锁（不跨焦点/重画残留）
+    // 投影是新真相：直接复位节拍件、短收尾挂起态、R80 槽内单调锁与跨包流式尾类 / 思考块身份账（不跨焦点/重画残留）
     this.pacer.reset();
     this.pendingMessageEnd = null;
     this.pendingAgentEndCompleted = null;
     this.slotStreamTailHiddenLocked = false;
+    this.lastTailKind = null;
+    this.thinkingHeaderBlockIndex = null;
     // repaint 是焦点切换的权威信号（focus() 未注册视同注册——首次注册同路）：
     // 交互会话位跟随（提交/打断柄机器位锚新焦——/sessions 选定切焦路）。
     // 切焦判定须在位覆盖**前**比对（等回声分治支消费）
@@ -6377,7 +6381,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private syncReleasedStream(
     snap: PacerSnapshot,
     now: number,
-    opts?: { readonly skipCountOffer?: boolean; readonly fromTick?: boolean },
+    opts?: { readonly skipCountOffer?: boolean; readonly fromTick?: boolean; readonly skipRender?: boolean },
   ): void {
     this.transcript.applyPacedStreamingUpdate({
       text: snap.text,
@@ -6389,8 +6393,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (snap.enteredThinkingChanged || this.transcript.slotSettleFlipped) {
       this.sampleThinkingLabelFromSlot(now);
     }
-    this.enqueuePresent();
-    this.requestRender();
+    if (!opts?.skipRender) {
+      this.enqueuePresent();
+      this.requestRender();
+    }
 
     const hasTextTail = this.transcript.streamingTextLineCount(this.io.size().columns) > 0;
     const prevTail = this.lastTailKind;
@@ -6462,6 +6468,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     }
     this.slotStreamTailHiddenLocked = false;
     this.pacer.reset();
+    // 短收尾期间 syncReleasedStream 可能重起活头 / 折叠标签采样窗：摘槽终拍对称复位，杜绝终拍后幽灵冲出
+    this.headSampler.reset();
+    this.labelSampler.reset();
     const liveGroups = this.readQueueGroups();
     const hasQueued =
       liveGroups !== null
@@ -6572,9 +6581,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (!this.animationsEnabled) return; // 禁用形零推帧零重绘（挖掘 35 轮 B2+B4）
     const now = this.now();
     if (this.taskLine.isBusy) this.taskLine.tick(); // 忙态仅门控本句（门控解耦律）
-    // 轨道 A 活头窗满冲出（R80 隐藏单调锁生效期跳过写入保 P0-3 零固定区触帧）
+    // 轨道 A 活头窗满冲出（R80 隐藏单调锁生效期与非 thinking 态跳过写入，保零固定区触帧）
     const headDue = this.headSampler.due(now);
-    if (headDue !== null && !this.slotStreamTailHiddenLocked) this.applyThinkingHead(headDue.value);
+    if (headDue !== null && !this.slotStreamTailHiddenLocked && this.taskLine.taskState === 'thinking') {
+      this.applyThinkingHead(headDue.value);
+    }
     // 轨道 A 折叠标签窗满冲出（列宽一致时写回并仅推转录区帧）
     const labelDue = this.labelSampler.due(now);
     if (
@@ -8181,10 +8192,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.touchFixed();
         return true;
       }
-      // 模态不处理——直通中断或统一退出路（不清稿不弹；R91 ①② 过运行中任务确认 + 关闭期反馈）
-      this.flushPacerAndCompletePending();
-      if (this.taskLine.isBusy || this.compactionRecords.has(this.sessionId)) this.onInterrupt?.(this.sessionId);
-      else this.requestQuit();
+      // 模态不处理——直通中断或统一退出路（不清稿不弹；短收尾挂起态先排空收口不误退）
+      this.interruptOrQuitAfterFlush();
       return true;
     }
     // ④ 回搜态收搜（还原草稿）
@@ -8220,11 +8229,32 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.touchFixed();
       return true;
     }
-    // ⑥ 稿空：忙态打断 / 闲态走统一退出路（先排空在途队列与挂起定稿）
-    this.flushPacerAndCompletePending();
-    if (this.taskLine.isBusy || this.compactionRecords.has(this.sessionId)) this.onInterrupt?.(this.sessionId);
-    else this.requestQuit();
+    // ⑥ 稿空：忙态打断 / 闲态走统一退出路（短收尾挂起态先排空收口不误退）
+    this.interruptOrQuitAfterFlush();
     return true;
+  }
+
+  /**
+   * 中断或退出收口（handleInterruptKey 分支 ③ 模态不处理穿透与分支 ⑥ 稿空共用）：
+   * 先捕获排空前的忙态 / 短收尾挂起态，再执行通用排空：
+   * - 排空后仍处于忙态或压缩在场：发会话中断；
+   * - 原先处于忙态或短收尾、且排空已将挂起的 agent_end(completed) 同步落位至闲态：
+   *   仅消费本次按键、不畸变为退出终端进程；
+   * - 原先即纯闲态：走统一退出路（R91 ①② 过运行中任务确认 + 关闭期反馈）。
+   */
+  private interruptOrQuitAfterFlush(): void {
+    const wasBusyOrDraining =
+      this.taskLine.isBusy ||
+      this.pacer.hasPendingWork ||
+      this.pendingMessageEnd !== null ||
+      this.pendingAgentEndCompleted !== null ||
+      this.compactionRecords.has(this.sessionId);
+    this.flushPacerAndCompletePending();
+    if (this.taskLine.isBusy || this.compactionRecords.has(this.sessionId)) {
+      this.onInterrupt?.(this.sessionId);
+    } else if (!wasBusyOrDraining) {
+      this.requestQuit();
+    }
   }
 
   /**
@@ -8358,35 +8388,37 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /**
    * 思考块会话级开关（批 10i / 流式节拍律批②专属分诊——07 §4.1 L220 ②④ & 义务 #6）：
    * - 短收尾挂起态：先完成定稿换装再切态重画；
-   * - 正常流式期编舞序：先算有效思考展开态翻转沿 → false→true 回灌 / true→false 先清弃缓冲并
-   *   把已进入块镜像归回 slot.thinking / true→true 零清弃 → 写回 LiveTranscript（不重置
-   *   labelSampler 与 slot.thinkingPreview 保窗内解耦）→ transcript.toggleThinking() →
-   *   authoritativeRepaint()（repaint 分支自然 flushAll 余队）→ 后续增量继续走轨道 B。
+   * - 正常流式期编舞序：先算有效思考展开态翻转沿并走 pacer 翻转（false→true 回灌 /
+   *   true→false 先清弃缓冲并把已进入块镜像归回 slot.thinking / true→true 零清弃）→
+   *   先翻会话级展开位（transcript.toggleThinking，true→false 路跳过冗余 thinkingDoc.update）→
+   *   若 snap.releasedChanged 走统一同步口（更新 LiveTranscript、sampleThinkingLabelFromSlot
+   *   守 300 ms 驻留窗并把最新完整预览送入暂存槽、同步 lastTailKind 与活头）→
+   *   authoritativeRepaint()（repaint 分支自然 flushAll 余队并同帧刷新固定区脏位）→
+   *   后续增量继续走轨道 B。
    */
   private toggleThinking(): void {
     if (this.pacer.inTailDrain || this.pendingMessageEnd !== null) {
       this.flushPacerAndCompletePending();
       this.transcript.toggleThinking();
       this.authoritativeRepaint();
+      this.touchFixed(); // 权威重画清了 needFixed——排空终态落位（goIdle / endStream / ✓ 用量）随帧落地
       return;
     }
     const wasEffective = this.effectiveThinkingExpanded();
     const nextTranscriptExpanded = !this.transcript.isThinkingExpanded;
     const nextEffective = nextTranscriptExpanded || this.isDetailedPresentation();
-    if (this.transcript.isSlotOpen && nextEffective !== wasEffective) {
-      const snap = this.pacer.onEffectiveThinkingExpandedChange(nextEffective, this.now());
-      if (snap.releasedChanged) {
-        this.transcript.applyPacedStreamingUpdate({
-          text: snap.text,
-          thinking: snap.thinking,
-          thinkingSettled: snap.thinkingSettled,
-          thinkingStartAt: snap.thinkingStartAt,
-          thinkingSettledAt: snap.thinkingSettledAt,
-        });
-      }
-    }
+    const now = this.now();
+    const snap =
+      this.transcript.isSlotOpen && nextEffective !== wasEffective
+        ? this.pacer.onEffectiveThinkingExpandedChange(nextEffective, now)
+        : null;
     this.transcript.toggleThinking();
+    if (snap !== null && snap.releasedChanged) {
+      this.syncReleasedStream(snap, now, { skipRender: true });
+    }
+    const fixedDirty = this.needFixed || this.pacer.hasPendingWork;
     this.authoritativeRepaint();
+    if (fixedDirty) this.touchFixed(); // 权威重画清了 needFixed——同步口 / 排空对任务行活头或相位的更新随帧落地
   }
 
   /**
@@ -10516,6 +10548,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           // footer 尾注不落（防翻档前一帧伪终态）
           this.pendingFailReason = event.errorMessage ?? null; // 失败直呈律（V-0 注②）：原因存账随揭示同句供位
           this.slotStreamTailHiddenLocked = false; // R80 硬例外：failed 强制可见优先于槽内单调锁
+          this.headSampler.reset(); // 轨道 A 终态失效（07 §4.1 L220 ①/④）——活头暂存槽清
+          this.labelSampler.reset(); // 轨道 A 终态失效——折叠标签暂存槽清
+          this.invalidateCountDisplay(); // 轨道 A 终态失效——计数显示缓存清，当帧读实时估值
           if (!this.compactionHoldsTaskLine) {
             this.taskLine.setStreamTailHidden(false); // R80：failed 持有档期强制可见（不因流式尾隐藏静默黑屏；守恒闸拦下）
           }

@@ -83,9 +83,10 @@ const PREVIEW_SEPARATOR = ' · ';
  * 单 `*`（斜体 / 列表符）与行中标记不碰。纯函数导出（测试直锁）。
  */
 export function thinkingPreviewSource(text: string): string {
-  // 首非空行（跨行思考取首段——多思考块合并形首块首行即此；后文不进预览）
+  // 首非空行（跨行思考取首段——多思考块合并形首块首行即此；后文不进预览；
+  // 同步剥除 CRLF 与尾随裸 CR 拆帧，与 extractThinkingHead 口径一致并防 \r 阻断正则 `.` / `$` 锚）
   let first = '';
-  for (const line of text.split('\n')) {
+  for (const line of text.split(/\r\n|\n|\r/)) {
     if (line.trim() !== '') {
       first = line;
       break;
