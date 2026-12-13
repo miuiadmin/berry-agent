@@ -126,7 +126,7 @@ function transientCell(id: string, text: string): RenderedBlockCell {
  * 会话头卡夹具（真实块型：前导空行 + 标题行 + 模型行 + 工作区路径行 = 4 行；
  * 带权限词行时 5 行）——owned 空态引导让位锁的数据源。
  */
-function sessionHeader(permissionWord?: string): TranscriptBlock {
+function sessionHeader(permissionWord?: string): Extract<TranscriptBlock, { kind: 'session-header' }> {
   return {
     kind: 'session-header',
     version: '0.1.1',
