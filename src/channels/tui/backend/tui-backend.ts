@@ -5927,6 +5927,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.disarmBacktrack(); // R10：切焦解除 prime（新焦新观察窗）
       this.disarmLeaderWindow(); // D6 连带：切焦收 leader 待续位——持久待续下不收即无界残留（新焦按分支字母会被旧焦的待续位吞键派发）
       this.closeShortcuts(); // R158：切焦收速查（行集属旧焦的忙态与键位语境）
+      // 贴底设置面板随切焦收层（2026-12-13 冷读第 1 轮清偿——两模式同路）：面板呈现的是
+      // 旧焦的 (current) 标注与审批策略快照，而宿主选定回调读 `focusedId`（已是新焦）
+      // ——不收即按过期快照误改新焦会话（含只读受控子代理会话的设置禁用约束）。
+      // 终端滚动转录模式自本批起打开面板不再挂起主屏，切焦路径对该模式同样可达
+      this.closePicker();
       this.swapFocusDraft(previousSessionId, sessionId);
       // 态⑤ 记录按会话分账（compactionRecords）——切焦不清账；新焦记录存在时
       // 由下方「按聚焦会话记录重建态⑤」入态（07 篇 L271 2026-12-09 批注 ③）

@@ -22489,6 +22489,113 @@ describe('五枚设置选择器统一为贴底设置面板：布局预算、双�
         expect(h30 - h20).toBe(4);
         expect(h45 - h20).toBe(8);
       });
+
+      it('切焦收贴底设置面板：面板在场时 onRepaint 切到他会话 → 句柄归空、视图栈清零、新焦帧零旧面板残留且可重开', () => {
+        const rig = makeModeRig(mode, {}, 24);
+        const { io, backend } = rig;
+        expect(backend.openModelPicker(MANY_30, 'alpha/m-00', () => {})).toBe(true);
+        rig.pump();
+        const internal = backend as unknown as {
+          pickerHandle: unknown;
+          pickerView: unknown;
+          stack: { size: number };
+        };
+        expect(internal.pickerHandle).not.toBeNull();
+
+        // 切焦到 s2（会话被删自动切换 / 切到只读受控子代理等异步路径同形）：旧焦设置面板随切焦收层
+        io.reset();
+        backend.onRepaint('s2', [assistantMsg('新会话的回答')], null);
+        rig.pump();
+        expect(internal.pickerHandle).toBeNull(); // 修前：旧焦面板滞留底部栈
+        expect(internal.pickerView).toBeNull();
+        expect(internal.stack.size).toBe(0);
+        // 切焦帧：新会话转录可见、编辑器槽位归还、驱动保持 running
+        //（终端滚动模式一帧两拍：权威重建先按旧布局落固定区、随后新布局整段重画抹掉旧面板行）
+        expect(stripAnsi(io.bytes)).toContain('新会话的回答');
+        expect(stripAnsi(io.bytes)).toContain('输入消息');
+        expect(backend.lifecycle).toBe('running');
+        // 稳态复核：同焦投影推进再重画（终端滚动模式权威全量重建、全屏视图模式差分落新行）
+        // ——帧内零旧面板条目
+        io.reset();
+        backend.onRepaint('s2', [assistantMsg('新会话的回答'), assistantMsg('追问一句')], null);
+        rig.pump();
+        expect(stripAnsi(io.bytes)).toContain('追问一句');
+        expect(stripAnsi(io.bytes)).not.toContain('alpha/m-00'); // 修前：面板滞留、条目照常重画
+        // 收层后新焦可重开（互斥位已释放）
+        expect(backend.openModelPicker(MANY_30, 'alpha/m-00', () => {})).toBe(true);
+        rig.pump();
+        expect((backend as unknown as { pickerHandle: unknown }).pickerHandle).not.toBeNull();
+      });
+
+      it('设置面板在场时延后审批晋升自动收层：流式期入队 → 开 /model → 流停晋升 → 审批面板上屏可按 y 结算（起屏后全程零 1049 / 零 3J）', async () => {
+        const rig = makeModeRig(mode, { sessionId: SESSION }, 24);
+        const { io, backend, calls } = rig;
+        const internal = backend as unknown as { pickerHandle: unknown; delayedApprovals: unknown[] };
+        // 分段取证 + 全程字节累计（每段清账前先并入——末尾对全程字节断言零备用屏序列）
+        const whole: string[] = [];
+        const tally = (): void => {
+          whole.push(io.bytes);
+          io.reset();
+        };
+        // 真实对话态 + 流式输出在场（审批到达即入延后队、不上屏）；首次投影装入的权威重建帧
+        //（含启动形清屏）不取证——取证面自流式起流起
+        backend.onRepaint(
+          SESSION,
+          [{ role: 'user', content: [{ type: 'text', text: '跑一下测试' }], timestamp: 1 } as never],
+          null,
+        );
+        rig.pump();
+        io.reset();
+        emit(backend, { type: 'message_start', role: 'assistant' });
+        emit(backend, {
+          type: 'message_update',
+          role: 'assistant',
+          partial: {
+            role: 'assistant',
+            content: [{ type: 'text', text: '流式输出中…' }],
+            stopReason: 'stop',
+            timestamp: 2,
+          },
+        });
+        rig.pump();
+        tally();
+        const approval = backend.askApproval(SESSION, {
+          summary: '运行测试',
+          toolName: 'bash',
+          toolCall: { callId: 'st-cr1', toolName: 'bash', arguments: { command: 'npm test' } },
+        });
+        rig.pump();
+        expect(internal.delayedApprovals).toHaveLength(1);
+        expect(stripAnsi(io.bytes)).not.toContain('要运行下面的命令吗？');
+
+        // 流式期开 /model（任务进行中可用）——面板在场
+        expect(backend.openModelPicker(MANY_30, 'alpha/m-00', () => {})).toBe(true);
+        rig.pump();
+        expect(internal.pickerHandle).not.toBeNull();
+
+        // 轮终态流停（助手定稿 + agent_end）→ 延后审批晋升：先自动收设置面板再呈审批面板（07 篇 L220 ②）
+        tally();
+        emit(backend, { type: 'message_end', message: assistantMsg('流式输出结束') });
+        emit(backend, { type: 'agent_end', status: 'completed' });
+        rig.pump();
+        expect(internal.pickerHandle).toBeNull(); // 修前缺口：晋升路「自动收层」有标题无断言——两道幂等收层同时失效即审批叠压设置面板
+        expect(internal.delayedApprovals).toHaveLength(0);
+        expect(stripAnsi(io.bytes)).toContain('要运行下面的命令吗？');
+        expect(backend.openTuiModePicker(false, () => {})).toBe(false); // 审批在场：设置面板拒开
+
+        // 审批面板拥有完整键面：按 y 正常结算
+        io.emitInput('y');
+        rig.pump();
+        await expect(approval).resolves.toBe('approve');
+        expect(calls.interrupted).toEqual([]);
+        // 两模式全程零备用屏往返、零清滚动缓冲（起屏之后的全部帧）
+        tally();
+        const all = whole.join('');
+        expect(all).toContain('切换模型'); // 前置自证：设置面板确曾上屏
+        expect(all).not.toContain('\x1b[?1049h');
+        expect(all).not.toContain('\x1b[?1049l');
+        expect(all).not.toContain('\x1b[3J');
+      });
     },
   );
 });
