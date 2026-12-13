@@ -283,8 +283,10 @@ function fitHintSegmentsByPriority(
       end = start + widths[index]!;
     }
   }
-  const fitted = [...chosen].sort((a, b) => a - b).map((index) => segments[index]!);
-  return { fitted, overflow: true, width: joinedWidth([...chosen].sort((a, b) => a - b)) };
+  // 入选全集按原输入下标序排一次（fitted 与合计宽共用——2026-12-13 冷读第 1 轮清偿：修前重复拷贝排序两次）
+  const sorted = [...chosen].sort((a, b) => a - b);
+  const fitted = sorted.map((index) => segments[index]!);
+  return { fitted, overflow: true, width: joinedWidth(sorted) };
 }
 
 /**
