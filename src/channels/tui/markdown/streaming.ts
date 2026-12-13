@@ -146,6 +146,7 @@ export class StreamingMarkdown implements Renderable {
   private countedWidth = -1;
   private countedBlocks: readonly MarkdownBlock[] = [];
   private countedCounts: number[] = [];
+  private countedTotal = 0;
 
   /**
    * 引用式链接账（2026-12-03 R107——07 篇 L196 ⑨ R31 批注尾「流式定义晚于引用到达
@@ -510,7 +511,7 @@ export class StreamingMarkdown implements Renderable {
 
   /* ---------------- 内部：已提交源行数 / 行集与独立预览 ---------------- */
 
-  /** 已提交源总行数（快路 O(1) / 常规路径走 D2 逐块行数算术缓存） */
+  /** 已提交源总行数（快路 O(1) / 常规路径走 D2 逐块行数算术缓存 O(1) 命中） */
   private committedLineCount(width: number): number {
     if (this.committedSource === '') return 0;
     const fast = this.openFence;
@@ -518,14 +519,8 @@ export class StreamingMarkdown implements Renderable {
       this.ensureFastLaid(fast, width);
       return fast.prefixRows.length + fast.gapBeforeCode + fast.flatCodeRows.length;
     }
-    const counts = this.ensureBlockCounts(width);
-    const blocks = this.committedDoc.blocks;
-    let total = 0;
-    for (let i = 0; i < counts.length; i++) {
-      if (total > 0 && blockGap(blocks[i - 1]!, blocks[i]!, counts[i - 1]!) === 1) total += 1;
-      total += counts[i]!;
-    }
-    return total;
+    this.ensureBlockCounts(width);
+    return this.countedTotal;
   }
 
   /** 已提交源渲染行集（快路增量拼接 / 常规路径走 committedDoc 块级缓存） */
@@ -541,7 +536,7 @@ export class StreamingMarkdown implements Renderable {
       return out;
     }
     const before = getCodeLineLayoutCounter();
-    const rows = this.committedDoc.prefixRows(width, this.committedDoc.blockCount);
+    const rows = this.committedDoc.rowsFor(width);
     this.codeLayouts += getCodeLineLayoutCounter() - before;
     return rows;
   }
@@ -597,18 +592,16 @@ export class StreamingMarkdown implements Renderable {
     if (rows.length === 0) return null;
 
     // 计算与已提交源末块之间的空距（无已提交源或已提交源零行时为 0）——按原始待定尾行
-    // 判定（截停 / 剥隐不前置），已提交源行供表头候选的下一行查位
+    // 判定（截停 / 剥隐不前置），单帧 O(1) 不切分历史 committedSource
     let gap: 0 | 1 = 0;
     if (committedBlocks.length > 0 && this.committedLineCount(width) > 0) {
       const counts = this.ensureBlockCounts(width);
       const lastIdx = committedBlocks.length - 1;
-      const rawBody = this.committedSource.endsWith('\n') ? this.committedSource.slice(0, -1) : this.committedSource;
       gap = previewGapRows(
         committedBlocks[lastIdx]!,
         counts[lastIdx] ?? 0,
         this.pendingLine,
         this.scan.endsWithBlankLine,
-        rawBody.split('\n'),
       );
     }
 
@@ -618,15 +611,19 @@ export class StreamingMarkdown implements Renderable {
 
   /**
    * 逐块行数缓存保位（D2）：换宽清账（防错位命中——与 MarkdownDoc.openWidth
-   * 同律）；块序前缀 blockEquals 承接（append-only 前提下前缀结构恒同），
-   * 分歧行起 blockRows 重算。
+   * 同律）；同宽同块数组引用 O(1) 直接命中，否则按块序前缀 blockEquals 承接
+   * （append-only 前提下前缀结构恒同），分歧行起 blockRows 重算并同步总行数。
    */
   private ensureBlockCounts(width: number): number[] {
     const blocks = this.committedDoc.blocks;
+    if (this.countedWidth === width && this.countedBlocks === blocks && this.countedCounts.length === blocks.length) {
+      return this.countedCounts;
+    }
     if (this.countedWidth !== width) {
       this.countedWidth = width;
       this.countedBlocks = [];
       this.countedCounts = [];
+      this.countedTotal = 0;
     }
     let carry = 0;
     const maxCarry = Math.min(this.countedBlocks.length, blocks.length);
@@ -637,15 +634,24 @@ export class StreamingMarkdown implements Renderable {
     ) {
       carry++;
     }
-    if (carry === blocks.length && this.countedCounts.length === blocks.length) return this.countedCounts;
+    if (carry === blocks.length && this.countedCounts.length === blocks.length) {
+      this.countedBlocks = blocks;
+      return this.countedCounts;
+    }
     const counts = this.countedCounts.slice(0, carry);
     const before = getCodeLineLayoutCounter();
     for (let i = carry; i < blocks.length; i++) {
       counts.push(blockRows(blocks[i]!, Math.max(1, width), this.theme, 0, this._startColumn).length);
     }
     this.codeLayouts += getCodeLineLayoutCounter() - before;
+    let total = 0;
+    for (let i = 0; i < counts.length; i++) {
+      if (total > 0 && blockGap(blocks[i - 1]!, blocks[i]!, counts[i - 1]!) === 1) total += 1;
+      total += counts[i]!;
+    }
     this.countedBlocks = blocks;
     this.countedCounts = counts;
+    this.countedTotal = total;
     return counts;
   }
 }

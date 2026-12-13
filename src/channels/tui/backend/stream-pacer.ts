@@ -668,6 +668,10 @@ export class StreamPacer {
         }
       }
       this.activateReadyLeadingBlocks(false);
+      // 队列因折叠主动弃队而归空：复位比例加速滞回位回基线（L220 ③），不误起 250 ms 冷却
+      if (!this.hasBacklog) {
+        this.accelerated = false;
+      }
     }
   }
 
@@ -886,6 +890,10 @@ export class StreamPacer {
     const colTicks = totalLines > 0 ? Math.max(1, remainingTicks - 1) : remainingTicks;
     const colBudget = Math.max(1, Math.ceil(tailCols / colTicks));
     this.releaseCursorFromBlock(head, colBudget);
+    // 终拍（remainingTicks === 1）同拍兜底收口后续块（与完整行分支对称，守 ≤ 200 ms 上限）
+    if (remainingTicks === 1) {
+      this.flushBlocksAll();
+    }
   }
 
   /** 根据积压量与队首等待时长评估双门加速与冷却，返回本拍倍率（加速态下 [2..12/24]） */

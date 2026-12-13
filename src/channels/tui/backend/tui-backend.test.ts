@@ -23232,9 +23232,25 @@ describe('流式节拍律批②（③S2：轨道 B 匀速放行 / R80 槽内单�
     const afterPageUpCount = (probe.transcript.snapshot.at(-1)?.text ?? '').split('\n').filter(Boolean).length;
     expect(afterPageUpCount).toBeLessThan(60); // 未被 flushAll 击穿节拍
 
-    // 继续推拍：离底锚仍稳锁定，不被强拉回底
-    rig.clock.advance(32 * 4);
+    // 继续推拍：离底锚仍稳锁定，不被强拉回底（同时仍有队列在途）
+    rig.clock.advance(32 * 2);
     expect(driver.transcriptInteraction?.kind).toBe('scrolled');
+    const beforeEndCount = (probe.transcript.snapshot.at(-1)?.text ?? '').split('\n').filter(Boolean).length;
+    expect(beforeEndCount).toBeLessThan(60);
+
+    // 流式期按 End 回到底部：不触发 flushAll、恢复底随态（transcriptInteraction === null），
+    // 且后续轨道 B tick 新放行行继续自动贴底可见
+    rig.io.emitInput('\x1b[F');
+    rig.pump();
+    expect(driver.transcriptInteraction).toBeNull();
+    const afterEndCount = (probe.transcript.snapshot.at(-1)?.text ?? '').split('\n').filter(Boolean).length;
+    expect(afterEndCount).toBe(beforeEndCount); // 正常流式期回底不击穿节拍
+    rig.io.reset();
+    rig.clock.advance(32);
+    const resumedCount = (probe.transcript.snapshot.at(-1)?.text ?? '').split('\n').filter(Boolean).length;
+    expect(resumedCount).toBeGreaterThan(afterEndCount);
+    expect(driver.transcriptInteraction).toBeNull(); // 持续底随跟拍
+    expect(stripAnsi(rig.io.bytes)).toContain(`全屏行-${String(resumedCount).padStart(2, '0')}`);
 
     // 进入 message_end 短收尾态后再按 PageUp（专属分诊：短收尾态先排空定稿再翻页）
     const extra = lines + Array.from({ length: 10 }, (_, i) => `末段-${i + 1}\n`).join('');
@@ -23297,6 +23313,54 @@ describe('流式节拍律批②（③S2：轨道 B 匀速放行 / R80 槽内单�
     expect(stackSizeAfter).toBe(1);
     ac.abort();
     void approvalPromise;
+    rig.backend.stop();
+  });
+
+  it('【冷读 r1 回归锁】短收尾挂起态（pendingMessageEnd 非空）未经 message_start 直达第二条 assistant message_end：先排空定稿第一条再顺序定稿第二条、不丢不乱序', () => {
+    const rig = makeInteractive({}, 24);
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+    const firstBody = Array.from({ length: 12 }, (_, i) => `首条第${i + 1}行\n`).join('');
+    const firstMsg = {
+      role: 'assistant',
+      content: [{ type: 'text', text: firstBody }],
+      usage: usage10,
+      stopReason: 'stop',
+      timestamp: 1,
+    } as unknown as AgentMessage;
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: firstMsg });
+    emit(rig.backend, { type: 'message_end', message: firstMsg }); // 进入短收尾挂起态（pendingMessageEnd 非空）
+
+    // 未发 message_start，直达第二条非流式 assistant message_end
+    const secondMsg = {
+      role: 'assistant',
+      content: [{ type: 'text', text: '次条直注正文\n' }],
+      usage: usage10,
+      stopReason: 'stop',
+      timestamp: 2,
+    } as unknown as AgentMessage;
+    emit(rig.backend, { type: 'message_end', message: secondMsg });
+    rig.pump();
+    rig.clock.advance(256);
+
+    const probe = rig.backend as unknown as {
+      transcript: {
+        readonly snapshot: readonly {
+          kind: string;
+          doc?: { rowsFor: (w: number) => readonly (readonly { grapheme: string }[])[] };
+        }[];
+      };
+    };
+    const mdPlain = (b: { doc?: { rowsFor: (w: number) => readonly (readonly { grapheme: string }[])[] } }): string =>
+      (b.doc?.rowsFor(80) ?? []).map((row) => row.map((g) => g.grapheme).join('')).join('\n');
+    const mdBlocks = probe.transcript.snapshot.filter((b) => b.kind === 'markdown');
+    expect(mdBlocks.length).toBe(2);
+    expect(mdPlain(mdBlocks[0]!)).toContain('首条第12行');
+    expect(mdPlain(mdBlocks[1]!)).toContain('次条直注正文');
+    // 屏面输出顺序亦先首条后次条
+    const rendered = stripAnsi(rig.io.bytes);
+    expect(rendered.indexOf('首条第12行')).toBeGreaterThan(-1);
+    expect(rendered.indexOf('次条直注正文')).toBeGreaterThan(rendered.indexOf('首条第12行'));
     rig.backend.stop();
   });
 });

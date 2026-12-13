@@ -646,4 +646,93 @@ describe('StreamPacer——轨道 B 节拍件（快慢判定 / 比例加速与�
     expect(p.hasBacklog).toBe(false);
     expect(p.beginTailDrain(msg, true, 1).drained).toBe(true);
   });
+
+  it('【冷读 r1 回归锁】展开加速中 true→false 清弃思考队列归空须复位 accelerated：后续小正文回基线 1 行/拍且不误起冷却', () => {
+    const p = mkPacer();
+    const thinkBurst = Array.from({ length: 15 }, (_, i) => `思${i + 1}\n`).join('');
+    p.ingest(assistantPartial([{ type: 'thinking', thinking: thinkBurst }]), true, 0);
+    // t=32：积压 15 行（≥ 12）命中常规加速门，放行 2 行，进入加速态
+    const sAccel = p.tick(true, 32);
+    expect(sAccel.thinking.split('\n').filter(Boolean).length).toBe(2);
+
+    // t=40：切回折叠（true → false）清弃思考队列，整个 pacer 归空（!hasBacklog）
+    p.onEffectiveThinkingExpandedChange(false, 40);
+    expect(p.hasBacklog).toBe(false);
+
+    // t=500：后续仅到达 3 行正文（远低于 12 行常规门且多行整块不走慢流直出）；
+    // t=532（wait=32ms < 300ms）：须按基线放行 1 行（正1\n），绝不能因遗留 accelerated=true 放行 2 行
+    p.ingest(
+      assistantPartial([
+        { type: 'thinking', thinking: thinkBurst },
+        { type: 'text', text: '正1\n正2\n正3\n' },
+      ]),
+      false,
+      500,
+    );
+    expect(p.snapshot().text).toBe('');
+    const sBase1 = p.tick(false, 532);
+    expect(sBase1.text).toBe('正1\n'); // 基线 1 行/拍
+    const sBase2 = p.tick(false, 564);
+    expect(sBase2.text).toBe('正1\n正2\n');
+    const sBase3 = p.tick(false, 596);
+    expect(sBase3.text).toBe('正1\n正2\n正3\n');
+    expect(p.hasBacklog).toBe(false);
+
+    // 紧接着 t=600（距 t=596 仅 4ms < 250ms）若误起冷却，12 行常规加速门会被拦截；
+    // 未误起冷却则 t=632 须正常命中常规加速（放行 2 行）
+    const nextBurst = Array.from({ length: 12 }, (_, i) => `续${i + 1}\n`).join('');
+    p.ingest(
+      assistantPartial([
+        { type: 'thinking', thinking: thinkBurst },
+        { type: 'text', text: `正1\n正2\n正3\n${nextBurst}` },
+      ]),
+      false,
+      600,
+    );
+    const sNext = p.tick(false, 632);
+    const addedCount = sNext.text.replace('正1\n正2\n正3\n', '').split('\n').filter(Boolean).length;
+    expect(addedCount).toBe(2); // 正常命中常规加速（未被虚冷却拦截）
+  });
+
+  it('【冷读 r1 回归锁】多块纯尾行（thinking 尾 + text 尾 / 完整行）短收尾终拍 remainingTicks===1 兜底 ≤ 200 ms 收口', () => {
+    // 场景 1：前块思考未闭合尾行 + 后块正文未闭合尾行
+    const p1 = mkPacer();
+    const kTail = 'A'.repeat(200);
+    const tTail = 'B'.repeat(20);
+    const msg1 = assistantPartial([
+      { type: 'thinking', thinking: kTail },
+      { type: 'text', text: tTail },
+    ]);
+    p1.ingest(msg1, true, 1000);
+    expect(p1.beginTailDrain(msg1, true, 1000).drained).toBe(false);
+    let now = 1000;
+    let done = false;
+    while (!done && now < 1400) {
+      now += 32;
+      done = p1.tick(true, now).tailDrainCompleted;
+    }
+    expect(done).toBe(true);
+    expect(now - 1000).toBeLessThanOrEqual(200); // 第 6 拍 t=1192（192ms ≤ 200ms）终拍即收口，不拖到第 7 拍 1224
+    expect(p1.snapshot().thinking).toBe(kTail);
+    expect(p1.snapshot().text).toBe(tTail);
+
+    // 场景 2：前块思考未闭合尾行 + 后块完整行
+    const p2 = mkPacer();
+    const msg2 = assistantPartial([
+      { type: 'thinking', thinking: kTail },
+      { type: 'text', text: '正1\n正2\n' },
+    ]);
+    p2.ingest(msg2, true, 1000);
+    expect(p2.beginTailDrain(msg2, true, 1000).drained).toBe(false);
+    now = 1000;
+    done = false;
+    while (!done && now < 1400) {
+      now += 32;
+      done = p2.tick(true, now).tailDrainCompleted;
+    }
+    expect(done).toBe(true);
+    expect(now - 1000).toBeLessThanOrEqual(200);
+    expect(p2.snapshot().thinking).toBe(kTail);
+    expect(p2.snapshot().text).toBe('正1\n正2\n');
+  });
 });

@@ -6110,6 +6110,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
       // 分支二：聚焦 assistant message_end —— 用量与统计账立即落账；队列非空则挂起定稿进入 ≤ 200 ms 短收尾
       if (event.type === 'message_end' && isStandardMessage(event.message) && event.message.role === 'assistant') {
+        // 防挂起短收尾被直达的下一条 assistant message_end 覆写或乱序定稿（与 message_update 对称）
+        if (this.pendingMessageEnd !== null || this.pendingAgentEndCompleted !== null) {
+          this.flushPacerAndCompletePending();
+        }
         const now = this.now();
         this.pendingUsage = event.message.usage;
         this.turnEstimator.onSettled(event.message.usage);

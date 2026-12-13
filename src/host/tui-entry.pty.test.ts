@@ -1942,6 +1942,12 @@ const TRACK_B_LINES = Array.from(
 function trackBEntryScript(): string {
   const usage = '{ input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 }';
   const fastText = `${TRACK_B_LINES.join('\n')}\n`;
+  const interleaveThinking2 = [
+    '**二阶段复核（一）**\n持续核对交错思考窗口内任务行单调隐藏与滚动区几何一致性，确保长思考流跨越多个渲染帧。',
+    '**二阶段复核（二）**\n逐项校验折叠思考标签切回进行态后的驻留窗节奏，以及本轮计数读数跨 300 ms 窗口后的平稳刷新。',
+    '**二阶段复核（三）**\n确认前段已落屏正文在交错思考重入期间零重排、零闪烁，任务行隐藏单调锁在整槽生命周期内不回弹。',
+    '**二阶段复核（四）**\n核对多行长思考结束后切入第二段正文时的源序衔接、短收尾时限与终态全缓冲零丢行零重影。',
+  ].join('\n');
   return [
     `const root = process.argv[2];`,
     `const { runTuiEntry } = await import(root + '/src/host/tui-entry.ts');`,
@@ -1959,7 +1965,7 @@ function trackBEntryScript(): string {
     `  () => ({ role: 'assistant', content: [`,
     `    { type: 'thinking', thinking: '**一阶段分析**\\n准备输出第一段正文。' },`,
     `    { type: 'text', text: '#I01# 首段正文输出完毕。\\n' },`,
-    `    { type: 'thinking', thinking: '**二阶段复核**\\n继续核对边界条件与细节。' },`,
+    `    { type: 'thinking', thinking: ${JSON.stringify(interleaveThinking2)} },`,
     `    { type: 'text', text: '#I02# 最终结论输出完毕。\\n' },`,
     `  ], usage, stopReason: 'stop', timestamp: 2 }),`,
     `]);`,
@@ -2016,6 +2022,7 @@ describe('流式节拍律批②——真 PTY 轨道 B 高速正文与交错思�
       const seenPerFrame: number[] = [];
       let sawI01 = false;
       let sawI02 = false;
+      let interleaveFrames = 0;
       let taskReappearedDuringInterleave = false;
       for (const frame of frames) {
         await new Promise<void>((resolve) => term.write(frame, resolve));
@@ -2036,8 +2043,11 @@ describe('流式节拍律批②——真 PTY 轨道 B 高速正文与交错思�
         } else if (sawI01 && !sawI02) {
           if (joined.includes('#I02#')) {
             sawI02 = true;
-          } else if (snap.taskIndex >= 0) {
-            taskReappearedDuringInterleave = true;
+          } else {
+            interleaveFrames += 1;
+            if (snap.taskIndex >= 0) {
+              taskReappearedDuringInterleave = true;
+            }
           }
         }
       }
@@ -2058,7 +2068,10 @@ describe('流式节拍律批②——真 PTY 轨道 B 高速正文与交错思�
       // 渐进性：出现至少 1 个中间态（非单帧 0→24 整屏瞬跳）
       const nonZeroDistinct = new Set(seenPerFrame.filter((n) => n > 0 && n < 24));
       expect(nonZeroDistinct.size, '高速 24 行正文应逐拍渐进显现而非单帧 0→24 瞬跳').toBeGreaterThanOrEqual(1);
-      // R80 隐藏态槽内单调锁：#I01# 落屏隐藏后至 #I02# 期间任务行不得复现
+      // R80 隐藏态槽内单调锁：防空转假绿——须真实观测到 #I01# 隐藏帧、交错思考窗 ≥ 1 帧与 #I02# 结束帧
+      expect(sawI01, '#I01# 落屏后应观测到 R80 任务行隐藏').toBe(true);
+      expect(sawI02, '应观测到 #I02# 落屏结束交错思考窗').toBe(true);
+      expect(interleaveFrames, '交错思考窗（#I01# 至 #I02# 之间）须至少观测到 1 帧').toBeGreaterThanOrEqual(1);
       expect(taskReappearedDuringInterleave, '交错思考期任务行不应复现（R80 槽内单调锁）').toBe(false);
     },
     240_000,

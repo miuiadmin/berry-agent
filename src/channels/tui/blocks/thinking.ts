@@ -143,11 +143,12 @@ function previewBudget(prefix: string, hint: string, columns: number): number {
 }
 
 /**
- * 标签预览文单源（采样位在场取采样值，缺席按 text 现算）：
- * 采样值 = 调用方按当时列宽算好的显示预览文（编排层轨道 A 冲出时写入——与原文解耦）。
+ * 标签预览文单源（采样位在场取采样值并按当前实得 budget 夹紧兜底，缺席按 text 现算）：
+ * 采样值 = 调用方按当时列宽算好的显示预览文（编排层轨道 A 冲出时写入——与原文解耦）；
+ * 若同列宽下前缀随后变宽（如交错思考排空致时长前缀拉长），ellipsize 夹紧保证单行标签绝不撑折。
  */
 function previewOf(text: string, sampled: string | null | undefined, budget: number): string {
-  if (sampled !== null && sampled !== undefined) return budget <= 0 ? '' : sampled;
+  if (sampled !== null && sampled !== undefined) return budget <= 0 ? '' : ellipsize(sampled, budget);
   return thinkingPreviewText(text, budget);
 }
 

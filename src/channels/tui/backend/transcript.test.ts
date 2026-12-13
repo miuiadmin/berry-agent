@@ -5138,4 +5138,42 @@ describe('LiveTranscript 轨道 B 节拍写入面（isThinkingExpanded & applyPa
     const thinkingBlock = t.snapshot.find((b) => b.kind === 'thinking');
     expect(thinkingBlock?.kind === 'thinking' ? thinkingBlock.durationMs : null).toBe(150);
   });
+
+  it('【冷读 r1 回归锁】交错思考 K2→T2 单次合并排空（thinkingSettled 维持 true）：thinkingSettledAt 须更新至最新上游时刻', () => {
+    const slotOf = (tr: LiveTranscript): Extract<TranscriptBlock, { kind: 'streaming' }> => {
+      const last = tr.snapshot.at(-1);
+      if (last === undefined || last.kind !== 'streaming') throw new Error('expected streaming slot');
+      return last;
+    };
+    let clock = 100;
+    const t = new LiveTranscript({ now: () => clock });
+    // K1(t=100) → T1(t=200) 落屏，slot.thinkingSettled 翻 true、settledAt = 200
+    clock = 200;
+    t.applyPacedStreamingUpdate({
+      text: '首段正文\n',
+      thinking: '一阶段思考',
+      thinkingSettled: true,
+      thinkingStartAt: 100,
+      thinkingSettledAt: 200,
+    });
+    expect(slotOf(t).thinkingSettled).toBe(true);
+    expect(slotOf(t).thinkingSettledAt).toBe(200);
+
+    // 上游陆续完成 K2(t=300) → T2(t=500)，一次 flushAll 合并放行：thinkingSettled 仍为 true，但上游钟戳推进至 500
+    clock = 520;
+    t.applyPacedStreamingUpdate({
+      text: '首段正文\n二段正文\n',
+      thinking: '一阶段思考\n\n二阶段思考',
+      thinkingSettled: true,
+      thinkingStartAt: 100,
+      thinkingSettledAt: 500,
+    });
+    expect(slotOf(t).thinkingSettled).toBe(true);
+    expect(slotOf(t).thinkingSettledAt).toBe(500);
+
+    // 定稿时长须计入二阶段思考：500 - 100 = 400 ms（非陈值 100 ms）
+    apply(t, { type: 'message_end', message: assistantMsg('首段正文\n二段正文\n', [], '一阶段思考\n\n二阶段思考') });
+    const thinkingBlock = t.snapshot.find((b) => b.kind === 'thinking');
+    expect(thinkingBlock?.kind === 'thinking' ? thinkingBlock.durationMs : null).toBe(400);
+  });
 });

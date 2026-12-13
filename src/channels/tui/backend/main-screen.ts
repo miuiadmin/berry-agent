@@ -48,12 +48,11 @@
  * 轮件 A——「不稳定尾自身超视口时接受滚动」句退役）：渲染帽 + 写出起点
  * 截断双控——不稳内容流式期零滚动写入 scrollback（多份列宽残卷病灶根除）、
  * 帽外顶行暂不可见（mutable tail 语义）；溢出期稳定前缀冻结升格 + **分离
- * 双渲染**（43 轮件 B）：冻结带帽无穷（窗头 = frozen 构造保证——42 轮单
- * 调用帽在不稳尾 > 窗容的混合溢出形回抬错位洞根杀）+ 释放账节律（Smooth
- * 匀速 2 行/帧 + 深度/龄双门一跳式追平——溢出滚动节奏化，亚百毫秒平滑
- * 非 42 轮帧批量跳；pacing 关/时基缺席档退化全量形）+ 尾窗带底 W 行自带
- * 回抬（writeFrom 截断退役）；message_end 定稿整段升格 durable 全量直写
- * 照旧（B 段 skip 族不动）。
+ * 双渲染**（43 轮件 B 保留双渲染拓扑）：冻结带帽无穷（窗头 = frozen 构造保证——
+ * 42 轮单调用帽在不稳尾 > 窗容的混合溢出形回抬错位洞根杀）+ 尾窗带底 W 行自带
+ * 回抬（writeFrom 截断退役）；流式节拍律批②起上游 StreamPacer 单源控拍，下游
+ * 释放节律已退役，对上游已放行且稳定行直接全量冻结；message_end 定稿整段升格
+ * durable 全量直写照旧（B 段 skip 族不动）。
  */
 import { CellGrid, type TerminalIO } from '../../engine/index.js';
 import {
@@ -267,9 +266,7 @@ export class MainScreen {
    * @param blocks 当前行集（帽内最近段——trim 可卸前缀）
    * @param blocksOffset 行集首块的历史裁块累计（绝对位对账输入——装配层取
    *   transcript.trimmedBlockCount；缺席 0 = 无裁块旧形）
-   * @param opts.now 节拍时基（挖掘 43 轮件 B——backend flush 注入 this.now()；
-   *   缺席 = 同步直出档时基失效 → 节拍恒全量追平（现行为回退形），时戳步
-   *   跳过防 +Infinity 入戳账）
+   * @param _opts 保留兼容位（流式节拍律批②起上游 StreamPacer 单源控拍，下游不再消费节拍时基）
    */
   present(blocks: readonly TranscriptBlock[], blocksOffset = 0, _opts?: { now?: number }): void {
     this.withFrame(() => {
@@ -420,24 +417,13 @@ export class MainScreen {
       );
       slotTotalPhysical = frozenBand.totalPhysical;
       const regionBottom = this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1;
-      // 步② 节拍步（43 轮件 B——溢出期稳定行匀速释放 + burst 追赶）：capacity
-      // 取**冻结前值**（冻结写出触滚容量自衡）。四小步单源：
-      //   开账（哨兵 −1 消费位——repaint/resize 权威重建与新槽有机起点两形
-      //   合一：开账即全量，重建后零重放动画）→ 让位（released 随 stableNow
-      //   回缩同帧同量收缩——违 append-only 律防位）→ 节拍（非溢出 / 缺 now
-      //   时基 / pacing off 恒全量〔= 42 轮全量冻结退化形〕；溢出有积压走
-      //   CatchUp 判据 **OR**：深度 ≥8 行或积压龄 ≥120ms → 一跳式全量追平，
-      //   否则 Smooth +2 行/帧 ≈120 行/s @60fps 帽——codex Smooth 同量级；
-      //   常量件内单源可调）→ 时戳（积压归零任一路径〔Smooth 追平/CatchUp
-      //   跳后/让位〕清戳、null 门即重戳——陈戳不可能残留，Smooth 恒可再
-      //   入场；缺 now 跳过防 +Infinity 入戳账）。
       const capacity = regionBottom - this.durableEndRow + 1;
       // 溢出判据按物理行（R32）：未冻段物理高 = 槽总物理高 − Σ已冻行物理高
       const frozenPhysical = this.frozenHeights.reduce((sum, h) => sum + h, 0);
       const overflow = frozenBand.totalPhysical - frozenPhysical - capacity;
       // 步② 直冻（流式节拍律批②——07 §4.1 L212 ③ & L220 ③）：上游 StreamPacer 单源控拍，
-      // 下游 Smooth / CatchUp 第二套释放账与顺向累取分支整体退役，对上游已放行且稳定的行
-      // 直接全量冻结；非溢出期照旧零冻结（尾段纯视口内重写零涉）。
+      // 下游第二套释放账整体退役，对上游已放行且稳定的行直接全量冻结；非溢出期照旧零冻结
+      // （尾段纯视口内重写零涉）。
       const freezeNow = overflow > 0 ? Math.max(0, stableNow - this.frozenSlotLines) : 0;
       if (freezeNow > 0) {
         this.slotTailCache = null; // 发生冻结——C 段缓存清空（帧末按新尾窗重建）

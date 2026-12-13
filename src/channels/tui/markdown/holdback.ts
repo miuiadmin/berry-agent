@@ -114,7 +114,7 @@ const EMPTY_SCAN: HoldbackScanResult = {
  */
 export function splitCommittedAndPending(text: string): { readonly committed: string; readonly pending: string } {
   if (text === '') return { committed: '', pending: '' };
-  const normalized = text.replace(/\r\n?/g, '\n');
+  const normalized = text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text;
   const lastNl = normalized.lastIndexOf('\n');
   if (lastNl < 0) return { committed: '', pending: normalized };
   return {
@@ -544,15 +544,14 @@ function lastLeafOf(block: MarkdownBlock): MarkdownBlock | null {
  * 其余循 blockGap。
  *
  * 门控与空距判定一律用**原始**待定尾行（行内未闭合链接截停 / 孤立强调剥隐不得前置——防
- * `**~~~` 先剥成 `~~~` 误触围栏抑制或扭曲空距判定）。committedLines = 已提交源行（表头候选
- * 判据的下一行查位——待定尾行恒末位，缺席 = 非表格续接）。
+ * `**~~~` 先剥成 `~~~` 误触围栏抑制或扭曲空距判定）。待定尾行恒居末位无后续行，故
+ * `startsNewBlock` 单元素数组即严格等价且单帧 O(1)。
  */
 export function previewGapRows(
   prevBlock: MarkdownBlock | undefined,
   prevRows: number,
   pendingLine: string,
   endsWithBlank: boolean,
-  committedLines: readonly string[] = [],
 ): 0 | 1 {
   if (prevBlock === undefined || prevRows <= 0) return 0;
   // (b) 紧跟单视觉行列表项——不论是否隔空行：裸列表符 / 含竖线完整列表项 / 任务项 / 纯数字前缀零空距
@@ -570,10 +569,8 @@ export function previewGapRows(
     const leaf = lastLeafOf(prevBlock);
     if (leaf === null) return 0;
     if (leaf.type === 'paragraph') {
-      const idx = committedLines.length;
       const breaksOut =
-        startsNewBlock(pendingLine, [...committedLines, pendingLine], idx) &&
-        startsNewBlock(`${pendingLine}x`, [...committedLines, `${pendingLine}x`], idx);
+        startsNewBlock(pendingLine, [pendingLine], 0) && startsNewBlock(`${pendingLine}x`, [`${pendingLine}x`], 0);
       return breaksOut ? blockGap(prevBlock, PREVIEW_PARAGRAPH, prevRows) : 0;
     }
   }

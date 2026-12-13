@@ -3248,7 +3248,8 @@ export class LiveTranscript {
     if (this.settleFlipped) {
       const rawSettledAt = state.thinkingSettledAt ?? this.now();
       settledAt = startAt !== null ? Math.max(startAt, rawSettledAt) : rawSettledAt;
-    } else if (settledNow && state.thinkingSettledAt !== null && settledAt === null) {
+    } else if (settledNow && state.thinkingSettledAt !== null) {
+      // 交错思考单次合并排空（thinkingSettled 维持 true）：采纳上游推进后的最新钟戳（义务 #4）
       settledAt = startAt !== null ? Math.max(startAt, state.thinkingSettledAt) : state.thinkingSettledAt;
     }
     this.blocks[this.blocks.length - 1] = {

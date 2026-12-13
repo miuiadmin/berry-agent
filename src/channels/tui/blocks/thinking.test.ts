@@ -9,6 +9,7 @@
  * 空文零行、槽/定稿同函数两渲染同行集（换装跳行不漂移的定位前提）。
  */
 import { describe, expect, it } from 'vitest';
+import { stringWidth } from '../../engine/index.js';
 import { DEFAULT_THEME } from '../theme/index.js';
 import { MarkdownDoc } from '../markdown/markdown.js';
 import { StreamingMarkdown } from '../markdown/streaming.js';
@@ -311,5 +312,29 @@ describe('采样预览位（view.previewText——轨道 A 折叠思考标签覆
     expect(renderThinkingStyledLines({ ...withPreviewText('体文', '采样头'), expanded: true }, 40)[0]!.plain).toBe(
       '思考中 · 采样头（ctrl+t 收起）',
     );
+  });
+
+  it('【冷读 r1 回归锁】采样预览在前缀变宽后须按当前实得 budget 夹紧（绝不越列宽撑折成 2 行）', () => {
+    const longText = '持续核对流式边界条件与交错思考钟戳状态机一致性分析说明';
+    const cols = 40;
+    // 先按较窄前缀（「思考中」6 列）在 40 列下采样出满预算预览
+    const sampledNarrow = thinkingPreviewFor(view(longText, false, 'streaming'), cols);
+    expect(sampledNarrow.length).toBeGreaterThan(0);
+
+    // 随后同一列宽下以更宽前缀（定稿「思考 · 2m 5s」12 列）渲染但未重采
+    const widerView: ThinkingView = {
+      ...view(longText, false, 'settled', 125_000),
+      previewText: sampledNarrow,
+    };
+    const label = thinkingLabelText(widerView, '展开', cols);
+    expect(stringWidth(label)).toBeLessThanOrEqual(cols);
+    expect(label).toContain('思考 · 2m 05s · ');
+    expect(label).toContain('…（ctrl+t 展开）');
+    // 采样值不超预算时原样返回、不添多余省略号
+    const fitView: ThinkingView = {
+      ...view(longText, false, 'settled', 125_000),
+      previewText: '简短',
+    };
+    expect(thinkingLabelText(fitView, '展开', cols)).toBe('思考 · 2m 05s · 简短（ctrl+t 展开）');
   });
 });
