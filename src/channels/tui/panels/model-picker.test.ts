@@ -10,7 +10,7 @@
  * - 8 行帽 + 上下指示位恒预留、`notice` 迁页脚 note 位、选中行整行底色填充。
  */
 import { describe, expect, it, vi } from 'vitest';
-import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
+import type { InputEvent, KeyEvent } from '../../engine/index.js';
 import { CellGrid, stringWidth } from '../../engine/index.js';
 import { MODEL_ROWS_CAP_MAX, MODEL_ROWS_CAP_MIN, ModelPicker, modelPickerRowCap } from './model-picker.js';
 import type { ModelPickerOptions } from './model-picker.js';
@@ -30,19 +30,6 @@ const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
 
 /** text 事件夹具（kitty 打字轨） */
 const t = (text: string): InputEvent => ({ kind: 'text', text }) as InputEvent;
-
-/** mouse 滚轮事件夹具 */
-const wheel = (dir: 'wheel-up' | 'wheel-down'): MouseEvent => ({
-  kind: 'mouse',
-  phase: 'press',
-  button: dir,
-  col: 0,
-  row: 1,
-  ctrl: false,
-  alt: false,
-  shift: false,
-  meta: false,
-});
 
 /** 读回一行（trimEnd） */
 function readRow(grid: CellGrid, row: number, width: number): string {
@@ -300,7 +287,7 @@ describe('ModelPicker `s` 仅本会话次要动作 + 选定/退出序律（R167 
     expect(p2.onSelect).toHaveBeenCalledWith('my-gw/gw-large');
   });
 
-  it('Ctrl+C 退出选择器不打断（R26）/ Ctrl+D 先收层再退柄 / 闭锁单次 / 滚轮 ±3 行', () => {
+  it('Ctrl+C 退出选择器不打断（R26）/ Ctrl+D 先收层再退柄 / 闭锁单次', () => {
     const { picker, onInterrupt, onExit, onQuit } = makePicker();
     picker.handleEvent(k('c', { ctrl: true }));
     expect(onExit).toHaveBeenCalledTimes(1);
@@ -313,34 +300,6 @@ describe('ModelPicker `s` 仅本会话次要动作 + 选定/退出序律（R167 
     fresh.picker.handleEvent(k('d', { ctrl: true }));
     expect(fresh.onExit).toHaveBeenCalledTimes(1);
     expect(fresh.onQuit).toHaveBeenCalledTimes(1);
-
-    const wheeled = makePicker({ current: 'zai/glm-5' });
-    wheeled.picker.handleEvent(wheel('wheel-down'));
-    wheeled.picker.handleEvent(k('enter'));
-    expect(wheeled.onSelect).toHaveBeenCalledWith('my-gw/gw-large');
-  });
-
-  it('过滤态首项 wheel-up / 末项 wheel-down 夹止不环绕跳端（甲 F3）', () => {
-    const targetEntries = [
-      { spec: 'a/alpha', provider: 'a', model: 'alpha' },
-      { spec: 'b/target-1', provider: 'b', model: 'target-1' },
-      { spec: 'c/gamma', provider: 'c', model: 'gamma' },
-      { spec: 'd/target-2', provider: 'd', model: 'target-2' },
-      { spec: 'e/epsilon', provider: 'e', model: 'epsilon' },
-    ];
-    const { picker, onSelect } = makePicker({ entries: targetEntries, current: 'b/target-1' });
-    picker.handleEvent(t('/'));
-    picker.handleEvent(t('target'));
-    const selected = (): string => dumpLines(picker, 80).lines.find((l) => l.startsWith('›')) ?? '';
-    expect(selected()).toContain('b/target-1');
-    picker.handleEvent(wheel('wheel-up')); // 首可见项上滚不环绕跳 d/target-2
-    expect(selected()).toContain('b/target-1');
-    picker.handleEvent(wheel('wheel-down')); // 下滚至末可见项 d/target-2
-    expect(selected()).toContain('d/target-2');
-    picker.handleEvent(wheel('wheel-down')); // 末可见项下滚不环绕跳 b/target-1
-    expect(selected()).toContain('d/target-2');
-    picker.handleEvent(k('enter'));
-    expect(onSelect).toHaveBeenCalledWith('d/target-2');
   });
 });
 

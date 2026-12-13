@@ -20,7 +20,7 @@ import type { HintSegment } from '../keys/hint.js';
 import { ListSelectionView, type SelectionItem } from '../surface/list-selection-view.js';
 import type { SurfaceView, ViewCompletion, ViewFixedSlot, ViewPresentation } from '../surface/types.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
-import { handlePickerWheel, isPlainSingleCharEvent, SETTINGS_PANEL_SLOT } from './picker-surface.js';
+import { isPlainSingleCharEvent, SETTINGS_PANEL_SLOT } from './picker-surface.js';
 
 /** `/tui` 脚注文案单源（设计稿 §7.4 L321——对偶 codex "Restart to apply. Launch overrides still apply."） */
 export const TUI_MODE_FOOTER_NOTE = '重启后生效；启动旗标仍优先';
@@ -170,9 +170,6 @@ export class TuiModePicker implements SurfaceView {
 
   handleEvent(event: InputEvent): boolean {
     if (this.exited || this.completion() !== 'active') return true;
-    if (event.kind === 'mouse') {
-      return handlePickerWheel(this.list, event);
-    }
     if (isPlainSingleCharEvent(event, 'q')) {
       this.completionOverride = 'cancelled';
       this.exit();

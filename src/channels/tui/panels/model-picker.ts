@@ -25,7 +25,7 @@ import type { HintSegment } from '../keys/hint.js';
 import { ListSelectionView, type SelectionItem } from '../surface/list-selection-view.js';
 import type { SurfaceView, ViewCompletion, ViewFixedSlot, ViewPresentation } from '../surface/types.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
-import { handlePickerWheel, isPlainSingleCharEvent, SETTINGS_PANEL_SLOT } from './picker-surface.js';
+import { isPlainSingleCharEvent, SETTINGS_PANEL_SLOT } from './picker-surface.js';
 
 /** `/model` 可见行帽下限（矮终端兜底——`clamp` 下界） */
 export const MODEL_ROWS_CAP_MIN = 8;
@@ -240,9 +240,6 @@ export class ModelPicker implements SurfaceView {
 
   handleEvent(event: InputEvent): boolean {
     if (this.exited || this.completion() !== 'active') return true;
-    if (event.kind === 'mouse') {
-      return handlePickerWheel(this.list, event);
-    }
     // 非搜索激活态下 `q` 为退出捷键；进入 `/` 按需搜索态后 `q` 归查询输入
     if (!this.list.searchFieldVisible && isPlainSingleCharEvent(event, 'q')) {
       this.completionOverride = 'cancelled';

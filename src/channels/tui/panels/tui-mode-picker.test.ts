@@ -8,7 +8,7 @@
  *   滚轮夹取、窄宽帧渲染与 `presentation(): 'inline'`。
  */
 import { describe, expect, it, vi } from 'vitest';
-import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
+import type { InputEvent, KeyEvent } from '../../engine/index.js';
 import { CellGrid } from '../../engine/index.js';
 import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 import {
@@ -27,18 +27,6 @@ const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
   meta: false,
   phase: 'press',
   ...mods,
-});
-
-const wheel = (dir: 'wheel-up' | 'wheel-down'): MouseEvent => ({
-  kind: 'mouse',
-  phase: 'press',
-  button: dir,
-  col: 0,
-  row: 1,
-  ctrl: false,
-  alt: false,
-  shift: false,
-  meta: false,
 });
 
 function readRow(grid: CellGrid, row: number, width: number): string {
@@ -148,13 +136,9 @@ describe('TuiModePicker（屏幕模型 B10——/tui 选择器）', () => {
     expect(onQuit).toHaveBeenCalledTimes(1);
   });
 
-  it('滚轮夹取步进与窄宽（40 列）安全渲染不崩', () => {
+  it('窄宽（40 列）安全渲染不崩并保留两项与脚注', () => {
     const picker = new TuiModePicker({ currentFullscreen: false, onSelect: () => {}, onExit: () => {} });
     picker.setMaxHeight(12);
-    picker.handleEvent(wheel('wheel-down'));
-    expect(dumpLines(picker, 96).lines.join('\n')).toMatch(/›\s*2\.\s*fullscreen/);
-    picker.handleEvent(wheel('wheel-up'));
-    expect(dumpLines(picker, 96).lines.join('\n')).toMatch(/›\s*1\.\s*scrollback/);
     // 窄宽不抛错且保留两项与脚注
     const narrow = dumpLines(picker, 40).lines.join('\n');
     expect(narrow).toContain('scrollback');

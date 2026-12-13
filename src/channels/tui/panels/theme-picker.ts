@@ -32,7 +32,7 @@ import { overlayBoard } from '../theme/custom.js';
 import { builtinPalette, DEFAULT_THEME, resolveTheme, type ResolvedTheme } from '../theme/index.js';
 import type { PartialSemanticPalette } from '../theme/semantic.js';
 import { headStyleOf } from './panel-chrome.js';
-import { handlePickerWheel, SETTINGS_PANEL_SLOT } from './picker-surface.js';
+import { SETTINGS_PANEL_SLOT } from './picker-surface.js';
 
 /** 主题条目（装配位合成：内置三档 + themes/ 目录文件名） */
 export interface ThemePickEntry {
@@ -540,9 +540,6 @@ export class ThemePicker implements SurfaceView {
 
   handleEvent(event: InputEvent): boolean {
     if (this.exited || this.completion() !== 'active') return true;
-    if (event.kind === 'mouse') {
-      return handlePickerWheel(this.list, event);
-    }
     return this.list.handleEvent(event);
   }
 

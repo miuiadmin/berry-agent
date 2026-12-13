@@ -39,14 +39,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CellGrid, stringWidth, truncateToWidth } from '../../engine/index.js';
 import { OverlayStack } from './overlay.js';
-import {
-  ApprovalPanel,
-  ConfirmPanel,
-  fixedSlotOf,
-  SELECT_CANCELLED,
-  SelectPanel,
-  type ViewportCapAware,
-} from './select-confirm.js';
+import { ApprovalPanel, ConfirmPanel, SELECT_CANCELLED, SelectPanel, type ViewportCapAware } from './select-confirm.js';
+import { viewFixedSlotOf } from '../surface/types.js';
 import { ViewStack } from '../surface/view-stack.js';
 import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 import { Keymap } from '../keys/registry.js';
@@ -986,15 +980,15 @@ describe('B7 声明位迁建——instanceof 分组退役改声明位分诊（�
     expect(new ApprovalPanel({ options: [{ value: 'a', label: '甲' }] }).presentation()).toBe('inline');
   });
 
-  it('槽位声明：ApprovalPanel.fixedSlot() = approval；SelectPanel / ConfirmPanel 未声明归 overlay（fixedSlotOf 单源）', () => {
+  it('槽位声明：ApprovalPanel.fixedSlot() = approval；SelectPanel / ConfirmPanel 未声明归 overlay（viewFixedSlotOf 单源）', () => {
     const approval = new ApprovalPanel({ options: [{ value: 'approve', label: '批准' }] });
     expect(approval.fixedSlot()).toBe('approval');
-    expect(fixedSlotOf(approval)).toBe('approval');
-    expect(fixedSlotOf(new SelectPanel({ options: [{ value: 'a', label: '甲' }] }))).toBe('overlay');
-    expect(fixedSlotOf(new ConfirmPanel({ message: 'm' }))).toBe('overlay');
+    expect(viewFixedSlotOf(approval)).toBe('approval');
+    expect(viewFixedSlotOf(new SelectPanel({ options: [{ value: 'a', label: '甲' }] }))).toBe('overlay');
+    expect(viewFixedSlotOf(new ConfirmPanel({ message: 'm' }))).toBe('overlay');
     // 任意声明同位的视图即同带（零逻辑子类之外的可声明性——声明位分诊的判据面）
     const declared = Object.assign(new ConfirmPanel({ message: 'm' }), { fixedSlot: () => 'approval' as const });
-    expect(fixedSlotOf(declared)).toBe('approval');
+    expect(viewFixedSlotOf(declared)).toBe('approval');
   });
 
   it('ConfirmPanel 声明位：presentation inline、completion 随 y / n 翻（帧与键面零变化）', () => {

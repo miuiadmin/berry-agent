@@ -18,7 +18,7 @@ import type { HintSegment } from '../keys/hint.js';
 import { ListSelectionView, type SelectionItem } from '../surface/list-selection-view.js';
 import type { SurfaceView, ViewCompletion, ViewFixedSlot, ViewPresentation } from '../surface/types.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
-import { handlePickerWheel, isPlainSingleCharEvent, SETTINGS_PANEL_SLOT } from './picker-surface.js';
+import { isPlainSingleCharEvent, SETTINGS_PANEL_SLOT } from './picker-surface.js';
 
 /** 档位条目（装配位从 THINKING_LEVELS 单源合成——本件不 import conversation） */
 export interface ThinkingPickEntry {
@@ -159,9 +159,6 @@ export class ThinkingPicker implements SurfaceView {
 
   handleEvent(event: InputEvent): boolean {
     if (this.exited || this.completion() !== 'active') return true;
-    if (event.kind === 'mouse') {
-      return handlePickerWheel(this.list, event);
-    }
     if (isPlainSingleCharEvent(event, 'q')) {
       this.completionOverride = 'cancelled';
       this.exit();

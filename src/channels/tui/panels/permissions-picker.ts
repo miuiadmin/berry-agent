@@ -20,7 +20,7 @@ import type { HintSegment } from '../keys/hint.js';
 import { ListSelectionView, type SelectionItem } from '../surface/list-selection-view.js';
 import type { SurfaceView, ViewCompletion, ViewFixedSlot, ViewPresentation } from '../surface/types.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
-import { handlePickerWheel, isPlainSingleCharEvent, SETTINGS_PANEL_SLOT } from './picker-surface.js';
+import { isPlainSingleCharEvent, SETTINGS_PANEL_SLOT } from './picker-surface.js';
 
 /** 标题式头行文案（07 §4.1 L288 R39 批注钉死句——host 测试断言同引） */
 export const PERMISSIONS_PICKER_TITLE = '更新模型权限';
@@ -202,9 +202,6 @@ export class PermissionsPicker implements SurfaceView {
 
   handleEvent(event: InputEvent): boolean {
     if (this.exited || this.completion() !== 'active') return true;
-    if (event.kind === 'mouse') {
-      return handlePickerWheel(this.list, event);
-    }
     if (isPlainSingleCharEvent(event, 'q')) {
       this.completionOverride = 'cancelled';
       this.exit();

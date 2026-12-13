@@ -12,7 +12,7 @@
  * - `previewThemeOf` / `swatchOf` / `bandSwatchOf` 纯函数色深同源锁保留。
  */
 import { describe, expect, it, vi } from 'vitest';
-import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
+import type { InputEvent, KeyEvent } from '../../engine/index.js';
 import { CellGrid, color256, colorRgb, colorRgbOf, stringWidth, type ColorValue } from '../../engine/index.js';
 import { bandSwatchOf, previewThemeOf, swatchOf, ThemePicker } from './theme-picker.js';
 import type { ThemePickEntry, ThemePickerOptions } from './theme-picker.js';
@@ -30,19 +30,6 @@ const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
   meta: false,
   phase: 'press',
   ...mods,
-});
-
-/** mouse 滚轮事件夹具 */
-const wheel = (dir: 'wheel-up' | 'wheel-down'): MouseEvent => ({
-  kind: 'mouse',
-  phase: 'press',
-  button: dir,
-  col: 0,
-  row: 1,
-  ctrl: false,
-  alt: false,
-  shift: false,
-  meta: false,
 });
 
 /** 条目夹具：内置三档 + 自定义两枚（其一坏文件） */
@@ -408,36 +395,6 @@ describe('ThemePicker 键面与选中形', () => {
     });
     pD.picker.handleEvent(k('d', { ctrl: true }));
     expect(dCalls).toEqual(['exit', 'quit']);
-  });
-
-  it('滚轮 ±3 行夹取不环绕（含过滤态首项 wheel-up / 末项 wheel-down 不环绕跳端——甲 F3）', () => {
-    const { picker, onSelect } = makePicker({ current: 'auto' });
-    const selected = (): string => dumpLines(picker, 80).lines.find((l) => l.startsWith('›')) ?? '';
-    expect(selected()).toContain('auto');
-    picker.handleEvent(wheel('wheel-down')); // 0 → 3 (my-theme)
-    expect(selected()).toContain('my-theme');
-    picker.handleEvent(wheel('wheel-up')); // 3 → 0 (auto)
-    expect(selected()).toContain('auto');
-    expect(onSelect).not.toHaveBeenCalled();
-
-    // 过滤态仅剩 [dark-one, dark-two]，前后各有被过滤项
-    const filterEntries: readonly ThemePickEntry[] = [
-      { name: 'auto', detail: '内置', broken: false },
-      { name: 'dark-one', detail: '自定义', broken: false },
-      { name: 'light', detail: '内置', broken: false },
-      { name: 'dark-two', detail: '自定义', broken: false },
-      { name: 'zen', detail: '自定义', broken: false },
-    ];
-    const fp = makePicker({ entries: filterEntries, current: 'dark-one' });
-    const selectedFp = (): string => dumpLines(fp.picker, 80).lines.find((l) => l.startsWith('›')) ?? '';
-    fp.picker.handleEvent({ kind: 'text', text: 'dark' } as InputEvent);
-    expect(selectedFp()).toContain('dark-one');
-    fp.picker.handleEvent(wheel('wheel-up')); // 首可见项上滚：夹止不环绕
-    expect(selectedFp()).toContain('dark-one');
-    fp.picker.handleEvent(wheel('wheel-down')); // 下滚至末可见项 dark-two
-    expect(selectedFp()).toContain('dark-two');
-    fp.picker.handleEvent(wheel('wheel-down')); // 末可见项下滚：夹止不环绕
-    expect(selectedFp()).toContain('dark-two');
   });
 
   it('在选行填充形：truecolor 整行 selectionBg + bold；16 档回退 inverse + bold', () => {

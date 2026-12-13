@@ -5,10 +5,10 @@
  * - 无 `◆` 头符、headerGap 1、编号沟槽 `{›|空格} {n}. ` + 数字直达（key/text 双轨）；
  * - ` (current)` 后缀 + 初始预选当前项 + `SelectedBelowWhenNarrow{24}` 窄屏降级；
  * - 选定先收层再回调（`onExit` → `onSelect`）、退出族（q 双轨 / Esc / Ctrl+C / Ctrl+D）、
- *   闭锁单次、滚轮 ±3 行、选中行填充形（truecolor `selectionBg` / 16 档 `inverse`）。
+ *   闭锁单次、选中行填充形（truecolor `selectionBg` / 16 档 `inverse`）。
  */
 import { describe, expect, it, vi } from 'vitest';
-import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
+import type { InputEvent, KeyEvent } from '../../engine/index.js';
 import { CellGrid, stringWidth } from '../../engine/index.js';
 import { buildThinkingSelectionItems, ThinkingPicker } from './thinking-picker.js';
 import type { ThinkingPickerOptions } from './thinking-picker.js';
@@ -24,19 +24,6 @@ const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
   meta: false,
   phase: 'press',
   ...mods,
-});
-
-/** mouse 滚轮事件夹具 */
-const wheel = (dir: 'wheel-up' | 'wheel-down'): MouseEvent => ({
-  kind: 'mouse',
-  phase: 'press',
-  button: dir,
-  col: 0,
-  row: 1,
-  ctrl: false,
-  alt: false,
-  shift: false,
-  meta: false,
 });
 
 /** 读回一行（trimEnd） */
@@ -263,20 +250,6 @@ describe('ThinkingPicker 键面与双模式声明', () => {
   it('未消费键终局吞（模态独占——false 不外溢编辑器）', () => {
     const { picker } = makePicker();
     expect(picker.handleEvent(k('z'))).toBe(true);
-  });
-
-  it('滚轮 = 光标 ±3 行夹取不环绕 + 闭锁后滚轮零动作', () => {
-    const { picker, onSelect } = makePicker({ current: 'off' });
-    const selected = (): string => dumpLines(picker, 72).lines.find((l) => l.startsWith('›')) ?? '';
-    expect(selected()).toContain('off');
-    picker.handleEvent(wheel('wheel-down')); // 0 → 3 (medium)
-    expect(selected()).toContain('medium');
-    picker.handleEvent(wheel('wheel-up')); // 3 → 0 (off)
-    expect(selected()).toContain('off');
-    expect(onSelect).not.toHaveBeenCalled();
-    picker.handleEvent(k('q'));
-    expect(picker.handleEvent(wheel('wheel-down'))).toBe(true);
-    expect(onSelect).not.toHaveBeenCalled();
   });
 });
 
