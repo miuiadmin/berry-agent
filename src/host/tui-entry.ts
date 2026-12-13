@@ -149,6 +149,7 @@ import {
 import {
   builtinProviderIds,
   createCustomChannelProvider,
+  modelMetaSourceOf,
   modelResolutionHint,
   unregisterCustomProviderDef,
   type CustomProviderDef,
@@ -1495,17 +1496,32 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
     // /status 计数三处一句闭环同源（修前三处独立全列展开）。过滤快照档——开
     // 面板/击键时现取，不加凭证变更事件（07 ux-4 明裁：向导录完 key 不重开
     // 面板不见新条目属预期——向导收尾回执指路既有）。
+    // /model 描述列（07 §4.1 2026-12-03 R168 描述列 + 2026-12-13 内置模型知识表批扩充——
+    // 四段固定序 `{compactCtx} 上下文[（估算）]` · `支持思考` · `支持图片` · `{host}`，
+    // 有则显、以 ` · ` 连接）：① 自定义渠道模型 contextWindow 溯源为 'placeholder'
+    // （未命中知识表而落 128K 兜底）时上下文段附「（估算）」——溯源侧表单源
+    // modelMetaSourceOf，不另立第二套判断；② 模型 input 含 'image' 追加「支持图片」
+    // （对齐「支持思考」口径——内置一方模型与自定义渠道模型同律显示）。
     const formatModelDescription = (
-      model: { readonly contextWindow?: number; readonly reasoning?: boolean; readonly baseUrl?: string },
+      model: {
+        readonly id: string;
+        readonly provider: string;
+        readonly contextWindow?: number;
+        readonly reasoning?: boolean;
+        readonly input?: readonly string[];
+        readonly baseUrl?: string;
+      },
       customChannel: boolean,
     ): string | undefined => {
       const parts: string[] = [];
       if (typeof model.contextWindow === 'number' && model.contextWindow > 0) {
         // 窗口数取紧凑形单源（07 篇 L278 token 计数一律紧凑形 ②(h)）——与行 1 上下文槽的
         // 窗读数同式（8,192 → 8.19K、1,048,576 → 1.05M）；此前本地散拷格式器取整（8K / 1M）
-        parts.push(`${formatTokensCompact(model.contextWindow)} 上下文`);
+        const estimated = customChannel && modelMetaSourceOf(model.provider, model.id)?.contextWindow === 'placeholder';
+        parts.push(`${formatTokensCompact(model.contextWindow)} 上下文${estimated ? '（估算）' : ''}`);
       }
       if (model.reasoning === true) parts.push('支持思考');
+      if (model.input !== undefined && model.input.includes('image')) parts.push('支持图片');
       if (customChannel && typeof model.baseUrl === 'string' && model.baseUrl.length > 0) {
         try {
           parts.push(new URL(model.baseUrl).host);
@@ -2668,8 +2684,14 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // 活注册（向导路当场生效）：透传 stack 注册口（R-1 执法单源——拒注
         // 回执原样透传，流程件折注册注记分档；resolveKey 供血真源 = 绑定行
         // 胜出行，与装配腿同律）
-        registerCustomProvider: (id, def) =>
-          stack.registerCustomProvider(createCustomChannelProvider(id, def, () => stack.bindingApiKeyOf(id))),
+        registerCustomProvider: (id, def) => {
+          const registration = stack.registerCustomProvider(
+            createCustomChannelProvider(id, def, () => stack.bindingApiKeyOf(id)),
+          );
+          // 撞名防护第二道（宿主侧——04 §9 ⑥ 2026-12-13 批注）：注册被拒时同步回撤工厂侧表与溯源侧表
+          if (!registration.ok) unregisterCustomProviderDef(id);
+          return registration;
+        },
         // 活除名 + 模型复位（R-1 删除腿三联动第三步）：运行时除名（env 豁免
         // 集同步收缩——stack 口）；当前模型停在被删渠道 = 复位运行时目录首条
         // （「可用」= 目录首条即算〔含未配置——诚实死错优于静默〕；目录空 =

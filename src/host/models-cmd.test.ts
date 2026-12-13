@@ -22,7 +22,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { AssistantMessage as PiAssistantMessage, Provider } from '@earendil-works/pi-ai';
-import { fauxProvider } from '../llm/index.js';
+import { fauxProvider, modelMetaSourceOf } from '../llm/index.js';
 import { runCredentialsEntry } from './credentials-cmd.js';
 import { runModelsEntry, type ModelsCommand } from './models-cmd.js';
 import { HELP_TEXT } from './dispatch.js';
@@ -1283,5 +1283,40 @@ describe('models discover P1 复审加固锁（2026-12-10 同批）', () => {
     };
     // 写侧并入基于重读基：glm-5.4 不重复（幂等并入）
     expect(doc.customProviders['newapi']!.models.filter((id) => id === 'glm-5.4')).toHaveLength(1);
+  });
+
+  it('2026-12-13 短命诊断清理：models list 完成后同步回撤工厂侧表与溯源侧表，不残留进程全局槽', async () => {
+    const dataDir = join(dir, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(
+      join(dataDir, SETTINGS_BASENAME),
+      JSON.stringify(
+        {
+          customProviders: {
+            'diag-clean-gw': {
+              protocol: 'openai-completions',
+              baseUrl: 'https://gw.example.test/v1',
+              models: ['glm-5.4'],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    const out: string[] = [];
+    const code = await runModelsEntry(
+      { sub: 'list', json: true },
+      {
+        dataDir,
+        dbPath: join(dir, 'cli.db'),
+        env: {},
+        writeOut: (text) => out.push(text),
+        writeErr: () => {},
+      },
+    );
+    expect(code).toBe(0);
+    // 诊断退出后不得残留溯源侧表条目
+    expect(modelMetaSourceOf('diag-clean-gw', 'glm-5.4')).toBeUndefined();
   });
 });

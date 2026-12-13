@@ -64,7 +64,7 @@ import { SessionLog } from '../session/index.js';
 import type { ApprovalPolicyMode, SandboxMode } from '../safety/index.js';
 import type { ApprovalSettledNotice } from '../conversation/index.js';
 import { canonicalWorkspaceRoot } from '../context/index.js';
-import { fauxProvider } from '../llm/index.js';
+import { fauxProvider, unregisterCustomProviderDef } from '../llm/index.js';
 import type { Provider } from '../llm/index.js';
 import { Persistence, resolveDatabasePathIn } from '../persist/index.js';
 
@@ -2204,6 +2204,71 @@ describe('/model 条目宇宙翻档（ux-4 凭证就绪过滤——2026-10-16 �
     io.send('q');
     io.send('\x04');
     expect(await entry).toBe(0);
+  });
+
+  it('2026-12-13 /model 描述列四段固定顺序（{compactCtx} 上下文[（估算）] · 支持思考 · 支持图片 · {host}）', async () => {
+    const dataDir = rigDir('entry-desc4-');
+    const ws = rigDir('entry-ws-desc4-');
+    writeFileSync(
+      join(dataDir, 'settings.json'),
+      JSON.stringify({
+        customProviders: {
+          'desc-gw': {
+            protocol: 'openai-completions',
+            baseUrl: 'https://relay.example.test/v1',
+            reasoning: true,
+            models: ['glm-5.4', 'acme-unknown'],
+          },
+        },
+      }),
+    );
+    // 预置凭证绑定行让 desc-gw 凭证就绪进入 /model 过滤宇宙
+    const rt = createHostRuntime({ dataDir });
+    rt.persistence.store.setCredential('host', 'desc-gw', {
+      apiKey: 'sk-desc-test',
+      meta: { modelProvider: 'desc-gw' },
+    });
+    await rt.persistence.flush();
+    await rt.shutdown();
+
+    // 同场放一枚非自定义渠道的视觉+思考模型，锁内置一方与自定义渠道同律显示「支持图片」
+    const faux = fauxProvider({
+      provider: 'faux-vis',
+      models: [{ id: 'vis-r', contextWindow: 200_000, reasoning: true, input: ['text', 'image'] }],
+    });
+    const io = new FakeTerminalIO();
+    io.columns = 140;
+    io.rows = 30;
+    try {
+      const entry = runTuiEntry({
+        flags: { noPlugins: false, debug: false },
+        io,
+        cwd: ws,
+        version: 'test',
+        dataDir,
+        providers: [faux.provider],
+        model: 'faux-vis/vis-r',
+        env: { BERRY_AGENT_SKIP_UPDATE_CHECK: '1', FAUX_VIS_API_KEY: 'k' },
+      });
+      await io.ready();
+      await until(() => io.output.includes('工作区写 · '));
+      io.send('/model\r');
+      await until(() => stripAnsi(io.output).includes('切换模型') && stripAnsi(io.output).includes('3 个模型'));
+      const screen = stripAnsi(io.output);
+      // 自定义渠道知识表命中视觉模型：四段固定顺序，不附「（估算）」
+      expect(screen).toContain('1.05M 上下文 · 支持思考 · 支持图片 · relay.example.test');
+      expect(screen).not.toContain('1.05M 上下文（估算）');
+      // 自定义渠道未知占位模型：上下文段附「（估算）」，无「支持图片」
+      expect(screen).toContain('128K 上下文（估算） · 支持思考 · relay.example.test');
+      // 非自定义渠道视觉模型同律显示「支持图片」，无「（估算）」、无 host
+      expect(screen).toContain('200K 上下文 · 支持思考 · 支持图片');
+      expect(screen).not.toContain('200K 上下文（估算）');
+      io.send('q');
+      io.send('\x04');
+      expect(await entry).toBe(0);
+    } finally {
+      unregisterCustomProviderDef('desc-gw');
+    }
   });
 
   it('当前模型恒在列（● 锚不丢——provider 未就绪也保留该条）', async () => {

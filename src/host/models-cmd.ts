@@ -46,6 +46,7 @@ import {
   mergeDiscoveredModels,
   builtinProviderIds,
   resolveDefaultModelSpec,
+  unregisterCustomProviderDef,
   type CustomProviderDef,
   type LlmRuntime,
   type ModelsFetchLike,
@@ -439,6 +440,8 @@ function modelsCatalogFace(
   customProviders: Record<string, CustomProviderDef>;
   credentialKeyOf: (providerId: string) => string | undefined;
   store: { store: StatusStoreFace; close: () => Promise<void> } | undefined;
+  /** 短命诊断注册收尾清理（04 §9 ⑥ 2026-12-13 批注：同步回撤工厂侧表 channelDefs 与溯源侧表） */
+  cleanup: () => void;
 } {
   const env = options.env ?? process.env;
   const projected = readHostSettings(dataDir, { warn: (m) => err(`warn：${m}`) }).settings.customProviders ?? {};
@@ -449,11 +452,19 @@ function modelsCatalogFace(
   const store = openStatusStore(dataDir, dbPath, (m) => err(`warn：${m}`));
   const resolver = store !== undefined ? createModelBindingResolver(store.store, (m) => err(`warn：${m}`)) : undefined;
   const customProviders = projected;
+  const registeredCustomIds: string[] = [];
   if (options.providers === undefined) {
+    const builtinSet = new Set(builtinProviderIds());
     for (const [id, def] of Object.entries(projected)) {
+      // 撞内置保留字不注册（防覆盖内置一方 provider 与污染工厂侧表）
+      if (builtinSet.has(id)) continue;
       runtime.registerProvider(createCustomChannelProvider(id, def, () => resolver?.(id)?.apiKey));
+      registeredCustomIds.push(id);
     }
   }
+  const cleanup = (): void => {
+    for (const id of registeredCustomIds) unregisterCustomProviderDef(id);
+  };
   // 凭证解析（与请求期供血同判据）：自定义渠道 = 绑定行胜出（env 不供血——
   // 07 §8.4 裁决）；官方渠道 = env 键非空优先，缺则绑定行胜出
   const credentialKeyOf = (providerId: string): string | undefined => {
@@ -462,7 +473,7 @@ function modelsCatalogFace(
     if (envKey !== undefined) return env[envKey];
     return resolver?.(providerId)?.apiKey;
   };
-  return { runtime, customProviders, credentialKeyOf, store };
+  return { runtime, customProviders, credentialKeyOf, store, cleanup };
 }
 
 /**
@@ -505,7 +516,7 @@ async function runTest(
   const env = options.env ?? process.env;
   const dataDir = dataDirOf(env, options.dataDir); // 终审 M3：同族五动词统一梯子（修前 test 独留 process env 形——settings 腿与库腿可跨目录）
   const timeoutMs = options.probeTimeoutMs ?? SETUP_PROBE_TIMEOUT_MS;
-  const { runtime, customProviders, credentialKeyOf, store } = modelsCatalogFace(options, dataDir, err);
+  const { runtime, customProviders, credentialKeyOf, store, cleanup } = modelsCatalogFace(options, dataDir, err);
   try {
     // 实参形分叉：含 `/` 全形直测；裸 id = 渠道目录首模型（向导 probeModelOf 同形）
     let spec: string;
@@ -573,6 +584,7 @@ async function runTest(
       return 1;
     }
   } finally {
+    cleanup();
     await store?.close();
   }
 }
@@ -641,7 +653,7 @@ async function runList(
 ): Promise<number> {
   const env = options.env ?? process.env;
   const dataDir = dataDirOf(env, options.dataDir);
-  const { runtime, customProviders, credentialKeyOf, store } = modelsCatalogFace(options, dataDir, err);
+  const { runtime, customProviders, credentialKeyOf, store, cleanup } = modelsCatalogFace(options, dataDir, err);
   try {
     const durable = readHostSettings(dataDir, { warn: (m) => err(`warn：${m}`) }).settings.defaultModel;
     const spec = resolveDefaultModelSpec(env, durable);
@@ -715,6 +727,7 @@ async function runList(
     if (filtered.length === 0) out(sub.provider !== undefined ? `（无匹配渠道：${sub.provider}）` : '（无渠道）');
     return 0;
   } finally {
+    cleanup();
     await store?.close();
   }
 }
