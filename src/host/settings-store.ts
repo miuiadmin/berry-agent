@@ -26,9 +26,10 @@
  *
  * 第五键 `customProviders?`（2026-09-28 模型渠道批 C-1——04 §9 ⑥ 键面扩容
  * ）：自定义模型渠道定义件（id → {name?, protocol, baseUrl, models,
- * headers?, …；条目键闭集 14——批 C·① 2026-12-05 增上下文窗口声明两键
+ * headers?, …；条目键闭集 16——批 C·① 2026-12-05 增上下文窗口声明两键
  * `contextWindow` 渠道级 / `contextWindowByModel` 按模型覆盖表、2026-12-10
- * 输出上限批增同形两键 `maxTokens` / `maxTokensByModel`；条目形真源 =
+ * 输出上限批增同形两键 `maxTokens` / `maxTokensByModel`、2026-12-13 内置模型
+ * 知识表批增输入模态声明两键 `input` / `inputByModel`；条目形真源 =
  * llm 域 CustomProviderDef）。**非敏感件**（key 不入
  * 此表、走凭证表绑定行单源；headers 不得含鉴权材料——定性条款归规范面）；
  * 条目级坏形 = 丢该条点名不殃及全键（keybindings 先例同形——04 §9 定形块⑥ 键面条款定形）；
@@ -101,13 +102,17 @@ import {
   customCompatInertKeys,
   customContextWindowByModelShapeProblem,
   customContextWindowProblem,
+  customInputByModelShapeProblem,
+  customInputProblem,
   customMaxTokensByModelShapeProblem,
   customMaxTokensProblem,
   customSamplingParamsByThinkingLevelProblem,
   customSamplingParamsProblem,
   customThinkingBudgetsProblem,
+  normalizeCustomInput,
   parseModelSpec,
   pruneContextWindowByModel,
+  pruneInputByModel,
   pruneMaxTokensByModel,
 } from '../llm/index.js';
 import type { CustomProviderDef, CustomProviderProtocol, ModelResolutionContext } from '../llm/index.js';
@@ -265,11 +270,12 @@ export const CUSTOM_CHANNEL_ID_RE = /^[a-z][a-z0-9-]{0,63}$/;
 
 /**
  * customProviders 条目键闭集（pi-8 批 8 键 → pi-4 批 10 键 → 批 C·① 12 键 →
- * 2026-12-10 输出上限批 14 键：`contextWindow`/`contextWindowByModel` 上下文窗口
- * 声明两键 + `maxTokens`/`maxTokensByModel` 输出上限声明两键——04 §9 ⑥ 批注；
- * 真源 = llm 域 CustomProviderDef 字段面）：未知键坏形丢条点名（镜像校验彻底化
- * ——原「放行幸存」系静默死键 bug 形收口）。点名文案的计数取本集合 size
- * （单源——表扩键文案随走）。
+ * 2026-12-10 输出上限批 14 键 → 2026-12-13 内置模型知识表批 16 键：
+ * `contextWindow`/`contextWindowByModel` 上下文窗口声明两键 +
+ * `maxTokens`/`maxTokensByModel` 输出上限声明两键 + `input`/`inputByModel`
+ * 输入模态声明两键——04 §9 ⑥ 批注；真源 = llm 域 CustomProviderDef 字段面）：
+ * 未知键坏形丢条点名（镜像校验彻底化——原「放行幸存」系静默死键 bug 形收口）。
+ * 点名文案的计数取本集合 size（单源——表扩键文案随走）。
  */
 const CUSTOM_PROVIDER_ENTRY_KEYS: ReadonlySet<string> = new Set([
   'name',
@@ -286,6 +292,8 @@ const CUSTOM_PROVIDER_ENTRY_KEYS: ReadonlySet<string> = new Set([
   'contextWindowByModel',
   'maxTokens',
   'maxTokensByModel',
+  'input',
+  'inputByModel',
 ]);
 
 /**
@@ -379,6 +387,19 @@ function customProviderEntryProblem(raw: unknown, protocols: readonly string[]):
     const problem = customMaxTokensByModelShapeProblem(def.maxTokensByModel);
     if (problem !== undefined) return problem;
   }
+  // —— 2026-12-13 内置模型知识表批输入模态声明两键（04 §9 ⑥ 同日批注；与窗口 / 输出
+  // 上限两族同形）—— 渠道级 input：值域坏（非数组 / 空数组 / 元素越闭集 / 缺 text /
+  // 重复元素）= 条目级坏形丢条点名（判据单源 = llm 域 customInputProblem）
+  if (def.input !== undefined) {
+    const problem = customInputProblem(def.input);
+    if (problem !== undefined) return problem;
+  }
+  // 覆盖表 inputByModel：整体形坏（非对象 / 数组）= 条目级坏形；逐键的清单外键 /
+  // 坏值 / `__proto__` 键走「降子键」律（见 readHostSettings 条目循环内的修剪段）
+  if (def.inputByModel !== undefined) {
+    const problem = customInputByModelShapeProblem(def.inputByModel);
+    if (problem !== undefined) return problem;
+  }
   if (def.compat !== undefined) {
     // protocol 运行时已由上方 protocols.includes 校验背书——as 收口仅类型面
     const problem = customCompatProblem(def.protocol as CustomProviderProtocol, def.compat);
@@ -450,6 +471,35 @@ function applyMaxTokensByModelPrune(def: CustomProviderDef): {
   if (pruned.dropped.length === 0) return { def, dropped: [] };
   const { maxTokensByModel: _droppedTable, ...rest } = def;
   const kept = Object.keys(pruned.kept).length > 0 ? { ...rest, maxTokensByModel: pruned.kept } : rest;
+  return { def: kept, dropped: pruned.dropped };
+}
+
+/**
+ * 输入模态覆盖表降子键与顺序归一（2026-12-13 内置模型知识表批——04 §9 ⑥ 同日批注）：
+ * inputByModel 的键域依赖同条目 models 清单——清单外键 / 坏值 / `__proto__` 子键
+ * **丢弃点名、条目保留**；渠道级 input 坏值仍走条目级律。判据单源 = llm 域
+ * pruneInputByModel（纯函数只回 `{ kept, dropped }`，键保留或移除由本包裹件承载）。
+ *
+ * 与窗口 / 输出上限两张覆盖表的一处有意差异：本表保留子键须**一律产出规范序副本**
+ * （`['image', 'text']` → `['text', 'image']`），即便 `dropped.length === 0` 也不得短路
+ * 返回未归一原对象——故零丢弃时同样以 `pruned.kept` 重挂该键；显式空表 `{}` 维持
+ * 「无操作」键存留语义（空表 kept 亦为 `{}`，重挂后对消费方等价）。全部子键被修剪或
+ * 丢弃时投影移除该键。
+ */
+function applyInputByModelPrune(def: CustomProviderDef): {
+  readonly def: CustomProviderDef;
+  readonly dropped: ReturnType<typeof pruneInputByModel>['dropped'];
+} {
+  if (def.inputByModel === undefined) return { def, dropped: [] };
+  const pruned = pruneInputByModel(def.inputByModel, def.models);
+  if (Object.keys(pruned.kept).length === 0 && pruned.dropped.length === 0) return { def, dropped: [] };
+  const { inputByModel: _droppedTable, ...rest } = def;
+  // 渠道级 input 同步归一（合法值必过 customInputProblem——此处仅整序，产出新数组）
+  const normalizedInput = def.input !== undefined ? { input: normalizeCustomInput(def.input) } : {};
+  const kept =
+    Object.keys(pruned.kept).length > 0
+      ? { ...rest, ...normalizedInput, inputByModel: pruned.kept }
+      : { ...rest, ...normalizedInput };
   return { def: kept, dropped: pruned.dropped };
 }
 
@@ -593,7 +643,10 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
           // 输出上限覆盖表同律（2026-12-10——maxTokensByModel 与 contextWindowByModel
           // 同门：清单外键 / 坏值子键丢弃点名、条目保留）
           const maxPruned = applyMaxTokensByModelPrune(pruned.def);
-          defs[id] = maxPruned.def;
+          // 输入模态覆盖表同律（2026-12-13 内置模型知识表批——inputByModel 清单外键 /
+          // 坏值子键丢弃点名、条目保留；保留子键与渠道级 input 一并归一为规范序）
+          const inputPruned = applyInputByModelPrune(maxPruned.def);
+          defs[id] = inputPruned.def;
           // 在册不生效键告知面（04 §9 ⑥ 2026-12-01 随扩注）：请求级 sessionId 依赖
           // 的 compat 键在本宿主声明不生效（流路不传 sessionId）——受理照旧、键保留
           // 不动，warn 点名（诚实律的告知面而非拒收面；判据单源 = llm 域
@@ -611,6 +664,9 @@ export function readHostSettings(dataDir: string, options: ReadHostSettingsOptio
               warn(
                 `配置键 customProviders.${id} 的 maxTokensByModel「${dropped.model}」${dropped.problem}——已忽略该键`,
               );
+            }
+            for (const dropped of inputPruned.dropped) {
+              warn(`配置键 customProviders.${id} 的 inputByModel「${dropped.model}」${dropped.problem}——已忽略该键`);
             }
             const inert = customCompatInertKeys(raw as CustomProviderDef);
             if (inert.length > 0) {
