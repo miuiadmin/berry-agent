@@ -514,11 +514,15 @@ describe('MainScreen 超视口冻结提交', () => {
     const doc = new StreamingMarkdown();
     doc.update(text);
     screen.present([docSlot(text, doc)]);
-    io.bytes = '';
-    screen.present([docSlot(text, doc)]); // 同文——无冻结面可承接
-    // 尾窗化：帧帧只重写尾窗底段（〔8,15) 7 行——零触滚写出）；修前全量整写
-    // 15 行触滚 7 行（首行 • A 滚入 scrollback——残卷病灶源）。帽外顶行流式期
+    io.reset();
+    screen.present([docSlot(text, doc)]); // 同文——无冻结面可承接；尾窗行集逐行全等
+    expect(io.frames).toHaveLength(0); // 轨道 C（流式节拍律批①）：零变更零写出（修前每帧整槽重绘）
+    // 尾窗化：尾续推（末行增长——仍 15 行）时帧只重写尾窗底段（〔8,15) 7 行——零触滚写出）；
+    // 修前全量整写 15 行触滚 7 行（首行 • A 滚入 scrollback——残卷病灶源）。帽外顶行流式期
     // 暂不可见（mutable tail 语义——42 轮件 A）
+    const grown = text + 'a'.repeat(40);
+    doc.update(grown);
+    screen.present([docSlot(grown, doc)]);
     expect(io.bytes).not.toContain('• \x1b[0mA'); // 首行（A 起头）不在尾窗——帽外
     expect(io.bytes).toContain('aaaa'); // 尾窗折行底段在场（重写证据；注⑩ bullet 槽前缀随行 dim）
   });
@@ -534,11 +538,16 @@ describe('MainScreen 超视口冻结提交', () => {
     const doc = new StreamingMarkdown();
     doc.update(text);
     screen.present([docSlot(text, doc)]);
-    io.bytes = '';
-    screen.present([docSlot(text, doc)]); // 流式帧二（同文重呈——帧写出观测窗）
-    // 修前红：尾段整写全表 30 行 → 头部行 k0 写出（触滚滚入 scrollback 残卷源）
-    expect(io.bytes).not.toContain('k0'); // 帽外顶行不写出（尾窗 = 底段〔23,30)）
-    expect(io.bytes).toContain('k27'); // 尾窗底段在场（最新行可见性）
+    io.reset();
+    screen.present([docSlot(text, doc)]); // 流式帧二（同文重呈）——轨道 C：零变更零写出
+    expect(io.frames).toHaveLength(0);
+    // 表续推一行（帧写出观测窗）：修前红锚 = 尾段整写全表 → 头部行 k0 写出（触滚滚入 scrollback 残卷源）
+    const grown = text + '| k28 | v28 |\n';
+    doc.update(grown);
+    screen.present([docSlot(grown, doc)]);
+    expect(io.bytes).not.toContain('k0'); // 帽外顶行不写出（尾窗 = 底段）
+    expect(io.bytes).toContain('k28'); // 尾窗底段在场（最新行可见性）
+    expect(io.bytes).toContain('k27');
     // 定稿换装：整表全量直写（B 段 skip=0——表格未冻）恰一份（合法滚动）
     io.bytes = '';
     screen.present([{ kind: 'markdown', doc: MarkdownDoc.of(text) }]);
@@ -571,11 +580,16 @@ describe('MainScreen 超视口冻结提交', () => {
     screen.start();
     const text = 'b'.repeat(80 * 12); // 12 行纯文本 > 容量 8
     screen.present([slotBlock(text)]);
-    io.bytes = '';
-    screen.present([slotBlock(text)]);
-    // 尾窗化：帧帧只重写尾窗底段（〔5,12) 7 行——首行 • b 在帽外）；doc 空则
+    // 尾窗化：首帧只写尾窗底段（〔5,12) 7 行——首行 • b 在帽外）；doc 空则
     // freezable 恒 0（零冻结维持）——续行 2 空格前缀形在场（注⑩ bullet 槽）
-    expect(io.bytes).toContain('\r  b'); // 尾窗底段重写（降档腿同轴尾窗化）
+    expect(io.bytes).toContain('\r  b'); // 尾窗底段写出（降档腿同轴尾窗化）
+    expect(io.bytes).not.toContain('• \x1b[0mb'); // 首行帽外（mutable tail 语义）
+    io.reset();
+    screen.present([slotBlock(text)]); // 同文重呈——轨道 C：零变更零写出
+    expect(io.frames).toHaveLength(0);
+    screen.present([slotBlock(text + 'b'.repeat(80))]); // 尾续推一行——重写尾窗底段
+    expect(io.bytes).toContain('\r  b');
+    expect(io.bytes).not.toContain('• \x1b[0mb');
   });
 });
 
@@ -812,11 +826,15 @@ describe('MainScreen 思考前缀冻结', () => {
     const doc = new StreamingMarkdown();
     doc.update(headingText(10)); // 交错形：doc 稳定溢出但末思考块在末文本块后
     screen.present([thinkSlot(headingText(10), doc, '想法', false)]);
-    io.bytes = '';
-    screen.present([thinkSlot(headingText(10), doc, '想法在继续', false)]); // 流式档标签恒形
-    // 尾窗化（42 轮件 A）：零冻结 → 尾窗起点 = total − cap 无跳行——doc 尾段
-    // 帧帧重写在场（未冻证据——冻结面前缀连续）；标签行帽外流式期暂不可见
-    expect(io.bytes).toContain(sg('十')); // 尾窗底段（doc 尾行）重写——重写域活着
+    io.reset();
+    // 思考文增长而标签行帽外（mutable tail 语义）——尾窗行集逐行全等：轨道 C 零写出
+    screen.present([thinkSlot(headingText(10), doc, '想法在继续', false)]);
+    expect(io.frames).toHaveLength(0);
+    // 尾窗化（42 轮件 A）：零冻结 → 尾窗起点 = total − cap 无跳行——doc 尾续推时
+    // 尾段重写在场（未冻证据——冻结面前缀连续）；标签行帽外流式期暂不可见
+    doc.update(headingText(11));
+    screen.present([thinkSlot(headingText(11), doc, '想法在继续', false)]);
+    expect(io.bytes).toContain(sg('十一')); // 尾窗底段（doc 尾行）重写——重写域活着
     expect(stripAnsi(io.bytes)).not.toContain('思考中'); // 标签行帽外（mutable tail 语义）
   });
 
@@ -1974,5 +1992,215 @@ describe('Phase 0 P0-8：tailCap 对齐 capacity、尾窗与引导抵底免尾�
     screen.retakeGeometry();
     const probe = screen as unknown as { durableEndRow: number };
     expect(probe.durableEndRow).toBe(0); // 下界钳 0，绝不为负
+  });
+});
+
+describe('轨道 C——流式槽尾段（C 段）行差分与 gotoRow 延后（流式节拍律批①——07 §4.1 L220 ⑤；义务 #9）', () => {
+  /** 折叠思考槽块（思考在场未定——标签行单行尾段；epoch 可调） */
+  const thinkSlot = (thinking: string, epoch = 1, over: Partial<Record<string, unknown>> = {}): TranscriptBlock =>
+    ({
+      ...slotBlock(''),
+      epoch,
+      thinking,
+      ...over,
+    }) as TranscriptBlock;
+  /** 帧内是否含转录区写出（CUU 相对定位 / CR 起笔——固定区差分只用绝对 CUP） */
+  const hasTranscriptWrite = (frame: string): boolean => /\x1b\[\d*[AB]/.test(frame) || frame.includes('\r');
+
+  it('【修前红】折叠思考稳态：同槽同文连续 present 第二帧零字节（io.frames 零增）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.present([userBlock('问'), thinkSlot('**分析中**')]);
+    io.reset();
+    screen.present([userBlock('问'), thinkSlot('**分析中**')]);
+    expect(io.frames).toHaveLength(0); // 修前红：每帧 CUU + CR + line + EL + CUP 整槽重绘
+    // 上游逐事件换新块对象（内容同）——按内容差分，不按引用
+    screen.present([userBlock('问'), thinkSlot('**分析中**')]);
+    expect(io.frames).toHaveLength(0);
+  });
+
+  it('命中支照常 redrawFixed：固定区有变时合帧恰 1 帧、仅固定区差分字节（零 CUU / CR 转录写出）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.setFixed(fixedGrid('状态A|输入'));
+    screen.present([userBlock('问'), thinkSlot('**分析中**')]);
+    io.reset();
+    screen.withFrame(() => {
+      screen.setFixed(fixedGrid('状态B|输入')); // 固定区有变（同高）
+      screen.present([userBlock('问'), thinkSlot('**分析中**')]); // 槽尾段未变——命中
+    });
+    expect(io.frames).toHaveLength(1); // 单帧原子提交不变式维持
+    expect(io.frames[0]).toContain('状态B');
+    expect(hasTranscriptWrite(io.frames[0]!)).toBe(false);
+    // DEC 2026 同步帧包装随写出在场（有字节即发）；纯命中帧零字节不发包装
+    expect(io.frames[0]!.startsWith('\x1b[?2026h\x1b[?25l')).toBe(true);
+    io.reset();
+    screen.withFrame(() => {
+      screen.setFixed(fixedGrid('状态B|输入')); // 固定区未变
+      screen.present([userBlock('问'), thinkSlot('**分析中**')]);
+    });
+    expect(io.frames).toHaveLength(0);
+  });
+
+  it('未命中重写：尾行文本变 / 行数增 / 回缩余行 EL（既有槽换装语义维持）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.present([userBlock('问'), thinkSlot('**分析中**')]);
+    io.reset();
+    screen.present([userBlock('问'), thinkSlot('**分析中**补完')]); // 尾行文本变
+    expect(io.frames).toHaveLength(1);
+    expect(io.frames[0]).toContain('补完');
+    expect(hasTranscriptWrite(io.frames[0]!)).toBe(true);
+    io.reset();
+    screen.present([userBlock('问'), slotBlock('a'.repeat(100))]); // 行数增（1 → 2 行）
+    expect(io.frames).toHaveLength(1);
+    io.reset();
+    screen.present([userBlock('问'), slotBlock('b')]); // 回缩——余行 EL
+    expect(io.frames).toHaveLength(1);
+    expect(io.frames[0]).toContain('\r\x1b[K');
+  });
+
+  it('清缓存点——appendTransient 写出（满屏触滚、durableEndRow 维持区底不变之形）：下一帧必重写槽尾段', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    // durable 写满滚动区（区底 = 行 7）：user 块各 3 行
+    const durable = Array.from({ length: 4 }, (_, i) => userBlock(`第${i}问`));
+    screen.present([...durable, thinkSlot('**分析中**')]);
+    expect(io.bytes).toContain('分析中'); // 槽尾行落在区底
+    io.reset();
+    screen.appendTransient(['瞬时行']); // 覆写区底的槽尾行并触滚
+    expect(stripAnsi(io.bytes)).toContain('瞬时行');
+    io.reset();
+    screen.present([...durable, thinkSlot('**分析中**')]);
+    expect(io.frames).toHaveLength(1); // 缓存已清——必重写
+    expect(io.frames[0]).toContain('分析中');
+    expect(hasTranscriptWrite(io.frames[0]!)).toBe(true);
+  });
+
+  it('清缓存点——setFixed 固定区高变：下一帧必重写（区底迁移、尾窗随新容量重算）', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.setFixed(fixedGrid('状态A|输入'));
+    screen.present([userBlock('问'), thinkSlot('**分析中**')]);
+    io.reset();
+    const taller = new CellGrid(COLS, FIXED + 1);
+    taller.writeText(0, 0, '多一行');
+    screen.withFrame(() => {
+      screen.setFixed(taller); // 固定区 +1 行——滚动区缩 1 行
+      screen.present([userBlock('问'), thinkSlot('**分析中**')]);
+    });
+    expect(io.frames).toHaveLength(1);
+    expect(io.frames[0]).toContain('分析中'); // 旧槽尾行被占位推送后在新位重写
+    expect(hasTranscriptWrite(io.frames[0]!)).toBe(true);
+  });
+
+  it('清缓存点——withFrame 异常丢弃脏缓冲（光标三态失效同点）：下一帧必重写', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.present([userBlock('问'), thinkSlot('**分析中**')]);
+    io.reset();
+    expect(() =>
+      screen.withFrame(() => {
+        screen.present([userBlock('问'), thinkSlot('**分析中**补')]); // 进帧缓冲
+        throw new Error('帧内异常');
+      }),
+    ).toThrow('帧内异常');
+    expect(io.frames).toHaveLength(0); // 脏缓冲已丢弃——屏面仍是旧槽尾段
+    screen.present([userBlock('问'), thinkSlot('**分析中**')]);
+    expect(io.frames).toHaveLength(1); // 缓存随失效清——重写（屏面内容未变亦重同步）
+    expect(io.frames[0]).toContain('分析中');
+  });
+
+  it('清缓存点——start / retakeGeometry / resume（invalidateCursorState 同点）其后首帧必重写；repaint / handleResize 重建帧全量重写槽尾段', () => {
+    const blocks = [userBlock('问'), thinkSlot('**分析中**')];
+    {
+      const { io, screen } = makeScreen();
+      screen.start();
+      screen.present(blocks); // 首帧写出建缓存
+      io.reset();
+      screen.start(); // 再 start——清屏重建（缓存同清）
+      io.reset();
+      screen.present(blocks);
+      expect(io.frames).toHaveLength(1); // start 后首帧重写
+      expect(io.frames[0]).toContain('分析中');
+    }
+    {
+      // repaint：缓存随 invalidateCursorState 清——其内全量重建重写槽尾段并重建缓存（屏面与缓存同步）
+      const { io, screen } = makeScreen();
+      screen.start();
+      screen.present(blocks);
+      io.reset();
+      screen.repaint(blocks); // 权威重建
+      expect(io.frames).toHaveLength(1);
+      expect(io.frames[0]).toContain('分析中'); // 重建帧全量重写槽尾段
+      io.reset();
+      screen.present(blocks);
+      expect(io.frames).toHaveLength(0); // 缓存已随重建同步——其后稳态命中
+    }
+    {
+      const { io, screen } = makeScreen();
+      screen.start();
+      screen.present(blocks);
+      io.reset();
+      io.columns = 70;
+      screen.handleResize(blocks); // 权威重建（新宽——repaint 同路）
+      expect(io.frames).toHaveLength(1);
+      expect(io.frames[0]).toContain('分析中');
+    }
+    {
+      const { io, screen } = makeScreen();
+      screen.start();
+      screen.present(blocks);
+      io.reset();
+      io.columns = 70;
+      screen.retakeGeometry(); // 几何收敛（不重建行集——自身一帧重设滚动区）
+      io.reset();
+      screen.present(blocks);
+      expect(io.frames).toHaveLength(1); // retakeGeometry 后首帧重写（新宽重排）
+      expect(io.frames[0]).toContain('分析中');
+    }
+    {
+      const { io, screen } = makeScreen();
+      screen.start();
+      screen.present(blocks);
+      io.reset();
+      screen.invalidateCursorState(); // InlineDriver.resume 同点
+      screen.present(blocks);
+      expect(io.frames).toHaveLength(1); // resume 后首帧重写
+      expect(io.frames[0]).toContain('分析中');
+    }
+  });
+
+  it('清缓存点——槽关闭 / 新槽代次（尾行文本恰同）：必重写', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    screen.present([userBlock('问'), thinkSlot('**分析中**', 1)]);
+    io.reset();
+    screen.present([userBlock('问')]); // 槽关闭
+    expect(io.frames).toHaveLength(1);
+    expect(io.frames[0]).toContain('\x1b[K'); // 旧槽行清除
+    io.reset();
+    screen.present([userBlock('问'), thinkSlot('**分析中**', 2)]); // 新槽（同文本）
+    expect(io.frames).toHaveLength(1); // 代次变——缓存不命中
+    expect(io.frames[0]).toContain('分析中');
+    io.reset();
+    screen.present([userBlock('问'), thinkSlot('**分析中**', 2)]);
+    expect(io.frames).toHaveLength(0); // 新槽稳态再次命中
+  });
+
+  it('清缓存点——冻结让位（stableNow < frozenSlotLines，深溢出 durableEndRow 维持之形）：让位帧必重写', () => {
+    const { io, screen } = makeScreen();
+    screen.start();
+    const long = '字'.repeat(78 * 12); // 12 行纯文本 > 容量 8——溢出
+    const settled = thinkSlot('思考完', 1, { text: long, thinkingSettled: true });
+    screen.present([settled]); // 思考行已定——稳定面 2 行（标签 + 腿间垫）冻结升格
+    expect(io.bytes).toContain('思考完');
+    io.reset();
+    screen.present([settled]);
+    expect(io.frames).toHaveLength(0); // 冻结后稳态命中
+    io.reset();
+    screen.present([thinkSlot('思考完', 1, { text: long, thinkingSettled: false })]); // 思考翻回未定——稳定面归零
+    expect(io.frames).toHaveLength(1); // 让位帧重写
+    expect(hasTranscriptWrite(io.frames[0]!)).toBe(true);
   });
 });
