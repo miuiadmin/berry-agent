@@ -327,16 +327,19 @@ describe('2026-12-13 内置模型知识表批：modelMetas / knowledgeAsOf / 渠
     // 无冲突时省略 overriddenByChannel 可选键
     expect(Object.hasOwn(ch.modelMetas[0]!, 'overriddenByChannel')).toBe(false);
     expect(Object.hasOwn(ch.modelMetas[1]!, 'overriddenByChannel')).toBe(false);
-    // JSON 与人读同源
+    // JSON 与人读同源（--json 保留精确整数，人读 token 计数遵 07 L279 走 formatTokensCompact 紧凑形）
     const parsed = JSON.parse(modelConfigStatusJson(status)) as ModelConfigStatus;
     expect(parsed.knowledgeAsOf).toBe(KNOWLEDGE_AS_OF);
     expect(parsed.channels[0]?.modelMetas).toHaveLength(2);
+    expect(parsed.channels[0]?.modelMetas[0]?.contextWindow).toBe(1_048_576);
+    expect(parsed.channels[0]?.modelMetas[0]?.maxTokens).toBe(131_072);
     const rendered = renderModelConfigStatus(status).join('\n');
     expect(rendered).toContain(KNOWLEDGE_AS_OF);
     expect(rendered).toContain('生效参数：'); // 当前模型属已注册自定义渠道时凸显
-    expect(rendered).toContain('1,048,576');
-    expect(rendered).toContain('知识表精确');
-    expect(rendered).toContain('估算');
+    expect(rendered).toContain('上下文 1.05M（知识表精确）');
+    expect(rendered).toContain('输出 131K（知识表精确）');
+    expect(rendered).toContain('上下文 128K（估算）');
+    expect(rendered).toContain('输出 8.19K（估算）');
     expect(rendered).not.toContain('占位'); // 机制词不入用户面
     expect(status.nextSteps.some((s) => s.includes('ByModel'))).toBe(false); // 无冲突不弹建议
   });

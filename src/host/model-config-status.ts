@@ -24,6 +24,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { formatTokensCompact } from '../channels/index.js';
 import {
   builtinProviderIds,
   createLlmRuntime,
@@ -353,16 +354,11 @@ function metaSourceLabel(source: ModelMetaSource): string {
   }
 }
 
-/** 千分位数字格式（人读行文用——零 ICU 依赖） */
-function formatInt(value: number): string {
-  return value.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-}
-
-/** 格式化单模型的生效三项与来源（人读当前模型凸显行与渠道逐模型行共用） */
+/** 格式化单模型的生效三项与来源（人读 token 计数遵 07 §4.1 L279 取单源 formatTokensCompact；--json 保留精确整数） */
 function formatModelMetaSummary(meta: ModelMetaStatusRow): string {
   return (
-    `上下文 ${formatInt(meta.contextWindow)}（${metaSourceLabel(meta.contextWindowSource)}）` +
-    ` · 输出 ${formatInt(meta.maxTokens)}（${metaSourceLabel(meta.maxTokensSource)}）` +
+    `上下文 ${formatTokensCompact(meta.contextWindow)}（${metaSourceLabel(meta.contextWindowSource)}）` +
+    ` · 输出 ${formatTokensCompact(meta.maxTokens)}（${metaSourceLabel(meta.maxTokensSource)}）` +
     ` · 输入 ${meta.input.join('+')}（${metaSourceLabel(meta.inputSource)}）`
   );
 }

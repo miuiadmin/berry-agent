@@ -17,41 +17,62 @@ import {
   PLACEHOLDER_REASONING_MAX_TOKENS,
   preprocessModelId,
   resolveCustomModelMeta,
+  VENDOR_K_BASE,
 } from './model-knowledge.js';
 import { KNOWLEDGE_ROWS } from './model-knowledge.data.js';
 
-describe('内置模型知识表：数据不变量锁（04 §9 ⑥ v2.8.10）', () => {
-  it('行数与 id 数钉死（213 行 / 378 id）、ctx >= 4,096、out >= 1,024、out <= ctx、id 小写去重唯一、不同行折叠零碰撞、asOf 符合 YYYY-MM-DD', () => {
+describe('内置模型知识表：数据不变量锁（04 §9 ⑥ v2.8.12）', () => {
+  it('行数与 id 数钉死（213 行 / 378 id）、ctx >= 4,096、out >= 1,024、out <= ctx（含 out===ctx 11 行）、id 小写去重唯一、不同行折叠零碰撞、asOf 符合 YYYY-MM-DD', () => {
     expect(KNOWLEDGE_AS_OF).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(KNOWLEDGE_ROWS).toHaveLength(213);
 
     const exactSeen = new Map<string, number>();
     const canonSeen = new Map<string, number>();
     const normSeen = new Map<string, number>();
+    const vendors = new Set<string>();
     const validStatuses = new Set(['active', 'preview', 'deprecated', 'retired', 'unknown']);
+    let outEqCtxCount = 0;
+    let ctxNullCount = 0;
+    let outNullCount = 0;
+    let imgNullCount = 0;
+    let rsNullCount = 0;
+    let minCtx = Number.POSITIVE_INFINITY;
+    let minOut = Number.POSITIVE_INFINITY;
 
     for (let i = 0; i < KNOWLEDGE_ROWS.length; i++) {
       const row = KNOWLEDGE_ROWS[i]!;
       expect(row.ids.length, `row#${i} ids 非空`).toBeGreaterThan(0);
       expect(row.vendor.trim().length, `row#${i} vendor 非空`).toBeGreaterThan(0);
+      vendors.add(row.vendor);
       expect(validStatuses.has(row.st), `row#${i} st=${row.st}`).toBe(true);
       expect(row.asOf, `row#${i} asOf`).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       expect(row.src.trim().length, `row#${i} src 非空`).toBeGreaterThan(0);
 
-      // v2.8.10：ctx 下界 4,096（现行表最小值 allenai/olmo-2-0325-32b-instruct = 4,096），
+      // v2.8.12：ctx 下界 4,096（现行表最小值 allenai/olmo-2-0325-32b-instruct = 4,096），
       // 与第 ⑤ 阶内嵌窗口词下界护栏 8,192 目的不同；数据锁只校验，不为过锁改官方核实值
       if (row.ctx !== null) {
         expect(Number.isSafeInteger(row.ctx) && row.ctx >= 4_096, `row#${i} (${row.ids[0]}) ctx >= 4096`).toBe(true);
+        if (row.ctx < minCtx) minCtx = row.ctx;
+      } else {
+        ctxNullCount++;
       }
       if (row.out !== null) {
         expect(Number.isSafeInteger(row.out) && row.out >= 1_024, `row#${i} (${row.ids[0]}) out >= 1024`).toBe(true);
+        if (row.out < minOut) minOut = row.out;
+      } else {
+        outNullCount++;
       }
-      // v2.8.10：允许 out === ctx（如实保留官方上限等于整窗的 12 行），严禁 out > ctx
+      // v2.8.12：允许 out === ctx（如实保留 11 行：6 行一方上限等于整窗〔含 ernie-5.5-flash-preview〕+
+      // Grok 4.7/4.6 推导值 + Phi-4 三款自营托管；gpt-oss-120b / gpt-oss-20b 依第三方托管限额不入表口径覆写为 out: null），
+      // 严禁 out > ctx
       if (row.ctx !== null && row.out !== null) {
         expect(row.out, `row#${i} (${row.ids[0]}) out <= ctx`).toBeLessThanOrEqual(row.ctx);
+        if (row.out === row.ctx) outEqCtxCount++;
       }
       if (row.img !== null) expect(typeof row.img).toBe('boolean');
+      else imgNullCount++;
       if (row.rs !== null) expect(typeof row.rs).toBe('boolean');
+      else rsNullCount++;
 
       for (const id of row.ids) {
         expect(id, `row#${i} id 小写无空白`).toBe(id.trim().toLowerCase());
@@ -78,6 +99,26 @@ describe('内置模型知识表：数据不变量锁（04 §9 ⑥ v2.8.10）', (
     }
 
     expect(exactSeen.size).toBe(378);
+    expect(vendors.size).toBe(29);
+    expect(ctxNullCount).toBe(5);
+    expect(outNullCount).toBe(63);
+    expect(imgNullCount).toBe(13);
+    expect(rsNullCount).toBe(0);
+    expect(outEqCtxCount).toBe(11);
+    expect(minCtx).toBe(4_096);
+    expect(minOut).toBe(4_000);
+  });
+
+  it('全表解析不变量锁：全部 378 枚收录 id 经 resolveCustomModelMeta({}, id) 恒满足 maxTokens <= contextWindow', () => {
+    for (const row of KNOWLEDGE_ROWS) {
+      for (const id of row.ids) {
+        const res = resolveCustomModelMeta({}, id);
+        expect(
+          res.maxTokens,
+          `${id}: maxTokens(${res.maxTokens}) 不得超过 contextWindow(${res.contextWindow})`,
+        ).toBeLessThanOrEqual(res.contextWindow);
+      }
+    }
   });
 });
 
@@ -111,6 +152,12 @@ describe('厂商 K 进制换算锁（convertWindowTokens）', () => {
     for (const vendor of ['minimax', 'baidu-ernie', 'stepfun', 'sensetime', 'unknown-vendor', undefined]) {
       expect(convertWindowTokens(1, 'm', vendor), String(vendor)).toBe(1_000_000);
       expect(convertWindowTokens(256, 'k', vendor), String(vendor)).toBe(256_000);
+    }
+    // 原型链键名（constructor / toString / __proto__ / valueOf）不得取到 Object.prototype 函数，保守回落 1,000
+    expect(Object.getPrototypeOf(VENDOR_K_BASE)).toBeNull();
+    for (const protoKey of ['constructor', 'toString', '__proto__', 'valueOf']) {
+      expect(convertWindowTokens(1, 'm', protoKey), protoKey).toBe(1_000_000);
+      expect(convertWindowTokens(256, 'k', protoKey), protoKey).toBe(256_000);
     }
     // 非法数值护栏
     expect(convertWindowTokens(0, 'k', 'openai')).toBeUndefined();
@@ -308,11 +355,11 @@ describe('七阶独立匹配漏斗逐级断言锁（resolveCustomModelMeta）', 
   });
 
   it('第 ⑤ 阶内嵌窗口词加同族行（按厂商 K 进制、下界 8,192 护栏、同族行在场与缺席双分支）', () => {
-    // 同族行在场（moonshot-kimi 二进制 1024）
+    // 同族行在场（moonshot-kimi 二进制 1024；kimi-k3 输出 1,048,576 按内嵌窗口 262,144 封顶守 maxTokens <= contextWindow）
     const kimiWin = resolveCustomModelMeta({}, 'kimi-k3-256k');
     expect(kimiWin.contextWindow).toBe(262_144);
     expect(kimiWin.sources.contextWindow).toBe('id-window');
-    expect(kimiWin.maxTokens).toBe(1_048_576);
+    expect(kimiWin.maxTokens).toBe(262_144);
     expect(kimiWin.sources.maxTokens).toBe('catalog-normalized');
     expect(kimiWin.input).toEqual(['text', 'image']);
     expect(kimiWin.sources.input).toBe('catalog-normalized');
@@ -362,10 +409,22 @@ describe('七阶独立匹配漏斗逐级断言锁（resolveCustomModelMeta）', 
     const tinyFamily = resolveCustomModelMeta({}, 'gpt-5-4k'); // 4,000 < 8,192 → 整体降入第 ⑥ 阶 gpt-5 家族
     expect(tinyFamily.contextWindow).toBe(400_000);
     expect(tinyFamily.sources.contextWindow).toBe('family');
-    // 边界恰等于 8,192（二进制厂商 8 * 1024 = 8,192）放行
+    // 边界恰等于 8,192（二进制厂商 8 * 1024 = 8,192）放行，且输出按内嵌窗口 8,192 封顶
     const exactGuard = resolveCustomModelMeta({}, 'glm-5.4-8k');
     expect(exactGuard.contextWindow).toBe(8_192);
     expect(exactGuard.sources.contextWindow).toBe('id-window');
+    expect(exactGuard.maxTokens).toBe(8_192);
+    expect(exactGuard.sources.maxTokens).toBe('catalog-normalized');
+
+    // 小内嵌窗口对分层占位与家族规则输出同样封顶（不超内嵌窗）
+    const smallReasoningWin = resolveCustomModelMeta({}, 'minimax-m4-16k');
+    expect(smallReasoningWin.contextWindow).toBe(16_000);
+    expect(smallReasoningWin.maxTokens).toBe(16_000);
+    expect(smallReasoningWin.sources.maxTokens).toBe('placeholder');
+    const smallFamilyWin = resolveCustomModelMeta({}, 'gpt-5.9-16k');
+    expect(smallFamilyWin.contextWindow).toBe(16_000);
+    expect(smallFamilyWin.maxTokens).toBe(16_000);
+    expect(smallFamilyWin.sources.maxTokens).toBe('family');
   });
 
   it('第 ⑥ 阶保守家族规则与版本代际下界隔离', () => {
@@ -385,9 +444,19 @@ describe('七阶独立匹配漏斗逐级断言锁（resolveCustomModelMeta）', 
       { id: 'glm-6.1', ctx: 1_048_576, out: 131_072, outSrc: 'family', img: ['text'], imgSrc: 'placeholder' },
       { id: 'deepseek-v5.2', ctx: 1_048_576, out: 393_216, outSrc: 'family', img: ['text'], imgSrc: 'placeholder' },
       { id: 'deepseek-flash-2', ctx: 1_048_576, out: 393_216, outSrc: 'family', img: ['text'], imgSrc: 'placeholder' },
+      { id: 'qwen3.7-next', ctx: 1_000_000, out: 65_536, outSrc: 'family', img: ['text'], imgSrc: 'placeholder' },
+      { id: 'qwen3.9-max', ctx: 1_000_000, out: 65_536, outSrc: 'family', img: ['text'], imgSrc: 'placeholder' },
       { id: 'qwen4-next', ctx: 1_000_000, out: 65_536, outSrc: 'family', img: ['text'], imgSrc: 'placeholder' },
       { id: 'kimi-k2.9', ctx: 262_144, out: 32_768, outSrc: 'placeholder', img: ['text'], imgSrc: 'placeholder' },
       { id: 'kimi-k4.1', ctx: 1_048_576, out: 131_072, outSrc: 'family', img: ['text', 'image'], imgSrc: 'family' },
+      {
+        id: 'minimax-m3.5',
+        ctx: 1_000_000,
+        out: 32_768,
+        outSrc: 'placeholder',
+        img: ['text', 'image'],
+        imgSrc: 'family',
+      },
       {
         id: 'minimax-m5',
         ctx: 1_000_000,
@@ -409,7 +478,8 @@ describe('七阶独立匹配漏斗逐级断言锁（resolveCustomModelMeta）', 
       expect(r.sources.input, `${c.id}.imgSrc`).toBe(c.imgSrc);
     }
 
-    // 低于代际下界的旧代未知模型不得误中家族规则，须落第 ⑦ 阶 placeholder
+    // 低于代际下界的旧代未知模型（含同主版本内的旧次代 qwen3.6-35b-a3b / qwen3-max / qwen3-235b-a22b /
+    // minimax-m2 / minimax-m2.5 等）不得误中家族规则，须落第 ⑦ 阶保守 placeholder
     for (const below of [
       'claude-opus-4-9',
       'gpt-4.9',
@@ -417,7 +487,17 @@ describe('七阶独立匹配漏斗逐级断言锁（resolveCustomModelMeta）', 
       'glm-4.9',
       'deepseek-v4.9',
       'qwen2.9-max',
+      'qwen3-max',
+      'qwen3-235b-a22b',
+      'qwen3-8b',
+      'qwen3-vl-plus',
+      'qwen3.5-397b-a17b',
+      'qwen3.6-35b-a3b',
       'kimi-k1.5',
+      'minimax-m2',
+      'minimax-m2.5',
+      'minimax-m2.7-highspeed',
+      'minimax-mini',
       'grok-3.9',
       'doubao-seed-2.9',
     ]) {
@@ -430,7 +510,7 @@ describe('七阶独立匹配漏斗逐级断言锁（resolveCustomModelMeta）', 
     }
   });
 
-  it('第 ⑦ 阶分层占位与单字段 null 总律（推理 out=null → 32,768；非推理 out=null → 8,192；禁止把 null 当 0）', () => {
+  it('第 ⑦ 阶分层占位与单字段 null 总律（推理 out=null → 32,768；非推理 out=null → 8,192；小窗封顶；禁止把 null 当 0）', () => {
     // 命中知识表、rs=true、out=null（minimax-m4）→ out 落 32,768 placeholder
     const rsNullOut = resolveCustomModelMeta({}, 'minimax-m4');
     expect(rsNullOut.contextWindow).toBe(1_000_000);
@@ -446,6 +526,29 @@ describe('七阶独立匹配漏斗逐级断言锁（resolveCustomModelMeta）', 
     expect(nonRsNullOut.maxTokens).toBe(PLACEHOLDER_MAX_TOKENS);
     expect(nonRsNullOut.sources.maxTokens).toBe('placeholder');
 
+    // 小窗口行 + out=null：分层占位按生效 contextWindow 封顶（phi-4-reasoning-vision-15b 16K / olmo-2 4K）
+    const phiSmall = resolveCustomModelMeta({}, 'microsoft/phi-4-reasoning-vision-15b');
+    expect(phiSmall.contextWindow).toBe(16_384);
+    expect(phiSmall.sources.contextWindow).toBe('catalog-exact');
+    expect(phiSmall.maxTokens).toBe(16_384);
+    expect(phiSmall.sources.maxTokens).toBe('placeholder');
+
+    const olmoSmall = resolveCustomModelMeta({}, 'allenai/olmo-2-0325-32b-instruct');
+    expect(olmoSmall.contextWindow).toBe(4_096);
+    expect(olmoSmall.sources.contextWindow).toBe('catalog-exact');
+    expect(olmoSmall.maxTokens).toBe(4_096);
+    expect(olmoSmall.sources.maxTokens).toBe('placeholder');
+
+    // 用户收窄 contextWindow 且未显式声明 maxTokens 时，知识表输出同律按生效 contextWindow 封顶；
+    // 用户显式声明 maxTokens 时保持用户原值不动
+    const narrowed = resolveCustomModelMeta({ contextWindow: 16_384 }, 'glm-5.4');
+    expect(narrowed.contextWindow).toBe(16_384);
+    expect(narrowed.maxTokens).toBe(16_384);
+    expect(narrowed.sources.maxTokens).toBe('catalog-exact');
+    const explicitBoth = resolveCustomModelMeta({ contextWindow: 16_384, maxTokens: 32_768 }, 'glm-5.4');
+    expect(explicitBoth.maxTokens).toBe(32_768);
+    expect(explicitBoth.sources.maxTokens).toBe('user-channel');
+
     // 命中知识表但三项全 null（perplexity/sonar）→ 全落分层占位（绝非 0）
     const allNull = resolveCustomModelMeta({}, 'perplexity/sonar');
     expect(allNull.contextWindow).toBe(PLACEHOLDER_CONTEXT_WINDOW);
@@ -460,7 +563,7 @@ describe('七阶独立匹配漏斗逐级断言锁（resolveCustomModelMeta）', 
 });
 
 describe('官方真值锁（04 §9 ⑥ item 7）', () => {
-  it('gpt-5-pro / chat-latest / gpt-5.3-codex / GLM-5.4 / gpt-5.6-cyber 精确命中官方真值', () => {
+  it('gpt-5-pro / chat-latest / gpt-5.3-codex / GLM-5.4 / gpt-5.6-cyber / gpt-oss 精确命中官方真值', () => {
     const gpt5Pro = resolveCustomModelMeta({}, 'gpt-5-pro');
     expect(gpt5Pro.contextWindow).toBe(400_000);
     expect(gpt5Pro.maxTokens).toBe(272_000);
@@ -503,5 +606,28 @@ describe('官方真值锁（04 §9 ⑥ item 7）', () => {
     const gpt4oBase = resolveCustomModelMeta({}, 'gpt-4o');
     expect(gpt4oBase.maxTokens).toBe(16_384);
     expect(gpt4oBase.sources.maxTokens).toBe('catalog-exact');
+
+    // v2.8.11 开放权重第三方托管限额不入表：gpt-oss-120b / gpt-oss-20b 精确命中 ctx=131,072 与 text-only，
+    // out 为官方未公布 null（rs=true）→ 走推理分层占位 32,768
+    for (const ossId of ['gpt-oss-120b', 'gpt-oss-20b']) {
+      const oss = resolveCustomModelMeta({}, ossId);
+      expect(oss.contextWindow, `${ossId}.ctx`).toBe(131_072);
+      expect(oss.sources.contextWindow, `${ossId}.ctxSrc`).toBe('catalog-exact');
+      expect(oss.maxTokens, `${ossId}.out`).toBe(PLACEHOLDER_REASONING_MAX_TOKENS);
+      expect(oss.sources.maxTokens, `${ossId}.outSrc`).toBe('placeholder');
+      expect(oss.input, `${ossId}.img`).toEqual(['text']);
+      expect(oss.sources.input, `${ossId}.imgSrc`).toBe('catalog-exact');
+    }
+
+    // v2.8.12 表内取整值按厂商 K 进制钉定：未列名厂商保守十进制（step-5 / ernie-5.5-flash-preview），
+    // 列名厂商 Meta 按二进制（llama-4-scout 10M = 10,485,760）
+    const step5 = resolveCustomModelMeta({}, 'step-5');
+    expect(step5.contextWindow).toBe(1_000_000);
+    expect(step5.maxTokens).toBe(64_000);
+    const ernie55 = resolveCustomModelMeta({}, 'ernie-5.5-flash-preview');
+    expect(ernie55.contextWindow).toBe(1_000_000);
+    expect(ernie55.maxTokens).toBe(1_000_000);
+    const llama4Scout = resolveCustomModelMeta({}, 'meta-llama/llama-4-scout-17b-16e-instruct');
+    expect(llama4Scout.contextWindow).toBe(10_485_760);
   });
 });

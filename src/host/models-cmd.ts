@@ -454,10 +454,9 @@ function modelsCatalogFace(
   const customProviders = projected;
   const registeredCustomIds: string[] = [];
   if (options.providers === undefined) {
-    const builtinSet = new Set(builtinProviderIds());
     for (const [id, def] of Object.entries(projected)) {
-      // 撞内置保留字不注册（防覆盖内置一方 provider 与污染工厂侧表）
-      if (builtinSet.has(id)) continue;
+      // 维持短命诊断基线注册语义（撞内置 id 时工厂侧已拒写 channelDefs 与溯源侧表，防污染全局侧表；
+      // 本局部 runtime 仅辖单次 list/test 调用，收尾由 finally 统一回撤）
       runtime.registerProvider(createCustomChannelProvider(id, def, () => resolver?.(id)?.apiKey));
       registeredCustomIds.push(id);
     }

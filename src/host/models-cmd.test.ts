@@ -17,6 +17,8 @@
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -1318,5 +1320,76 @@ describe('models discover P1 复审加固锁（2026-12-10 同批）', () => {
     expect(code).toBe(0);
     // 诊断退出后不得残留溯源侧表条目
     expect(modelMetaSourceOf('diag-clean-gw', 'glm-5.4')).toBeUndefined();
+  });
+
+  it('2026-12-13 短命诊断清理：models test 缺凭证早退同样在 finally 回撤侧表，撞内置 id 保持基线可探针且零污染全局侧表', async () => {
+    const dataDir = join(dir, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    let hitCount = 0;
+    const server = createServer((_req, res) => {
+      hitCount++;
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid api key' } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const { port } = server.address() as AddressInfo;
+    try {
+      writeFileSync(
+        join(dataDir, SETTINGS_BASENAME),
+        JSON.stringify(
+          {
+            customProviders: {
+              'diag-test-gw': {
+                protocol: 'openai-completions',
+                baseUrl: `http://127.0.0.1:${port}/v1`,
+                models: ['glm-5.4'],
+              },
+              anthropic: {
+                protocol: 'anthropic-messages',
+                baseUrl: `http://127.0.0.1:${port}`,
+                models: ['my-custom-claude'],
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      const errLines: string[] = [];
+      // 普通自定义渠道无凭证退 1：finally 须同步清侧表
+      const codeCustom = await runModelsEntry(
+        { sub: 'test', target: 'diag-test-gw/glm-5.4' },
+        {
+          dataDir,
+          dbPath: join(dir, 'cli.db'),
+          env: {},
+          writeOut: () => {},
+          writeErr: (text) => errLines.push(text),
+        },
+      );
+      expect(codeCustom).toBe(1);
+      expect(modelMetaSourceOf('diag-test-gw', 'glm-5.4')).toBeUndefined();
+
+      // 撞内置保留字（anthropic）带绑定行：维持基线照常临时注册（探针实达自定义渠道本地回环而非走内置目录报缺模型），
+      // 同时工厂侧表零污染、收尾清理干净
+      await seedBinding(dataDir, 'anthropic', 'sk-collision-probe');
+      const collisionErr: string[] = [];
+      const codeCollision = await runModelsEntry(
+        { sub: 'test', target: 'anthropic/my-custom-claude' },
+        {
+          dataDir,
+          dbPath: join(dir, 'cli.db'),
+          env: {},
+          writeOut: () => {},
+          writeErr: (text) => collisionErr.push(text),
+        },
+      );
+      expect(codeCollision).toBe(1);
+      expect(hitCount).toBe(1); // 若静默跳过注册则走内置 anthropic 报模型缺席，hitCount 为 0
+      expect(collisionErr.join('\n')).toContain('网关拒绝鉴权');
+      expect(modelMetaSourceOf('anthropic', 'my-custom-claude')).toBeUndefined();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

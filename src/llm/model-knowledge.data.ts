@@ -5,9 +5,17 @@
  * `KNOWLEDGE_AS_OF`（随 `tsc` 直出 `dist/`，不做自动联网刷新；刷新批必同步更新各行 `asOf` 与
  * `KNOWLEDGE_AS_OF`）。
  *
- * 口径：
+ * 口径（04 §9 ⑥ v2.8.12）：
  * - 值一律取官方一方 API 口径；`null` 表示官方未公布，禁止以占位数冒充；
- * - 官方按思考开关给出多档输出上限的模型（如 `qwen4-max` 思考 262,144 / 非思考 131,072）取较小档；
+ * - 官方只写取整值（10M / 1M / 256K / 128K / 64K）的参数按厂商 K 进制钉定整数，不因未给精确整数而记 `null`
+ *   （同页其他参数的精确整数只是该参数自身的值，不构成换算依据）；K 进制兼辖表内取整值钉定与第 ⑤ 阶窗口词换算两处
+ *   （列名厂商按其进制，如 Meta 二进制；未列名厂商如阶跃星辰 / 百度文心 / Inception Labs / Arcee AI 一律保守十进制 K = 1,000）；
+ * - 多档输出上限：按思考开关分档（如 `qwen4-max` 思考 262,144 / 非思考 131,072）取较小档；
+ *   按调用形态分档（如 Gemini 4 Carbon / Argon 同步流式 65,536、单跳非流式 32,768）取主对话路的同步流式档；
+ * - 官方明示无文本输出上限的模型（如 xAI Grok 4.7 / 4.6）以窗口为界记推导值；官方未给数值（如 MiniMax）记 `null`；
+ * - 开放权重模型在官方模型卡或配置未单列输出上限时 `out` 记 `null`（不取第三方托管平台限额，如 `gpt-oss-120b` / `gpt-oss-20b`），
+ *   仅模型厂商自营托管平台（如 Microsoft 模型取 Azure AI Foundry）口径允许入表；
+ * - 非模型一方文档直接给出的取值（推导值、取整值钉定、厂商自营托管平台口径）记入刷新取值台账，属流程要求、不入行形、不设数据锁；
  * - 保留退役与弃用行以覆盖 Azure / Bedrock 等网关仍可售模型；
  * - 同一行内各 id 的三项参数与生命周期相同，静态别名直接并入对应行 `ids`。
  */
@@ -504,7 +512,7 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
     ids: ['gpt-oss-120b'],
     vendor: 'openai',
     ctx: 131072,
-    out: 131072,
+    out: null,
     img: false,
     rs: true,
     st: 'active',
@@ -515,7 +523,7 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
     ids: ['gpt-oss-20b'],
     vendor: 'openai',
     ctx: 131072,
-    out: 131072,
+    out: null,
     img: false,
     rs: true,
     st: 'active',
@@ -1108,7 +1116,7 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
   {
     ids: ['meta-llama/llama-4-scout-17b-16e-instruct'],
     vendor: 'meta',
-    ctx: 10000000,
+    ctx: 10485760,
     out: null,
     img: true,
     rs: false,
@@ -1119,7 +1127,7 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
   {
     ids: ['meta-llama/llama-4-maverick-17b-128e-instruct'],
     vendor: 'meta',
-    ctx: 1000000,
+    ctx: 1048576,
     out: null,
     img: true,
     rs: false,
@@ -1856,7 +1864,7 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
   {
     ids: ['mercury-3'],
     vendor: 'inception',
-    ctx: 1048576,
+    ctx: 1000000,
     out: 131072,
     img: false,
     rs: true,
@@ -1878,7 +1886,7 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
   {
     ids: ['mercury-2'],
     vendor: 'inception',
-    ctx: 131072,
+    ctx: 128000,
     out: 50000,
     img: false,
     rs: true,
@@ -1933,7 +1941,7 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
   {
     ids: ['arcee-ai/trinity-mini', 'arcee-ai/trinity-nano-preview'],
     vendor: 'arcee',
-    ctx: 131072,
+    ctx: 128000,
     out: null,
     img: null,
     rs: false,
@@ -2318,8 +2326,8 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
   {
     ids: ['step-5'],
     vendor: 'stepfun',
-    ctx: 1048576,
-    out: null,
+    ctx: 1000000,
+    out: 64000,
     img: true,
     rs: true,
     st: 'unknown',
@@ -2329,8 +2337,8 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
   {
     ids: ['step-5-preview'],
     vendor: 'stepfun',
-    ctx: 1048576,
-    out: null,
+    ctx: 1000000,
+    out: 64000,
     img: true,
     rs: true,
     st: 'unknown',
@@ -2340,7 +2348,7 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
   {
     ids: ['step-3.7-flash'],
     vendor: 'stepfun',
-    ctx: null,
+    ctx: 256000,
     out: null,
     img: true,
     rs: true,
@@ -2351,7 +2359,7 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
   {
     ids: ['step-3.5-flash', 'step-3.5-flash-2603'],
     vendor: 'stepfun',
-    ctx: null,
+    ctx: 256000,
     out: null,
     img: false,
     rs: true,
@@ -2362,8 +2370,8 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
   {
     ids: ['ernie-5.5-flash-preview'],
     vendor: 'baidu-ernie',
-    ctx: null,
-    out: null,
+    ctx: 1000000,
+    out: 1000000,
     img: null,
     rs: true,
     st: 'unknown',
@@ -2373,8 +2381,8 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
   {
     ids: ['ernie-light-dt-1.0'],
     vendor: 'baidu-ernie',
-    ctx: null,
-    out: 131072,
+    ctx: 1000000,
+    out: 128000,
     img: null,
     rs: true,
     st: 'unknown',
@@ -2384,7 +2392,7 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
   {
     ids: ['ernie-5.1'],
     vendor: 'baidu-ernie',
-    ctx: 131072,
+    ctx: 128000,
     out: 65536,
     img: null,
     rs: true,
@@ -2395,7 +2403,7 @@ export const KNOWLEDGE_ROWS: readonly KnowledgeRow[] = [
   {
     ids: ['ernie-5.0'],
     vendor: 'baidu-ernie',
-    ctx: 131072,
+    ctx: 128000,
     out: 65536,
     img: null,
     rs: true,

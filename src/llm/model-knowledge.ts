@@ -93,34 +93,36 @@ export const PLACEHOLDER_REASONING_MAX_TOKENS = 32_768;
 export const MIN_EMBEDDED_WINDOW_TOKENS = 8_192;
 
 /**
- * 厂商 K 进制表（04 §9 ⑥ item 1）：
+ * 厂商 K 进制表（04 §9 ⑥ item 1 v2.8.12——兼辖表内取整值钉定与第 ⑤ 阶窗口词换算两处）：
  * - 十进制 1,000（1M = 1,000,000）：Anthropic、xAI、阿里、Amazon、Microsoft、Upstage、Cohere；
  * - 二进制 1,024（1M = 1,048,576）：Google、Mistral、DeepSeek、智谱、月之暗面、豆包、腾讯、NVIDIA、Meta；
  * - OpenAI 特例：`-1m` 取 1,050,000，非 1M 的 `-Nk` 按十进制 K = 1,000 换算；
- * - 未列名在表厂商（MiniMax、百度文心、阶跃星辰、商汤等）及未知厂商一律保守默认十进制 1,000，防高报撞 400。
+ * - 未列名在表厂商（MiniMax、百度文心、阶跃星辰、商汤、Inception Labs、Arcee AI 等）及未知厂商一律保守默认十进制 1,000，防高报撞 400。
  */
-export const VENDOR_K_BASE: Readonly<Record<string, 1000 | 1024>> = {
-  // 十进制 1,000 组
-  anthropic: 1000,
-  xai: 1000,
-  'alibaba-qwen': 1000,
-  amazon: 1000,
-  microsoft: 1000,
-  upstage: 1000,
-  cohere: 1000,
-  // OpenAI 非 1M 的 -Nk 按十进制 1,000（-1m 特例 1,050,000 见 convertWindowTokens）
-  openai: 1000,
-  // 二进制 1,024 组
-  google: 1024,
-  mistral: 1024,
-  deepseek: 1024,
-  'zhipu-glm': 1024,
-  'moonshot-kimi': 1024,
-  'bytedance-doubao': 1024,
-  'tencent-hunyuan': 1024,
-  nvidia: 1024,
-  meta: 1024,
-};
+export const VENDOR_K_BASE: Readonly<Record<string, 1000 | 1024>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, 1000 | 1024>, {
+    // 十进制 1,000 组
+    anthropic: 1000,
+    xai: 1000,
+    'alibaba-qwen': 1000,
+    amazon: 1000,
+    microsoft: 1000,
+    upstage: 1000,
+    cohere: 1000,
+    // OpenAI 非 1M 的 -Nk 按十进制 1,000（-1m 特例 1,050,000 见 convertWindowTokens）
+    openai: 1000,
+    // 二进制 1,024 组
+    google: 1024,
+    mistral: 1024,
+    deepseek: 1024,
+    'zhipu-glm': 1024,
+    'moonshot-kimi': 1024,
+    'bytedance-doubao': 1024,
+    'tencent-hunyuan': 1024,
+    nvidia: 1024,
+    meta: 1024,
+  }),
+);
 
 /** 区域前缀正则（Bedrock / 托管跨区推理前缀） */
 const REGION_PREFIX_RE = /^(?:us|eu|jp|ca|apac|global)\./;
@@ -237,8 +239,11 @@ export const FAMILY_RULES: readonly FamilyRule[] = [
     rs: true,
   },
   {
-    name: 'qwen3+',
-    re: /^qwen(?:[3-9]|[1-9]\d+)(?:$|-)/,
+    // 收紧至 Qwen3.7+ 与 Qwen4+：排除 Qwen3/3.5/3.6 旧代及开源权重（如 qwen3.6-35b-a3b /
+    // qwen3-vl-plus / qwen3-max / qwen3-235b-a22b，真窗 256K 或更小），防 1M 高报撞 400；
+    // 次版本号限单数字 7–9，避免误中参数规模/年份段（如 qwen3-8b、qwen3-32b、qwen3-235b-a22b）。
+    name: 'qwen3.7+|4+',
+    re: /^qwen(?:3-[7-9]|[4-9]|[1-9]\d+)(?:$|-)/,
     ctx: 1_000_000,
     out: 65_536,
     img: null,
@@ -261,8 +266,10 @@ export const FAMILY_RULES: readonly FamilyRule[] = [
     rs: true,
   },
   {
-    name: 'minimax-m',
-    re: /^minimax-m/,
+    // 收紧至 MiniMax-M3+：排除已退役且窗口更小/纯文本的 M2.x 与非 M 代系列（如 minimax-m2 /
+    // minimax-m2.5〔64K、非视觉〕/ minimax-mini），防 1M 窗口高报与误报图片输入。
+    name: 'minimax-m3+',
+    re: /^minimax-m(?:[3-9]|[1-9]\d+)(?:$|-)/,
     ctx: 1_000_000,
     out: null,
     img: true,
@@ -362,7 +369,7 @@ export function convertWindowTokens(count: number, unit: 'k' | 'm', vendor: stri
       tokens = count * 1_000;
     }
   } else {
-    const kBase = vendor !== undefined ? (VENDOR_K_BASE[vendor] ?? 1000) : 1000;
+    const kBase = vendor !== undefined && Object.hasOwn(VENDOR_K_BASE, vendor) ? VENDOR_K_BASE[vendor]! : 1000;
     tokens = unit === 'm' ? count * kBase * kBase : count * kBase;
   }
   return Number.isSafeInteger(tokens) ? tokens : undefined;
@@ -540,8 +547,17 @@ export function resolveCustomModelMeta(def: CustomModelMetaDeclarations, modelId
         ? 'user-channel'
         : fallback!.sources.contextWindow;
 
+  // 未经用户显式声明（落第 ③–⑦ 阶）的输出上限按生效 contextWindow 封顶，守住 maxTokens <= contextWindow 不变量：
+  // - out === null 的分层占位（32,768 / 8,192）对小窗口行（如 phi-4-reasoning-vision-15b 16,384、olmo-2 4,096）不越窗；
+  // - ctx === null 落 128,000 占位而 out 已知大于 128,000 时（如 ernie-light-dt-1.0 131,072）不越窗，若用户声明更大窗口则如实保留；
+  // - 第 ⑤ 阶内嵌窗口词（如 kimi-k3-256k / glm-5.4-8k / minimax-m4-16k）同律不越内嵌窗；
+  // - 用户显式声明的 maxTokens / maxTokensByModel（①/② 阶）保持原值不动。
   const maxTokens =
-    userModelMax !== undefined ? userModelMax : def.maxTokens !== undefined ? def.maxTokens : fallback!.maxTokens;
+    userModelMax !== undefined
+      ? userModelMax
+      : def.maxTokens !== undefined
+        ? def.maxTokens
+        : Math.min(fallback!.maxTokens, contextWindow);
   const maxTokensSource: ModelMetaSource =
     userModelMax !== undefined
       ? 'user-model'

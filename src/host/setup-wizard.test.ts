@@ -2342,7 +2342,8 @@ describe('批 C·① 上下文窗口字段（选填校验 / 编辑清空删键 /
     // 2026-12-13 内置模型知识表批：hint 改写——只断言结构与关键片段，不断言整句文案
     expect(field?.hint).toContain('留空');
     expect(field?.hint).toContain('内置模型知识表'); // 留空优先按知识表匹配
-    expect(field?.hint).toContain('128K 估算'); // 仅未收录模型走估算（非绝对化「留空按 128K」）
+    expect(field?.hint).toContain('无法从名称推断'); // 覆盖名称窗口与家族规则推断，仅完全未知模型走估算
+    expect(field?.hint).toContain('128K 估算'); // 仅未收录且无法推断的模型走估算（非绝对化「留空按 128K」）
     expect(field?.hint).toContain('contextWindowByModel'); // 异常模型改由按模型覆盖
     expect(field?.hint).toContain('截断'); // 两侧风险之一
     expect(field?.hint).toContain('自动压缩偏晚'); // 两侧风险之二
@@ -2515,7 +2516,9 @@ describe('2026-12-10 输出上限字段（选填校验 / 编辑清空删键 / �
     // 2026-12-13 内置模型知识表批：hint 改写——只断言结构与关键片段
     expect(field?.hint).toContain('留空');
     expect(field?.hint).toContain('内置模型知识表');
-    expect(field?.hint).toContain('8,192 估算'); // 仅未收录模型走估算
+    expect(field?.hint).toContain('32,768 估算'); // 已收录推理模型未公布上限时按 32,768 估算
+    expect(field?.hint).toContain('无法从名称推断'); // 覆盖家族规则推断，仅完全未知模型走 8,192 估算
+    expect(field?.hint).toContain('8,192 估算'); // 仅未收录且无法推断的模型走估算
     expect(field?.hint).toContain('maxTokensByModel');
     expect(field?.hint).toContain('推理'); // 思考型模型提示
     expect(field?.hint).toContain('截断');

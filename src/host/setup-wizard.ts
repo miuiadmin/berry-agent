@@ -775,7 +775,7 @@ function thousandsOf(value: number): string {
  * 机制词不入面（07 §4.4）。
  */
 const CONTEXT_WINDOW_FIELD_HINT =
-  '选填。留空则按内置模型知识表逐个模型匹配上下文窗口，未收录的模型按 128K 估算。渠道下模型窗口不一致时建议留空，个别模型可在 settings.json 用 contextWindowByModel 单独声明。填得过小会截断模型输出，过大会让自动压缩偏晚。';
+  '选填。留空则优先按内置模型知识表逐个模型匹配上下文窗口，未收录且无法从名称推断的模型按 128K 估算。渠道下模型窗口不一致时建议留空，个别模型可在 settings.json 用 contextWindowByModel 单独声明。填得过小会截断模型输出，过大会让自动压缩偏晚。';
 
 /** 上下文窗口校验红字（下界单源 = llm 域常量；留空改走知识表匹配——不再说固定估算值） */
 const CONTEXT_WINDOW_INVALID_TEXT = `上下文窗口须为不小于 ${thousandsOf(MIN_DECLARED_CONTEXT_WINDOW)} 的正整数（token 数），留空则按内置模型知识表匹配`;
@@ -786,7 +786,7 @@ const CONTEXT_WINDOW_INVALID_TEXT = `上下文窗口须为不小于 ${thousandsO
  * 推理吃预算，声明过小会截断回复；聚合多模型网关优先留空渠道级声明。
  */
 const MAX_TOKENS_FIELD_HINT =
-  '选填。留空则按内置模型知识表逐个模型匹配输出上限，未收录的模型按 8,192 估算。渠道下模型上限不一致时建议留空，个别模型可在 settings.json 用 maxTokensByModel 单独声明。思考型模型的推理也计入输出预算，声明过低会截断长回复。';
+  '选填。留空则优先按内置模型知识表逐个模型匹配输出上限（已收录推理模型未公布上限时按 32,768 估算），未收录且无法从名称推断的模型按 8,192 估算。渠道下模型上限不一致时建议留空，个别模型可在 settings.json 用 maxTokensByModel 单独声明。思考型模型的推理也计入输出预算，声明过低会截断长回复。';
 
 /** 输出上限校验红字（下界单源 = llm 域常量；留空改走知识表匹配——不再说固定估算值） */
 const MAX_TOKENS_INVALID_TEXT = `输出上限须为不小于 ${thousandsOf(MIN_DECLARED_MAX_TOKENS)} 的正整数（token 数），留空则按内置模型知识表匹配`;
