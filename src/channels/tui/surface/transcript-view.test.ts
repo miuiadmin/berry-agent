@@ -1127,7 +1127,7 @@ describe('TranscriptView.topOccupiedRows（owned 空态引导让位读面）', (
     return new RenderedBlockCell({ id: 'tip', lines: [{ plain: text, runs: [] }] });
   }
 
-  it('空内容返 0；宽或上限非正、非数值返 0，且不产生任何布局（与 render 的几何守卫同律）', () => {
+  it('空内容返 0；宽或上限非正、非数值返 0，且不产生任何布局（非正与 render 同律，非数值更严）', () => {
     const view = new TranscriptView();
     expect(view.topOccupiedRows(40, 100)).toBe(0);
     view.sync({ blocks: [headerBlock(), userBlock('甲')], offset: 0 });
@@ -1149,6 +1149,13 @@ describe('TranscriptView.topOccupiedRows（owned 空态引导让位读面）', (
     view.render(grid, { row: 0, col: 0, width: 40, height: 10 });
     expect(view.cacheStats.hits).toBeGreaterThanOrEqual(1); // 头卡与上面的占行计数同键命中（render 内对同一块可多次读取）
     expect(view.cacheStats.misses).toBe(1); // 没有新的未命中——浮点宽没有造成错键
+  });
+
+  it('上限取整有锁：小数上限按整数截断，不会让早退多碰一个块', () => {
+    const view = new TranscriptView();
+    view.sync({ blocks: [headerBlock(), userBlock('甲')], offset: 0 });
+    expect(view.topOccupiedRows(40, 4.9)).toBe(4); // 上限取整为 4——头卡恰占 4 行即止
+    expect(view.cacheStats.entries).toBe(1); // 用户块未被布局（上限不取整会继续累加到用户块）
   });
 
   it('累计达上限即止并返回上限：上限之外的块不被布局（早退有锁）', () => {

@@ -382,6 +382,31 @@ describe('OwnedRoot 空态引导（§6.1：画转录区中央）', () => {
     expect(eight.slice(0, 4)).toEqual(bareNine.slice(0, 4));
     expect(eight.join('\n')).not.toContain('输入消息开始对话'); // 引导专属文案（头卡标题行自带产品名，不能拿它判缺席）
   });
+
+  it('固定下限 3 行有锁：顶侧占行不足 3 行（无视图 / 头卡仅 2 行）时保留行仍取 3，小屏下引导不贴顶', () => {
+    const region13 = { row: 0, col: 0, width: COLS, height: 13 }; // 流高 4 → 转录区 8 行；居中位本应落在第 1 行
+    // 无视图（首帧前 / 会话记录未建立）：顶侧 3 行保留，引导自第 4 行起笔
+    const noView = new OwnedRoot({ transcriptView: () => null });
+    noView.setFixedLayout(BASIC);
+    noView.setEmptyGuide([...LOGO_GUIDE]);
+    const rows = readAll(renderFrame(noView, 13, region13));
+    expect(rows.slice(0, 3)).toEqual(['', '', '']);
+    expect(rows[3]!.trim()).toBe('_');
+    expect(rows[7]!.indexOf('输入消息开始对话')).toBe(12);
+    // 头卡仅 2 行（空模型 / 空目录——前导空行 + 标题行）：保留行同样取下限 3，引导紧接在保留行之后
+    const view = new TranscriptView();
+    view.sync({ blocks: [{ ...sessionHeader(), model: '', directory: '' }], offset: 0 });
+    expect(view.topOccupiedRows(COLS, 8)).toBe(2);
+    const root = new OwnedRoot({ transcriptView: () => view });
+    root.setFixedLayout(BASIC);
+    const bare = readAll(renderFrame(root, 13, region13));
+    root.setEmptyGuide([...LOGO_GUIDE]);
+    const withHeader = readAll(renderFrame(root, 13, region13));
+    expect(withHeader.slice(0, 2)).toEqual(bare.slice(0, 2)); // 头卡两行零改写
+    expect(withHeader[2]).toBe(''); // 保留行的第 3 行留空
+    expect(withHeader[3]!.trim()).toBe('_');
+    expect(withHeader[7]!.indexOf('输入消息开始对话')).toBe(12);
+  });
 });
 
 describe('OwnedRoot 光标三问（§5.2 R-h）', () => {
