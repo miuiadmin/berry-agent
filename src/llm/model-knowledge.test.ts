@@ -3,7 +3,8 @@
  *
  * 覆盖：数据不变量锁 / 厂商 K 进制换算锁 / 归一化正反例锁（含能力词永不剥负例）/
  * 七阶独立漏斗逐级断言锁（①–⑦ + 单字段 null 跳 ⑥ 落 ⑦ 分层占位总律 + 原型链护栏）/
- * 官方真值锁（gpt-5-pro / chat-latest / gpt-5.3-codex / GLM-5.4 / gpt-5.6-cyber）。
+ * 官方真值锁（gpt-5-pro / chat-latest / gpt-5.3-codex / GLM-5.4 / gpt-5.6-cyber /
+ * 多源冲突按来源级别取值的现行裁定值）。
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -21,7 +22,7 @@ import {
 } from './model-knowledge.js';
 import { KNOWLEDGE_ROWS } from './model-knowledge.data.js';
 
-describe('内置模型知识表：数据不变量锁（04 §9 ⑥ v2.8.13）', () => {
+describe('内置模型知识表：数据不变量锁（04 §9 ⑥ v2.8.16）', () => {
   it('行数与 id 数钉死（213 行 / 378 id）、ctx >= 4,096、out >= 1,024、out <= ctx（含 out===ctx 13 行）、id 小写去重唯一、不同行折叠零碰撞、asOf 符合 YYYY-MM-DD', () => {
     expect(KNOWLEDGE_AS_OF).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(KNOWLEDGE_ROWS).toHaveLength(213);
@@ -638,5 +639,49 @@ describe('官方真值锁（04 §9 ⑥ item 7）', () => {
     expect(step37Flash.contextWindow).toBe(256_000);
     expect(step37Flash.maxTokens).toBe(256_000);
     expect(step37Flash.sources.maxTokens).toBe('catalog-exact');
+  });
+
+  it('v2.8.16 取数次序 ②（官方多源不一致按来源级别取值）：多源冲突处的现行裁定值不得被「一律取较小」改小', () => {
+    // 来源级别：模型卡规格、模型专属文档页与官方 API 参考 > 厂商总览表与技术概览类说明 > 评测与部署注记与运行默认值；
+    // 仅同级来源不一致时取较保守值（较小）。
+
+    // 模型卡 > 运行默认值：Phi-4-mini-flash-reasoning 模型卡 64K 对 config.json 默认 262,144，取模型卡口径 65,536
+    const phiFlash = resolveCustomModelMeta({}, 'microsoft/phi-4-mini-flash-reasoning');
+    expect(phiFlash.contextWindow).toBe(65_536);
+    expect(phiFlash.sources.contextWindow).toBe('catalog-exact');
+
+    // 模型卡 > 运行默认值：NVIDIA Nemotron 3 Ultra 模型卡 1M 对 config.json 默认 262,144，取模型卡口径（NVIDIA 二进制）
+    const nemotronUltra = resolveCustomModelMeta({}, 'nvidia/nvidia-nemotron-3-ultra-550b-a55b-bf16');
+    expect(nemotronUltra.contextWindow).toBe(1_048_576);
+    expect(nemotronUltra.sources.contextWindow).toBe('catalog-exact');
+
+    // 模型卡 > 技术概览类说明：Arcee Trinity Large 模型卡 512K 对 Technical Overview / FAQ 256K，取模型卡口径；
+    // 未列名厂商保守十进制 → 512,000（按「矛盾即取较小」会错成 256,000）
+    for (const id of ['arcee-ai/trinity-large-thinking', 'arcee-ai/trinity-large-preview']) {
+      const trinity = resolveCustomModelMeta({}, id);
+      expect(trinity.contextWindow, `${id}.ctx`).toBe(512_000);
+      expect(trinity.sources.contextWindow, `${id}.ctxSrc`).toBe('catalog-exact');
+    }
+
+    // 同级不一致取较小：Reflection Beam 模型页 256K 对 API 参考示例 1,048,576，取较小值 262,144
+    for (const id of ['beam-1.0-501b-a23b', 'beam-501b-a23b']) {
+      const beam = resolveCustomModelMeta({}, id);
+      expect(beam.contextWindow, `${id}.ctx`).toBe(262_144);
+      expect(beam.sources.contextWindow, `${id}.ctxSrc`).toBe('catalog-exact');
+    }
+
+    // 模型专属文档页 > 厂商总览表：qwen3.7-flash 模型页 131,072 对总览页旧表 64k，取模型页
+    for (const id of ['qwen3.7-flash', 'qwen3.7-flash-2026-07-15']) {
+      const qwenFlash = resolveCustomModelMeta({}, id);
+      expect(qwenFlash.maxTokens, `${id}.out`).toBe(131_072);
+      expect(qwenFlash.sources.maxTokens, `${id}.outSrc`).toBe('catalog-exact');
+    }
+
+    // 复核裁定照录：GLM-4.5 系模型概览 128K 对定价页误写 8K（疑文档笔误），按概览取值（智谱二进制 → 131,072）
+    for (const id of ['glm-4.5', 'glm-4.5-air', 'glm-4.5-airx', 'glm-4.5-flash']) {
+      const glm45 = resolveCustomModelMeta({}, id);
+      expect(glm45.contextWindow, `${id}.ctx`).toBe(131_072);
+      expect(glm45.sources.contextWindow, `${id}.ctxSrc`).toBe('catalog-exact');
+    }
   });
 });
