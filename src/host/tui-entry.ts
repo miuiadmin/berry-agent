@@ -1617,8 +1617,8 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       }
     };
     const openTuiModePanel = (): void => {
-      // 坏文件期不静默（cr2 MINOR-2）：把提示文案交给编排层——落位按承载模式单选在
-      // `openTuiModePicker` 内（owned 发转录区 warn 行、inline 落选择器帧内提示行），宿主不感知模式。
+      // 坏文件期不静默（cr2 MINOR-2）：把提示文案交给编排层——落位在 `openTuiModePicker` 内
+      // 单选为面板帧内提示行（标题下、行集之前），两种转录模式同形，宿主不感知模式。
       let notice: string | undefined;
       if (runtime.dataDir !== null) {
         const live = readHostSettings(runtime.dataDir, { warn: () => {} });

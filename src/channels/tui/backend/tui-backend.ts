@@ -2044,9 +2044,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 取得（句柄带 `requestRepaint` 重画位）；副屏宿主本体归驱动持有。
    */
   private altHandle: FullOverlayHandle | null = null;
-  /** owned 模式下底部区在场 picker 句柄（B8/B10：五枚 picker 声明 inline 入底部区，与 altHandle 双向互斥） */
+  /**
+   * 底部视图栈在场贴底设置面板句柄（B8/B10 起五枚 picker 声明 inline 入底部区，与 altHandle
+   * 双向互斥；2026-12-13 设置选择器贴底化批起双转录模式统一入栈——终端滚动转录模式不再走
+   * 1049 备用屏，两模式同持本句柄）
+   */
   private pickerHandle: OverlayHandle | null = null;
-  /** owned 模式下当前用户主动打开的底部区 picker 视图身份（乙 F1：`stack.open` 前置位，供 `syncAttentionTitle` 排除注意态） */
+  /**
+   * 当前用户主动打开的贴底设置面板视图身份（乙 F1：`stack.open` 前置位，供 `syncAttentionTitle`
+   * 排除注意态——双转录模式同路）
+   */
   private pickerView: SurfaceView | null = null;
   /** 副屏加载位帧请求待发柄（R21——单待发合并；closeAlt 收口） */
   private altFrameHandle: unknown = null;
@@ -4233,7 +4240,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /**
    * 开主题切换选择器（B8 迁建 `ListSelectionView` + `sideContent` diff 预览；主名 `/theme`、
-   * 隐藏别名 `/themes`——owned 入底部区 / inline 1049 overlay 形）。
+   * 隐藏别名 `/themes`——双转录模式统一贴底设置面板入栈，见 `openPicker`）。
    */
   openThemes(
     entries: readonly ThemePickEntry[],
@@ -4262,7 +4269,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 开思考档位选择器（B8 迁建 `ListSelectionView`——owned 入底部区 / inline 1049 overlay 形）。
+   * 开思考档位选择器（B8 迁建 `ListSelectionView`——双转录模式统一贴底设置面板入栈，见 `openPicker`）。
    */
   openThinking(
     entries: readonly ThinkingPickEntry[],
@@ -4286,7 +4293,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /**
    * 开模型选择器（B8 迁建 `ListSelectionView` + `OnDemand('/')` + `s` 仅本会话次要动作——
-   * owned 入底部区 / inline 1049 overlay 形）。
+   * 双转录模式统一贴底设置面板入栈，见 `openPicker`）。
    */
   openModelPicker(
     entries: readonly ModelPickEntry[],
@@ -4315,7 +4322,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /**
    * 开统一权限选择器（B8 迁建 `ListSelectionView` + 审批策略/来源预设拆两行——
-   * owned 入底部区 / inline 1049 overlay 形）。
+   * 双转录模式统一贴底设置面板入栈，见 `openPicker`）。
    */
   openPermissions(
     entries: readonly PermissionTierEntry[],
@@ -6706,7 +6713,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 状态 / 技能开关等〕是同屏换根的引擎根，审批层入栈后叠在其下不可见却独占键面，在场
     // 按键会结算一条从未看见的审批。与到达路扇出位同一入口（closeAlt + closePicker——幂等），
     // 两支共用；延后队不分来源会话（任一会话的审批不得叠在开着的 picker 或 full 视图之上）；
-    // inline 下副屏挂起期不晋升，该位零可达——零行为变化。位置定死：signal 已中止早退之后
+    // 2026-12-13 设置选择器贴底化批起终端滚动转录模式开设置面板不再挂起主屏（下线 1049 备用屏
+    // 分支），晋升路对该模式同样可达——贴底设置面板随晋升自动收层（07 篇 L220 ②；
+    // `activateAskLayer` 入场前另有一道同律幂等收层）。位置定死：signal 已中止早退之后
     //（零呈现 = 零呈现面副作用，不误收在场视图）、openAskLayer 之前。
     this.collapseAltScreen();
     // 真正上屏时以当前聚焦会话更新 presentedSessionId（延后期间可能发生过切焦）
@@ -7077,7 +7086,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 先收 `?` 速查再交驱动。inline 的 `openFull` 挂起主屏、经挂起钩（onDriverSuspended）收速查；
    * owned 的 `openFull` 是同屏换根、不挂起主屏、不经挂起钩——直开路须在编排侧前置收口，
    * 两模式同形（副屏期均收速查——视图拥有完整键面，速查不得压在其下残留）。全部
-   * `driver.openFull` 调用位经此（inline picker 分支在内；closeShortcuts 幂等——重复调用零副作用）。
+   * `driver.openFull` 调用位经此（整屏页面族——五枚设置选择器自 2026-12-13 设置选择器贴底化批
+   * 起不再经此，统一走 `openPicker` 底部视图栈入栈；closeShortcuts 幂等——重复调用零副作用）。
    */
   private openFullView(view: OverlayContent): FullOverlayHandle | null {
     this.closeShortcuts();
