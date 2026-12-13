@@ -157,9 +157,11 @@ const DATE_SUFFIX_RE =
  * 可剥非能力修饰符尾正则（12 词闭集）：
  * 能力／尺寸／模态／思考／窗口词（-mini / -nano / -flash / -lite / -pro / -airx / -vl /
  * -vision / 5v / -cyber / -reasoning / -thinking / -non-reasoning / -256k / -1m）永不入本正则。
+ * 分隔符只认连字符——规范第 ④ 阶清单一律 `-latest` / `-fast` … 连字符形；`canon` 只折叠数字间标点，
+ * 修饰符前的 `.` / `_`（如 `foo.latest` / `foo_fast`）不在清单内、不剥，不得借更宽的分隔符命中表内行。
  */
 const MODIFIER_SUFFIX_RE =
-  /[-_.](?:latest|fast|highspeed|ultrafast|ultraspeed|preview|beta|experimental|contributor|nvfp4|fp8|bf16)$/;
+  /-(?:latest|fast|highspeed|ultrafast|ultraspeed|preview|beta|experimental|contributor|nvfp4|fp8|bf16)$/;
 
 /** 第 ⑤ 阶末尾窗口词识别正则（作用于经预处理并做 `canon` 的 id） */
 const EMBEDDED_WINDOW_RE = /^(.+)-(\d+)([km])$/;

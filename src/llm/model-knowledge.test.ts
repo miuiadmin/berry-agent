@@ -1,7 +1,7 @@
 /**
  * llm — 内置模型知识表、归一化与七阶匹配漏斗回归锁（2026-12-13 内置模型知识表批）。
  *
- * 覆盖：数据不变量锁 / 厂商 K 进制换算锁 / 归一化正反例锁（含能力词永不剥负例）/
+ * 覆盖：数据不变量锁 / 厂商 K 进制换算锁 / 归一化正反例锁（含能力词永不剥负例、修饰符分隔符只认连字符）/
  * 七阶独立漏斗逐级断言锁（①–⑦ + 单字段 null 跳 ⑥ 落 ⑦ 分层占位总律 + 原型链护栏）/
  * 官方真值锁（gpt-5-pro / chat-latest / gpt-5.3-codex / GLM-5.4 / gpt-5.6-cyber /
  * 多源冲突按来源级别取值的现行裁定值）。
@@ -261,6 +261,28 @@ describe('归一化正反例锁（preprocessModelId / canonModelId / normalizedC
     const cyberVariant = resolveCustomModelMeta({}, 'gpt-5.6-sol-cyber');
     expect(cyberVariant.contextWindow).toBe(400_000); // 只能落第 ⑥ 阶 gpt-5 家族保守值，不得误中 gpt-5.6-sol
     expect(cyberVariant.sources.contextWindow).toBe('family');
+  });
+
+  it('冷读第 3 轮：修饰符分隔符只认连字符——`.` / `_` 分隔形不剥，不得借更宽的分隔符命中表内行', () => {
+    // 连字符正例：十二词清单在规范里一律 `-latest` / `-fast` … 连字符形，剥后命中 glm-4.6 行
+    expect(normalizedCandidates('glm-4.6-latest')).toEqual(['glm-4-6-latest', 'glm-4-6']);
+    const hyphen = resolveCustomModelMeta({}, 'glm-4.6-latest');
+    expect(hyphen.contextWindow).toBe(204_800);
+    expect(hyphen.sources.contextWindow).toBe('catalog-normalized');
+
+    // 点号 / 下划线形：`canon` 只折叠数字间标点，修饰符前的 `.` / `_` 不在可剥清单——只产首候选、不剥层，
+    // 不命中 glm-4.6 行（也无 glm-4 家族规则），三项全落第 ⑦ 阶占位
+    for (const sep of ['.', '_']) {
+      const raw = `glm-4.6${sep}latest`;
+      expect(normalizedCandidates(raw), raw).toEqual([canonModelId(raw)]);
+      const separated = resolveCustomModelMeta({}, raw);
+      expect(separated.contextWindow, raw).toBe(PLACEHOLDER_CONTEXT_WINDOW);
+      expect(separated.sources, raw).toEqual({
+        contextWindow: 'placeholder',
+        maxTokens: 'placeholder',
+        input: 'placeholder',
+      });
+    }
   });
 });
 
