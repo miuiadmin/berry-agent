@@ -1656,6 +1656,16 @@ function singleLineHeader(text: string): string {
 }
 
 /**
+ * 计数显示缓存项（轨道 A——流式节拍律批①）：本轮 N 段文本（任务行尾段与 R80 隐藏期
+ * footer 尾注同源）+ 行 1 上下文槽文本（已用值与剩余百分比同源）——两呈现读数同窗
+ * 同冲出（冲出帧两者同帧更新）。
+ */
+interface CountDisplayText {
+  readonly turn: string;
+  readonly context: string;
+}
+
+/**
  * 键位串 → 显示名（任务行中断提示段消费）：escape → ESC、ctrl+c → Ctrl+C
  * （首段大写 + 单字符大写——global.interrupt 系不可覆盖位恒缺省键集，此处
  * 仅呈现面规范化不涉解析语义）。
@@ -2564,6 +2574,17 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /** 速度槽显示缓存落账时刻（节流窗判定——注入钟） */
   private speedDisplayAt = 0;
   /**
+   * 轨道 A 计数显示缓存（流式节拍律批①——L220 ①「计数显示缓存」；L279 对端注）：
+   * 本轮 token 计数（任务行尾段 + R80 隐藏期 footer 尾注）与底栏行 1 上下文槽呈现读数
+   * （已用值与剩余百分比同源）的显示缓存项——两呈现读数改读本缓存；供数层
+   * （turnEstimator.onUpdate / contextUsedNow）不降频，/usage 与阈值告警直读现算值。
+   * 采样模式（动效开 + 注入调度）走「窗内覆写暂存、窗满由 tick 冲出」；相位切换与终态
+   * 立即失效（置 null——读位现算）。null = 未缓存（读位首读现算并落缓存）。
+   */
+  private countDisplay: CountDisplayText | null = null;
+  /** 计数显示缓存采样位（轨道 A——窗长取参数表；等值判 = 两段文本全等） */
+  private readonly countSampler: OverlaySampler<CountDisplayText>;
+  /**
    * 教学提示门控三态位（V-3 注⑦② + 07 §4.1 教学位扩双态注 2026-10-05）：
    * 'off' 非空稿或应答窗；'idle' 空稿闲态（`? 快捷键`）；'busy' 空稿忙态
    * （「输入仍可用」教学——忙态恰是空稿可输入的教学窗）。syncFooterHint
@@ -2828,6 +2849,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.labelSampler = new OverlaySampler<string>({
       windowMs: STREAM_PACING_PARAMS.labelMinDwellMs,
       passthrough: this.trackADirect,
+    });
+    this.countSampler = new OverlaySampler<CountDisplayText>({
+      windowMs: STREAM_PACING_PARAMS.countDisplayWindowMs,
+      passthrough: this.trackADirect,
+      equals: (a, b) => a.turn === b.turn && a.context === b.context,
     });
     // 收尾行时制（R29/spec-95）：注入优先、缺席系统探测——构造期定格（同屏一致）
     this.hourCycle = options.hourCycle ?? detectHourCycle();
@@ -4858,6 +4884,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         // 批 D·②：压缩后读数清位——已用值清空、窗保留（清位只挂聚焦会话）；
         // 下一次 context_usage 真值到达前按「用量未知 / <窗>」缺席形呈现
         this.contextUsedTokens = null;
+        this.invalidateCountDisplay(); // 显示缓存连清（读位现算——用量未知形当帧可见）
         this.refreshFooter();
         this.touchFixed();
       }
@@ -5549,10 +5576,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 取紧凑形 + 定宽形（07 篇 L278 token 计数一律紧凑形 ①′ 活读数位定宽律）——逐 delta
    * 重供数的读数若宽度随值变（去尾零：`1.09K` → `1.1K` → `1.11K`），任务行括号段起点
    * 与 R80 尾注其后的在屏位会逐帧横移；档内左补空格后起点恒定。
+   * 轨道 A（流式节拍律批①）：读显示缓存（countDisplayText——采样窗内持旧、窗满冲出；
+   * 失效后首读现算）；供数层 turnEstimator 零降频。
    */
   private turnTokensText(): string {
-    const tokens = this.turnEstimator.estimate();
-    return tokens > 0 ? `本轮 ${formatTokensCompactFixed(tokens)}` : '';
+    return this.countDisplayText().turn;
   }
 
   /** R80 流式隐藏期 footer 行 1 尾注读数（任务行量高 0 时承载「本轮 N」，其余缺席） */
@@ -5560,10 +5588,41 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     return this.taskLine.isStreamTailHidden ? this.turnTokensText() : '';
   }
 
+  /** 本轮 token 读数现算（显示缓存的供数腿——估值器 ⑥c 逐事件入账后的最新值） */
+  private turnTokensTextNow(): string {
+    const tokens = this.turnEstimator.estimate();
+    return tokens > 0 ? `本轮 ${formatTokensCompactFixed(tokens)}` : '';
+  }
+
   /**
-   * 行1 仪表槽列（注⑪② 定序——模式/思考/模型/累计/速度/上下文；'' 槽
-   * 缺席过滤）：模式/思考/模型读低频缓存；累计/速度/上下文活值现拉。抛错
-   * 由 StatusLine pullSafe 兜底整段缩位（防御层——此处逐段自裹优先）。
+   * 计数显示缓存读位（轨道 A）：缓存缺席（失效后 / 起步）首读现算并落缓存；在场即返
+   * 缓存值——窗内其他重绘读不到最新读数。
+   */
+  private countDisplayText(): CountDisplayText {
+    if (this.countDisplay === null) {
+      this.countDisplay = { turn: this.turnTokensTextNow(), context: this.contextSlotTextNow() };
+    }
+    return this.countDisplay;
+  }
+
+  /** 计数显示缓存失效（相位切换 / 终态 / 权威重建——读位回到现算；暂存槽与窗同清） */
+  private invalidateCountDisplay(): void {
+    this.countSampler.reset();
+    this.countDisplay = null;
+  }
+
+  /** 计数显示缓存落账（领沿 / 直通 / 窗满冲出的统一写口）——返回是否有可见变化（等值零变更零触帧） */
+  private applyCountDisplay(value: CountDisplayText): boolean {
+    const current = this.countDisplay;
+    this.countDisplay = value;
+    return current === null || current.turn !== value.turn || current.context !== value.context;
+  }
+
+  /**
+   * 行 1 仪表槽列（注⑪② 定序——模式/思考/模型/累计/速度/上下文；'' 槽
+   * 缺席过滤）：模式/思考/模型读低频缓存；累计活值现拉；速度经 500ms 显示
+   * 节流窗；上下文走轨道 A 计数显示缓存。抛错由 StatusLine pullSafe 兜底
+   * 整段缩位（防御层——此处逐段自裹优先）。
    */
   private instrumentSlots(): string[] {
     const slots: string[] = [];
@@ -5592,17 +5651,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       if (speed !== null) {
         // 显示节流 500ms（E 件）：窗内显示持旧、供数层零降频（speed 照常
         // 现算——缺省相位值恒可再算）；相位切换即刷新（语义边界不吞首帧）
-        const phase = this.contextStreamLive ? 'stream' : 'settled';
         const now = this.now();
-        if (
-          this.speedDisplayCache === null ||
-          this.speedDisplayCache.phase !== phase ||
-          now - this.speedDisplayAt >= SPEED_SLOT_REFRESH_MS
-        ) {
-          this.speedDisplayCache = { text: formatTokensPerSecond(speed), phase };
+        if (this.speedDisplayExpired(now)) {
+          this.speedDisplayCache = {
+            text: formatTokensPerSecond(speed),
+            phase: this.contextStreamLive ? 'stream' : 'settled',
+          };
           this.speedDisplayAt = now;
         }
-        slots.push(`${this.speedDisplayCache.text} tok/s`);
+        // 到期判对缓存缺席恒真——上支已落账，此处必非空（`?? ''` 仅过类型关的防御位）
+        slots.push(`${this.speedDisplayCache?.text ?? ''} tok/s`);
       } else {
         this.speedDisplayCache = null; // 速度缺席即缓存失效（再现在场即刷新——缺席窗不承旧值）
       }
@@ -5613,16 +5671,48 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 行1 上下文槽文案（注⑪② 三件套）：max 在场 = `上下文 384K / 1M · 剩 62%`
-   * （K/M 单源 formatTokensCompact；百分比 = 剩余口径带向标词——挖掘 44 轮
-   * 件 B 与 /usage 余量行同式同值，单源 contextRemainingPercent，已用率裸形
-   * 退役）；缺席 = 二件套（无帽无百分比）；双缺席整段缩位。流中平滑 =
-   * settled + 估值器（contextStreamLive 门控——流式窗内开、真值收口关，防
-   * turn 间双计）。已用值取定宽形 formatTokensCompactFixed（07 篇 L278 ①′——
-   * 流中估值窗逐 delta 重供数，定宽后 ` / <max> · 剩 N%` 起点恒定）；`<max>`
-   * 静态、维持不补位。
+   * 速度槽显示缓存到期判（E 件节流窗 + 相位键单源——渲染期刷新与 R80 隐藏期事件驱动
+   * 触帧两处消费）：缓存缺席 / 相位翻转 / 窗满（SPEED_SLOT_REFRESH_MS）皆到期。
+   */
+  private speedDisplayExpired(now: number): boolean {
+    return (
+      this.speedDisplayCache === null ||
+      this.speedDisplayCache.phase !== (this.contextStreamLive ? 'stream' : 'settled') ||
+      now - this.speedDisplayAt >= SPEED_SLOT_REFRESH_MS
+    );
+  }
+
+  /**
+   * 速度槽显示是否到期（R80 隐藏期事件驱动触帧的判据——流式节拍律批①）：隐藏期
+   * taskLine.tick 零重绘，message_update 无条件 touchFixed 退役后行 1 速度槽仍须保持
+   * 事件驱动节律——显示缓存到期（500 ms 窗满 / 缺席再现 / 相位翻转）即由本 delta 触帧。
+   * 读既有缓存与相位键（单源 speedDisplayExpired），零新账；速度缺席 / 抑制期恒 false。
+   */
+  private speedDisplayDue(): boolean {
+    if (this.speedSuppressed) return false;
+    const speed = this.contextStreamLive ? this.streamSpeedView : this.speedView;
+    return speed !== null && this.speedDisplayExpired(this.now());
+  }
+
+  /**
+   * 行 1 上下文槽文案（注⑪② 三件套）——读轨道 A 计数显示缓存（窗内持旧、窗满冲出；
+   * 失效后现算）：max 在场 = `上下文 384K / 1M · 剩 62%`（K/M 单源 formatTokensCompact；
+   * 百分比 = 剩余口径带向标词——挖掘 44 轮件 B 与 /usage 余量行同式同值，单源
+   * contextRemainingPercent，已用率裸形退役）；缺席 = 二件套（无帽无百分比）；
+   * 双缺席整段缩位。
    */
   private contextSlotText(): string {
+    return this.countDisplayText().context;
+  }
+
+  /**
+   * 上下文槽文案现算（显示缓存的供数腿）：max 在场 = `上下文 384K / 1M · 剩 62%`；
+   * 缺席 = 二件套（无帽无百分比）；双缺席整段缩位。流中平滑 = settled + 估值器
+   * （contextStreamLive 门控——流式窗内开、真值收口关，防 turn 间双计）。已用值取
+   * 定宽形 formatTokensCompactFixed（07 篇 L278 ①′——定宽后 ` / <max> · 剩 N%`
+   * 起点恒定）；`<max>` 静态、维持不补位。
+   */
+  private contextSlotTextNow(): string {
     const used = this.contextUsedNow();
     const max = this.contextMaxTokens;
     const hasMax = max !== null && max > 0;
@@ -6058,6 +6148,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.refreshFooterGit();
     this.contextUsedTokens = null;
     if (focusSwitched) this.contextMaxTokens = null;
+    this.invalidateCountDisplay(); // 上下文清位后显示缓存连清（resetUsage 之后再到本位——读位现算）
     this.refreshFooter(); // footer 低频缓存随切焦重拉（tiers fold/cwd 现值）
     this.osc.setTitle(`${this.titleBaseline} · ${shortIdOf(sessionId)}`); // 件 7：title 点缀会话短 id（终端级外显——挂起期照常，批 10f-4 裁）
     // 权威全量重建——排队旧帧作废（repaint 是新真相，合并无意义）；清点前先
@@ -6137,23 +6228,31 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 状态行专注 footer 常驻段 + 闲态尾注，忙态不再驱动故不推帧。
    * Phase 0 P0-C：删除末尾无条件 touchFixed()，恢复 task-status-line.ts R80 隐藏守卫
    * （streamTailHidden === false 时由 taskLine.tick() → onChange → touchFixed() 正常驱动）。
-   * 流式节拍律批①（轨道 A）：活头最小驻留窗的窗满冲出在本位执行——offer 永不自行冲出，
-   * 冲出恒在 tick 位（帧序可预测；冲出值与在屏值全等时组件零通知——零触帧）。
+   * 流式节拍律批①（轨道 A）：活头 / 折叠标签 / 计数显示缓存三路的窗满冲出在本位执行
+   * ——offer 永不自行冲出，冲出恒在 tick 位（帧序可预测；冲出值与在屏值全等时零触帧）。
+   * tick 门控解耦律（L220 ④）：`taskLine.isBusy` 仅门控任务行动画推帧这一句——轨道 A
+   * 待冲出项与下方排空腿照常推进（任务行离场后暂存槽在途仍须冲出；R80 隐藏期
+   * taskLine.tick 零重绘而计数 / 标签到期项仍分诊冲出）；三路皆空且无排空时零渲染早退
+   * （P0-3 零 renderFixed / setFixedLayout 调用与零写出契约维持）。
    */
   tick(): void {
     if (!this.animationsEnabled) return; // 禁用形零推帧零重绘（挖掘 35 轮 B2+B4）
-    if (!this.taskLine.isBusy) return;
-    this.taskLine.tick();
+    const now = this.now();
+    if (this.taskLine.isBusy) this.taskLine.tick(); // 忙态仅门控本句（门控解耦律）
     // 轨道 A 活头窗满冲出（驻留窗未满 / 无暂存 / 等值——due 返 null 零开销）
-    const headDue = this.headSampler.due(this.now());
+    const headDue = this.headSampler.due(now);
     if (headDue !== null) this.applyThinkingHead(headDue.value);
     // 轨道 A 折叠标签窗满冲出：写回槽采样预览位后推转录区帧（enqueuePresent / requestRender）
     // ——不触 touchFixed（固定区无可见变化）；候选等值时 transcript 侧零变更、零推帧
-    const labelDue = this.labelSampler.due(this.now());
+    const labelDue = this.labelSampler.due(now);
     if (labelDue !== null && this.transcript.setSlotThinkingPreview(labelDue.value, this.driver.geometry.columns)) {
       this.enqueuePresent();
       this.requestRender();
     }
+    // 轨道 A 计数显示缓存窗满冲出：落缓存并触一次固定区帧（本轮 N 尾注与底栏上下文槽同帧
+    // 更新）——冲出值与在屏缓存全等时零变更零触帧
+    const countDue = this.countSampler.due(now);
+    if (countDue !== null && this.applyCountDisplay(countDue.value)) this.touchFixed();
     // 溢出释放排空腿（挖掘 43 轮件 B——首例 tick 触转录面）：停流期
     //（message_update 静默）积压仍在——tick 读主屏帧末快照推帧续释放（释放
     // 步进按「目标−已释放」差值驱动非每 tick 定增；与 message_update 帧同窗
@@ -10046,6 +10145,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         // 中途帧携带终态已废速度；completed 复位（成功形终值冻结进仪表）
         this.speedSuppressed = event.status === 'aborted';
         this.headSampler.reset(); // 终态失效——活头暂存槽清（任务行随下方 goIdle 离场）
+        this.invalidateCountDisplay(); // 终态失效——计数显示缓存清（R80 尾注随收尾归位读真值）
         // 终态帧无条件失效显示缓存（sweep23-件2）：末轮 message_end 中间帧可
         // 在 turn_end 落账前按旧 usageTotal 强刷缓存（相位翻转/空窗两路同险），
         // 终帧若同相位且在 500ms 窗内持旧，陈值即冻结为 run 终读数（run 后
@@ -10133,6 +10233,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           this.turnEstimator.reset(); // 本轮重置（每 turn 起跑——基线重建，重试续入同律新账）
           this.turnStreamStartedAt = this.now(); // 流中相位分母起跑（注⑪⑥c 速度腿——行1 速度槽流中读数）
           this.contextStreamLive = true; // 上下文流中平滑开窗（注⑪②——settled + 估值器）
+          this.invalidateCountDisplay(); // 新消息——计数显示缓存失效（相位切换立即失效：读位现算，须早于下方同步直出帧）
           // 守恒闸：记录在场期态② 不进场（事件账照常记）；新消息起跑——留存的
           // 末枚 delta 尾类复位（复原律重建态① 的三真输入之一）
           this.lastTailKind = null;
@@ -10200,7 +10301,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
             }
           }
           if (!holdsTaskLine) this.taskLine.setStreamTailHidden(hideForStreamTail);
-          this.touchFixed();
+          // 轨道 A 计数显示缓存（流式节拍律批①——L220 ①「计数显示缓存」；L279 对端注）：供数层
+          // 照每事件入账（上），呈现读数走「窗内覆写暂存、窗满由 tick 冲出」——领沿 / 直通产出
+          // 即落缓存并触帧。固定区无可见变化不触帧（态迁移 / 活头领沿 / 隐藏位翻转已各自
+          // onChange；逐 delta 无条件 touchFixed 退役——60 Hz 整行重画不再）
+          const countDue = this.countSampler.offer(
+            { turn: this.turnTokensTextNow(), context: this.contextSlotTextNow() },
+            this.now(),
+          );
+          if (countDue !== null && this.applyCountDisplay(countDue.value)) this.touchFixed();
+          else if (hideForStreamTail && this.speedDisplayDue()) this.touchFixed(); // R80 隐藏期速度槽显示到期——事件驱动触帧节律维持
         }
         break;
       case 'tool_execution_start':
@@ -10241,6 +10351,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           this.pendingUsage = event.message.usage;
           this.turnEstimator.onSettled(event.message.usage); // 真值收口（⑥c——本轮 N 收口读真值，误差吸收不回跳）
           this.contextStreamLive = false; // 平滑窗关（注⑪②——context_usage 即将落账 settled，防估值器残值双计）
+          this.invalidateCountDisplay(); // 终态失效——本轮 N 当帧即真值（不吞窗；须早于下方 endStream 的同步直出帧）
           // R80 恢复判据（07 §4.1 L219）：message_end 摘槽后「回合仍运行」（本消息
           // content 携 toolCall 块 ∨ 排队非空）→ 立即恢复态①量高 1；否则保持隐藏
           // 挂「待恢复」位由下一事件分诊（紧随 agent_end 时零态①中间帧）
@@ -10269,6 +10380,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.maybePromoteDelayedApprovals();
         break; // 正文换装已走直播路——固定区零扰动
       case 'turn_end':
+        this.invalidateCountDisplay(); // turn 收口——计数显示缓存失效（紧随的 context_usage 落账同帧读真值）
         this.accumulateUsage(); // 件 6：累加时点（非呈现时点）
         break;
       case 'context_usage':
@@ -10277,6 +10389,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         // + 触帧收敛（单发事件即帧——供数链测试面直锁）
         this.contextUsedTokens = event.usedTokens ?? null;
         this.contextMaxTokens = event.maxTokens ?? null;
+        this.invalidateCountDisplay(); // 真值落账——显示缓存失效（本帧即读真值，不吃窗内陈值）
         this.touchFixed();
         break;
       default:
@@ -10294,6 +10407,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.pendingUsage = null;
     this.usageTotal = ZERO_USAGE;
     this.turnEstimator.reset(); // V-4 注⑪⑦：本轮账连清（新 run/切焦清账——中途附着本轮诚实缺席）
+    this.invalidateCountDisplay(); // 计数显示缓存连清（轨道 A——切焦 / 新 run 读位现算）
     this.runStartedAt = null; // 批C：清账连清起点（repaint/切焦中途附着即无起点——速度段诚实缺席）
     this.runEndedAt = null;
     this.elapsedPausedMs = 0; // 累计暂停墙钟连清（挖掘 31 轮 [8]）——开窗深度与锚

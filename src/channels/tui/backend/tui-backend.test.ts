@@ -54,7 +54,12 @@ import type { ChordTable } from '../keys/registry.js';
 import { SELECTION_CAP_BYTES } from '../history/history-viewer.js';
 import { buildSgr, SGR_RESET } from './ansi-rows.js';
 import { buildStatusLines, type StatusPanelData } from '../panels/status-viewer.js';
-import { buildUsageLines, formatTokensCompact, formatTokensCompactFixed } from '../panels/usage-viewer.js';
+import {
+  buildUsageLines,
+  contextRemainingPercent,
+  formatTokensCompact,
+  formatTokensCompactFixed,
+} from '../panels/usage-viewer.js';
 import { buildOsc52Copy } from './osc.js';
 import { builtinPalette, DEFAULT_THEME, detectColorDepth, resolveTheme } from '../theme/index.js';
 import { AltScreenHost } from '../overlay/alt-screen.js';
@@ -193,6 +198,27 @@ function taskRowOf(frame: string): string {
 
 /** 任务行活头段（活动指示之后至尾段 ` · 本轮` / 括号段 ` (` 起——律二·活头取法断言面） */
 const headSegmentOf = (taskRow: string): string => taskRow.slice(2).split(/ · 本轮| \(\d/)[0] ?? '';
+
+/** 驱动探针（转录区推帧 / 固定区落位计数——P0-3 / P0-4 同形） */
+interface DriverProbe {
+  driver: { present: (...args: unknown[]) => void; setFixedLayout: (...args: unknown[]) => void };
+}
+const spyDriver = (backend: TuiBackend): { presents: () => number; setFixed: () => number } => {
+  const probe = backend as unknown as DriverProbe;
+  let presents = 0;
+  let setFixed = 0;
+  const origPresent = probe.driver.present.bind(probe.driver);
+  const origSetFixed = probe.driver.setFixedLayout.bind(probe.driver);
+  probe.driver.present = (...args: unknown[]) => {
+    presents += 1;
+    origPresent(...args);
+  };
+  probe.driver.setFixedLayout = (...args: unknown[]) => {
+    setFixed += 1;
+    origSetFixed(...args);
+  };
+  return { presents: () => presents, setFixed: () => setFixed };
+};
 
 /** R03 确认闸取形入参夹具（2026-12-07 YOLO 模式对 Stage 2b-②——陈述段四行三形的数据源；配对目标取单源常量） */
 const R03_POLICY = { currentPolicy: 'ask', pairPolicy: MODE_PAIR_APPROVAL_POLICY } as const;
@@ -11958,26 +11984,6 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       }
       return seq;
     };
-    /** 驱动探针（转录区推帧 / 固定区落位计数——P0-3 / P0-4 同形） */
-    interface DriverProbe {
-      driver: { present: (...args: unknown[]) => void; setFixedLayout: (...args: unknown[]) => void };
-    }
-    const spyDriver = (backend: TuiBackend): { presents: () => number; setFixed: () => number } => {
-      const probe = backend as unknown as DriverProbe;
-      let presents = 0;
-      let setFixed = 0;
-      const origPresent = probe.driver.present.bind(probe.driver);
-      const origSetFixed = probe.driver.setFixedLayout.bind(probe.driver);
-      probe.driver.present = (...args: unknown[]) => {
-        presents += 1;
-        origPresent(...args);
-      };
-      probe.driver.setFixedLayout = (...args: unknown[]) => {
-        setFixed += 1;
-        origSetFixed(...args);
-      };
-      return { presents: () => presents, setFixed: () => setFixed };
-    };
     /** 标签专项装置：起跑至 assistant message_start，逐条思考 update 落帧 */
     const labelRig = () => {
       const rig = makeInteractive({}, 40);
@@ -12001,14 +12007,29 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
 
     it('【修前红】折叠标签驻留窗：首个非空预览领沿上屏；窗内增长不入屏；窗满由 tick 冲出（推转录区帧、不触固定区）且标签行宽不回缩', () => {
       const rig = labelRig();
-      rig.think('**分'); // t=1 领沿
+      // 先以非思考尾块的 update 领沿计数显示缓存（计数窗早于标签窗 150 ms 起——标签冲出拍计数窗
+      // 未满，固定区触帧可归因：仅任务行 shimmer 自身）
+      emit(rig.backend, {
+        type: 'message_update',
+        role: 'assistant',
+        partial: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: 'tc', name: 'read', arguments: {} }],
+          usage,
+          stopReason: 'stop',
+          timestamp: 1,
+        } as unknown as AgentMessage,
+      });
+      rig.pump(); // → t=2
+      rig.clock.advance(150); // → t=152
+      rig.think('**分'); // t=152 领沿——窗 [152, 452)
       expect(labelSeq(rig.io.frames)).toEqual(['思考中 · 分（ctrl+x t 展开）']);
-      rig.think('**分析'); // t=2 入暂存
-      rig.think('**分析中**'); // t=3 入暂存（覆盖）
+      rig.think('**分析'); // t=153 入暂存
+      rig.think('**分析中**'); // t=154 入暂存（覆盖）
       expect(labelSeq(rig.io.frames)).toEqual(['思考中 · 分（ctrl+x t 展开）']); // 修前红：逐 delta 右推
-      rig.clock.advance(297); // → t=301（领沿 t=1 起 300 ms——tick 定时器 32…288 已过，标签未变）
+      rig.clock.advance(296); // → t=451（领沿后 299 ms——其间 tick 定时器已过，标签未变；计数窗于 320 拍冲出）
       expect(labelSeq(rig.io.frames).at(-1)).toBe('思考中 · 分（ctrl+x t 展开）');
-      rig.pump(); // → t=302（窗已满、tick 未到——冲出恒在 tick 位）
+      rig.pump(); // → t=452（窗已满、tick 未到——冲出恒在 tick 位）
       // 冲出：推转录区帧（driver.present +1）；不触固定区（touchFixed 仅任务行 shimmer 自身的
       // onChange 一次——taskLine.tick → onChange；标签冲出路径零 touchFixed）
       const spy = spyDriver(rig.backend);
@@ -12103,6 +12124,144 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       expect(labelSeq(io.frames).at(-1)).toBe('思考中 · 分（ctrl+x t 展开）');
       emit(backend, { type: 'message_update', role: 'assistant', partial: mixedSnapshot(['**分析中**'], []) });
       expect(labelSeq(io.frames).at(-1)).toBe('思考中 · 分析中（ctrl+x t 展开）'); // 当帧即最新
+    });
+  });
+
+  describe('轨道 A 计数显示缓存（流式节拍律批①——07 篇 L220 ①「计数显示缓存」；L279 对端注）', () => {
+    const FOOTER = { modelLabel: 'm', cwdLabel: () => 'w' } as const;
+    const SUMMARY: UiUsageSummary = {
+      turns: 1,
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: 0,
+      currency: 'USD',
+    };
+    /**
+     * 文本流装置（R80 隐藏期——任务行量高 0、taskLine.tick 零重绘：仅 footer 尾注与仪表槽
+     * 承载读数）：settled 基线 400K / 1M 在场；delta = 文本累计快照直注 + 推进 stepMs
+     */
+    const textRig = (
+      rows = 16,
+    ): ReturnType<typeof makeInteractive> & {
+      delta: (text: string, stepMs?: number) => void;
+      countInner: () => { speedDisplayAt: number; speedDisplayCache: { text: string } | null };
+    } => {
+      const rig = makeInteractive({ footer: FOOTER }, rows);
+      emit(rig.backend, { type: 'context_usage', usedTokens: 400_000, maxTokens: 1_000_000 });
+      emit(rig.backend, { type: 'agent_start' });
+      emit(rig.backend, { type: 'message_start', role: 'assistant' });
+      rig.pump();
+      const delta = (text: string, stepMs = 2): void => {
+        emit(rig.backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(text) });
+        rig.clock.advance(stepMs);
+      };
+      const countInner = () =>
+        rig.backend as unknown as {
+          speedDisplayAt: number;
+          speedDisplayCache: { text: string } | null;
+        };
+      return { ...rig, delta, countInner };
+    };
+
+    it('【修前红】R80 隐藏期：10 个 delta（每 2 ms）窗内零计数触帧；窗满前 1 ms 的 tick 零 setFixedLayout、窗满 tick 恰 1 次且尾注与上下文槽同帧读最新值', () => {
+      const rig = textRig();
+      rig.delta('字'); // t=1 领沿（本轮 1 · 上下文 400K）——尾块转 text 即隐藏
+      expect(
+        (rig.backend as unknown as { taskLine: { isStreamTailHidden: boolean } }).taskLine.isStreamTailHidden,
+      ).toBe(true);
+      const spy = spyDriver(rig.backend);
+      for (let n = 2; n <= 11; n++) rig.delta('字'.repeat(n * 1_000)); // 累计快照逐拍 +1000 字（每拍 2 ms）
+      expect(spy.setFixed()).toBe(0); // 窗内零计数触帧（修前红：逐 delta 无条件 touchFixed）
+      rig.clock.advance(276); // → t=299（领沿后 298 ms；tick 定时器 32…288 已过）
+      rig.backend.tick(); // t=299
+      rig.clock.advance(1); // → t=300
+      rig.backend.tick(); // 领沿后 299 ms——未到期不冲出
+      expect(spy.setFixed()).toBe(0); // 零 setFixedLayout（隐藏期零任务行重绘）
+      rig.pump(); // → t=301（窗满）
+      rig.backend.tick(); // 冲出——touchFixed 一次
+      rig.pump();
+      expect(spy.setFixed()).toBe(1); // 恰 1 次
+      const frame = stripAnsi(rig.io.frames.at(-1)!);
+      expect(frame).toContain(`本轮 ${formatTokensCompactFixed(11_000)}`); // 文案 = 最新值
+      // 底栏上下文槽随冲出同帧更新（剩余百分比单源 contextRemainingPercent——12K 基线四舍五入）
+      expect(frame).toContain(`上下文 411K / 1M · 剩 ${contextRemainingPercent(411_000, 1_000_000)}%`);
+      rig.backend.stop();
+    });
+
+    it('【缺失效即红】message_end 当帧「本轮 N」即真值（不吞窗）——窗内陈值不残留、其后窗满不冲出陈值', () => {
+      const rig = textRig();
+      rig.delta('字'); // 领沿——屏面显「本轮   1」
+      rig.delta('字'.repeat(9_000)); // 入暂存——屏面仍显「本轮   1」
+      expect(stripAnsi(rig.io.bytes)).toContain('本轮   1'); // 屏面（累计）仍显领沿值
+      expect(stripAnsi(rig.io.bytes)).not.toContain('9.0K'); // 暂存值未上屏
+      const from = rig.io.frames.length;
+      emit(rig.backend, { type: 'message_end', message: usageMsg(1_000) }); // 真值收口 output = 50
+      rig.pump();
+      const after = (): string => stripAnsi(rig.io.frames.slice(from).join(''));
+      expect(after()).toContain('本轮  50'); // 当帧即真值
+      expect(after()).not.toContain('本轮   1');
+      rig.clock.advance(320); // 原窗满——暂存已清，不冲出陈值
+      expect(after()).not.toContain('本轮 9.0K');
+      rig.backend.stop();
+    });
+
+    it('R80 隐藏期速度槽 500 ms 显示节律不被拖慢（事件驱动触帧维持——刷新间隔 ∈ [500, 500 + 拍距]）', () => {
+      const rig = textRig();
+      rig.delta('字'); // 领沿
+      const refreshAt: number[] = [];
+      let last = rig.countInner().speedDisplayAt;
+      // 3 s 流：每 10 ms 一拍（300 拍——首秒速度缺席，其后速度槽在场）
+      for (let i = 0; i < 300; i++) {
+        rig.delta('字'.repeat(10_000 + i * 100), 10);
+        const inner = rig.countInner();
+        if (inner.speedDisplayCache !== null && inner.speedDisplayAt !== last) {
+          last = inner.speedDisplayAt;
+          refreshAt.push(last);
+        }
+      }
+      expect(refreshAt.length).toBeGreaterThanOrEqual(4); // 3 s 内 ≥ 4 次刷新（夹具自证：速度槽确在场）
+      for (let i = 1; i < refreshAt.length; i++) {
+        const gap = refreshAt[i]! - refreshAt[i - 1]!;
+        expect(gap).toBeGreaterThanOrEqual(500); // 节流窗下界
+        expect(gap).toBeLessThanOrEqual(500 + 10 + 1); // 不被计数缓存窗拖慢（至多等下一拍）
+      }
+      rig.backend.stop();
+    });
+
+    it('/usage 面板不吃显示缓存（开屏快照读现算值——窗内 footer 仍显陈值）', () => {
+      const rig = textRig(24); // 高终端——余量条形行入首帧
+      rig.delta('字'); // 领沿：上下文 400K
+      rig.delta('字'.repeat(40_000)); // 入暂存——footer 仍显 400K（陈值），现算已 440K
+      expect(stripAnsi(rig.io.bytes)).toContain(
+        `上下文 400K / 1M · 剩 ${contextRemainingPercent(400_001, 1_000_000)}%`,
+      ); // 屏面仍显领沿值
+      expect(stripAnsi(rig.io.bytes)).not.toContain('440K'); // 暂存值未上屏
+      const from = rig.io.frames.length;
+      expect(rig.backend.openUsage('s1', SUMMARY)).toBe(true);
+      rig.pump(); // 副屏首帧随钟落地（注入调度档）
+      const panel = stripAnsi(rig.io.frames.slice(from).join(''));
+      expect(panel).toContain(`剩 ${contextRemainingPercent(440_001, 1_000_000)}% · 440K / 1M`); // 现算（400K + 40K 估值）——阈值告警同读现算值
+      expect(panel).not.toContain('400K / 1M');
+      rig.backend.stop();
+    });
+
+    it('tick 门控解耦：任务行离场（非忙态）后计数暂存槽仍在途——tick 照常冲出（isBusy 仅门控任务行推帧）', () => {
+      const rig = textRig();
+      rig.delta('字');
+      rig.delta('字'.repeat(9_000)); // 入暂存
+      (
+        rig.backend as unknown as {
+          taskLine: { goIdle(): void };
+        }
+      ).taskLine.goIdle(); // 人为离场（模拟短收尾窗：任务行已归闲而轨道 A 仍有在途项）
+      rig.pump();
+      const spy = spyDriver(rig.backend);
+      rig.clock.advance(330); // 跨窗满 + 一个 tick 周期
+      expect(spy.setFixed()).toBe(1); // 非忙态仍冲出一次
+      rig.backend.stop();
     });
   });
 
@@ -22340,7 +22499,7 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
     expect(io.bytes).not.toContain(' · 剩');
   });
 
-  it('供数器直锁：turnTokensText = `本轮 ` + 定宽读数（位宽按 ①′ 参考规则对拍——<1K 档 3 列 / 舍入后 < 3 位段 5 列 / 舍入后 ≥ 3 位段 4 列）', () => {
+  it('供数器直锁：turnTokensTextNow（现算腿——轨道 A 显示缓存的供数位）= `本轮 ` + 定宽读数（位宽按 ①′ 参考规则对拍——<1K 档 3 列 / 舍入后 < 3 位段 5 列 / 舍入后 ≥ 3 位段 4 列）', () => {
     const { backend } = makeBackend({ footer: contextFooter });
     // 估值器以可控替身直替（白盒）：本锁只锁供数器的格式与位宽——估值器本体另有既有锁
     // （「本轮 N 边跑边涨 + 真值校正」）；走真 message_update 逐值驱动要整帧渲染，覆盖率插桩下撞 15s
@@ -22350,7 +22509,9 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
       value: { estimate: () => estimate },
       configurable: true,
     });
-    const textOf = (): string => (backend as unknown as { turnTokensText(): string }).turnTokensText();
+    // 流式节拍律批①（轨道 A 计数显示缓存）：读位 turnTokensText 改读显示缓存（窗内持旧）——
+    // 格式与位宽锁重钉到现算供数腿 turnTokensTextNow（缓存读位另有专项锁）
+    const textOf = (): string => (backend as unknown as { turnTokensTextNow(): string }).turnTokensTextNow();
     /** ①′ 位宽参考规则（与包装件实现分立——以裸紧凑形的尾数位数判段） */
     const expectedWidthOf = (tokens: number): number => {
       if (tokens < 1_000) return 3;
@@ -22441,7 +22602,7 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
     expect(bad).toEqual([]);
   });
 
-  it('上下文槽已用值同锁：已用 1 → 1,200,000——槽文本 = `上下文 ` + 定宽已用 + 静态上限段，` / ` 起点按 ①′ 三段取值、只在 @1000 / @99950 / @999500 变化（三件套与二件套两形）', () => {
+  it('上下文槽已用值同锁（现算腿 contextSlotTextNow——轨道 A 显示缓存的供数位）：已用 1 → 1,200,000——槽文本 = `上下文 ` + 定宽已用 + 静态上限段，` / ` 起点按 ①′ 三段取值、只在 @1000 / @99950 / @999500 变化（三件套与二件套两形）', () => {
     // 流中估值窗门控开 + 估值器以可控替身直替（白盒）：已用 = settled(1) + 估值——
     // 只锁上下文槽供数位的格式与位宽，不走流式渲染路（覆盖率插桩下的耗时防线）
     let estimate = 0;
@@ -22455,7 +22616,7 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
       );
       Object.defineProperty(made.backend, 'turnEstimator', { value: { estimate: () => estimate }, configurable: true });
       Object.defineProperty(made.backend, 'contextStreamLive', { value: true, writable: true, configurable: true });
-      return made.backend as unknown as { contextSlotText(): string };
+      return made.backend as unknown as { contextSlotTextNow(): string };
     };
     const threePiece = rig(true);
     const twoPiece = rig(false);
@@ -22465,9 +22626,9 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
       const mantissa = formatTokensCompact(tokens).replace(/[KMBT]$/, '');
       return !mantissa.includes('.') && mantissa.length >= 3 ? 4 : 5;
     };
-    const textAt = (used: number, slot: { contextSlotText(): string }): string => {
+    const textAt = (used: number, slot: { contextSlotTextNow(): string }): string => {
       estimate = used - 1;
-      return slot.contextSlotText();
+      return slot.contextSlotTextNow(); // 现算供数腿（缓存读位 contextSlotText 另有专项锁）
     };
     /** ` / ` 起点列 = 前缀 `上下文 `（显示宽 7——CJK 3 字 × 2 列 + 空格）+ 已用读数位宽；无上限段 = -1 */
     const slashStartOf = (used: number): number => {
