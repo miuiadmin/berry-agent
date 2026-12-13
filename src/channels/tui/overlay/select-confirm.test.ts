@@ -993,8 +993,7 @@ describe('B7 声明位迁建——instanceof 分组退役改声明位分诊（�
     expect(fixedSlotOf(new SelectPanel({ options: [{ value: 'a', label: '甲' }] }))).toBe('overlay');
     expect(fixedSlotOf(new ConfirmPanel({ message: 'm' }))).toBe('overlay');
     // 任意声明同位的视图即同带（零逻辑子类之外的可声明性——声明位分诊的判据面）
-    const declared = new ConfirmPanel({ message: 'm' }) as ConfirmPanel & { fixedSlot?: () => string };
-    declared.fixedSlot = () => 'approval';
+    const declared = Object.assign(new ConfirmPanel({ message: 'm' }), { fixedSlot: () => 'approval' as const });
     expect(fixedSlotOf(declared)).toBe('approval');
   });
 

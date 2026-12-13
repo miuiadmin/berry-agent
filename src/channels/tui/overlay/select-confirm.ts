@@ -34,7 +34,7 @@ import { resolveSpec } from '../markdown/highlight/index.js';
 import { tokenStyle, tokenizeLine, type CarryState } from '../markdown/highlight/scan.js';
 import { defaultApprovalQuestion, type ApprovalOriginRef, type ApprovalPanelRequest } from '../blocks/approval-rule.js';
 import { ListSelectionView } from '../surface/list-selection-view.js';
-import type { SurfaceView, ViewCompletion, ViewPresentation } from '../surface/types.js';
+import { viewFixedSlotOf, type SurfaceView, type ViewCompletion, type ViewPresentation } from '../surface/types.js';
 
 /** 保守取消值（select——空串与撤销面同语义） */
 export const SELECT_CANCELLED = '';
@@ -872,6 +872,5 @@ export class ApprovalPanel extends SelectPanel {
  * `instanceof ApprovalPanel` 判据——零逻辑子类之外任何视图声明同位即同带。
  */
 export function fixedSlotOf(view: SurfaceView): 'overlay' | 'approval' {
-  const declared = (view as { fixedSlot?: () => unknown }).fixedSlot;
-  return typeof declared === 'function' && declared.call(view) === APPROVAL_SLOT ? 'approval' : 'overlay';
+  return viewFixedSlotOf(view) === APPROVAL_SLOT ? 'approval' : 'overlay';
 }
