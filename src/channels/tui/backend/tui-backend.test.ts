@@ -12294,12 +12294,14 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
 
     it('R80 隐藏期速度槽 500 ms 显示节律不被拖慢（事件驱动触帧维持——刷新间隔 ∈ [500, 500 + 拍距]）', () => {
       const rig = textRig();
-      rig.delta('字'); // 领沿
+      let buf = '字\n';
+      rig.delta(buf); // 领沿
       const refreshAt: number[] = [];
       let last = rig.countInner().speedDisplayAt;
-      // 3 s 流：每 10 ms 一拍（300 拍——首秒速度缺席，其后速度槽在场）
+      // 3 s 流：每 10 ms 追加 1 行 8 字（300 拍——首秒速度缺席，其后速度槽在场；避免 40,000 字无换行怪物单行在 V8 覆盖率插桩下触发 O(N) 游标重扫超时）
       for (let i = 0; i < 300; i++) {
-        rig.delta('字'.repeat(10_000 + i * 100), 10);
+        buf += '字'.repeat(8) + '\n';
+        rig.delta(buf, 10);
         const inner = rig.countInner();
         if (inner.speedDisplayCache !== null && inner.speedDisplayAt !== last) {
           last = inner.speedDisplayAt;
