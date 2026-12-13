@@ -18,6 +18,15 @@ import type { Api, AuthResult, Model, Provider, ProviderAuth } from '@earendil-w
 import { createProvider } from '@earendil-works/pi-ai';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
+import {
+  deleteCustomProviderMetaSources,
+  normalizeModelInput,
+  resolveCustomModelMeta,
+  setCustomProviderMetaSources,
+  type ModelInputModality,
+  type ModelMetaSources,
+} from './model-knowledge.js';
+import { builtinProviderIds } from './runtime.js';
 
 /**
  * 自定义渠道协议枚举——与 pi-ai KnownApi 字面精确一致（两主流 wire format；
@@ -86,19 +95,20 @@ export interface CustomProviderDef {
    */
   readonly thinkingBudgets?: Readonly<Partial<Record<'minimal' | 'low' | 'medium' | 'high', number>>>;
   /**
-   * 上下文窗口声明——渠道级（批 C·①——04 §9 ⑥ 2026-12-05 批注）：渠道下全部模型
-   * 同窗；值域 = **正整数且不小于 8,192**（判据单源 = customContextWindowProblem；
-   * 读侧 settings-store 按条目级坏形律丢条点名）。两个消费方：① 自动压缩判阈
-   * 分母与呈现窗口（批 A 起分母取目录窗口——本声明位是该分母的用户可填入口，
-   * 未声明回落占位 128K：占位小于真窗则早触发〔安全侧〕、底栏「满」失实，占位
-   * 大于真窗则触发偏晚〔风险侧〕）；② pi-ai 输出余量计算（按「窗 − 输入 − 余量」
-   * 夹 max_tokens——声明过小会截断模型输出）。故向导提示「保守填、不确定留空」。
+   * 上下文窗口声明——渠道级（批 C·①——04 §9 ⑥ 2026-12-05 批注；2026-12-13 知识表批
+   * 翻档解析序）：渠道下全部模型同窗；值域 = **正整数且不小于 8,192**（判据单源 =
+   * customContextWindowProblem；读侧 settings-store 按条目级坏形律丢条点名）。
+   * 解析序第 ② 阶——压过内置知识表已知参数（显式胜隐式，既有用户零行为变化）；
+   * `berry models status` 对压制知识表已知值的渠道级声明提示改用按模型 `*ByModel`。
+   * 两个消费方：① 自动压缩判阈分母与呈现窗口；② pi-ai 输出余量计算（按「窗 − 输入 −
+   * 余量」夹 max_tokens——声明过小会截断模型输出）。故向导提示引导聚合多模型网关
+   * 优先留空，改由手编 `contextWindowByModel` 覆盖异常模型。
    */
   readonly contextWindow?: number;
   /**
    * 按模型窗口覆盖表（批 C·① 主控裁定注——读法乙随批落）：键 = 该条目 models
-   * 清单内的裸模型 id，值域同渠道级。解析序 = `contextWindowByModel[模型 id]` >
-   * 渠道级 `contextWindow` > 占位值 128_000（createCustomChannelProvider 工厂取值）。
+   * 清单内的裸模型 id，值域同渠道级。解析序第 ① 阶 = `contextWindowByModel[模型 id]`
+   * > 渠道级 `contextWindow` > 内置知识表七阶漏斗（resolveCustomModelMeta）。
    * 本表是条目形里第一个**键域依赖另一可编辑字段**（models 清单）的嵌套记录：
    * 读侧对清单外键 / 坏值**降子键**丢弃点名、条目保留（pruneContextWindowByModel
    * ——整条丢渠道过重）；空表 = 无操作；向导只露渠道级一项，本表供手编
@@ -106,23 +116,40 @@ export interface CustomProviderDef {
    */
   readonly contextWindowByModel?: Readonly<Record<string, number>>;
   /**
-   * 输出上限声明——渠道级（04 §9 ⑥ 2026-12-10 批注）：渠道下全部模型同帽。
-   * 值域 = **正整数且不小于 1,024**（判据单源 = customMaxTokensProblem；读侧
-   * settings-store 按条目级坏形律丢条点名）。消费方 = pi-ai 输出预算
-   * （openai 腿 max_tokens 直取、anthropic 腿思考预算基数）——声明过低会让长
-   * 回复被上游钉 `finish_reason:'length'` 截断（思考模型 reasoning tokens 计入
-   * 输出预算，8k 占位对长回复有害）；未声明回落占位 8,192。
+   * 输出上限声明——渠道级（04 §9 ⑥ 2026-12-10 批注；2026-12-13 知识表批翻档解析序）：
+   * 渠道下全部模型同帽。值域 = **正整数且不小于 1,024**（判据单源 =
+   * customMaxTokensProblem；读侧 settings-store 按条目级坏形律丢条点名）。消费方 =
+   * pi-ai 输出预算（openai 腿 max_tokens 直取、anthropic 腿思考预算基数）——声明过低
+   * 会让长回复被上游钉 `finish_reason:'length'` 截断（思考模型 reasoning tokens 计入
+   * 输出预算）。解析序第 ② 阶——压过内置知识表已知参数；未声明时回落知识表/分层占位
+   * （推理模型输出未公布取 32,768、其余未知取 8,192）。
    */
   readonly maxTokens?: number;
   /**
-   * 按模型输出上限覆盖表（04 §9 ⑥ 2026-12-10 批注）：键 = 该条目 models 清单
-   * 内的裸模型 id，值域同渠道级。解析序 = `maxTokensByModel[模型 id]` >
-   * 渠道级 `maxTokens` > 占位值 8_192（createCustomChannelProvider 工厂取值）。
+   * 按模型输出上限覆盖表（04 §9 ⑥ 2026-12-10 批注；2026-12-13 知识表批更新）：
+   * 键 = 该条目 models 清单内的裸模型 id，值域同渠道级。解析序改经七阶独立漏斗
+   * （按模型覆盖 > 渠道级 > 内置知识表精确/归一化/内嵌窗口同族 > 家族规则 > 分层占位）。
    * 与 contextWindowByModel 同律：读侧对清单外键 / 坏值**降子键**丢弃点名、
    * 条目保留（pruneMaxTokensByModel）；空表 = 无操作；向导只露渠道级一项，
    * 本表供手编 settings.json，向导编辑保存按透传律点名透传并按终版模型清单修剪。
    */
   readonly maxTokensByModel?: Readonly<Record<string, number>>;
+  /**
+   * 输入模态声明——渠道级（2026-12-13 内置模型知识表批——04 §9 ⑥ 同日批注）：
+   * 作为知识表误判图片能力时的纠偏口。值域为非空字符串数组、取值闭集 `'text' | 'image'`
+   * 且必含 `'text'`、禁止重复元素，顺序不限（读侧与构造 `Model.input` 时归一为规范序
+   * `['text']` 或 `['text', 'image']`）。判据单源 = customInputProblem。
+   */
+  readonly input?: readonly ModelInputModality[];
+  /**
+   * 按模型输入模态覆盖表（2026-12-13 内置模型知识表批——04 §9 ⑥ 同日批注）：
+   * 键 = 该条目 models 清单内的裸模型 id，值域同渠道级 `input`。解析序 =
+   * `inputByModel[模型 id]` > 渠道级 `input` > 内置知识表漏斗 > 仅文本 `['text']`。
+   * 与 contextWindowByModel / maxTokensByModel 同律：读侧对清单外键 / 坏值 /
+   * `__proto__` 键**降子键**丢弃点名、条目保留（pruneInputByModel），保留子键一律产出
+   * 规范序副本；向导首批不新增输入项，编辑保存按透传律点名透传并按终版模型清单修剪。
+   */
+  readonly inputByModel?: Readonly<Record<string, readonly ModelInputModality[]>>;
 }
 
 /** 取 key 闭包（host 装配位接凭证表绑定行现算——undefined = 未配置） */
@@ -568,25 +595,102 @@ export function pruneMaxTokensByModel(
   return { kept: Object.fromEntries(keptEntries), dropped };
 }
 
+// —— 输入模态声明判据单源（2026-12-13 内置模型知识表批——04 §9 ⑥ 同日批注；
+// 读侧 settings-store 与向导透传修剪共用，值域不双写） ——
+
+/** 输入模态值域规则句（渠道级与覆盖表子键点名文案共用） */
+export const CUSTOM_INPUT_RULE = '非空字符串数组，元素仅限 text|image、必含 text 且不可重复';
+
 /**
- * 占位元数据（自定义渠道无价目/窗口数据——v1 拍保守占位，对象形扩展挂账）：
- * - contextWindow 128k：**未声明时的回落值**（批 C·① 翻档——04 §9 ⑥ 2026-12-05
- *   批注：contextWindow 自本批升格为可声明面，解析序 = 按模型覆盖
- *   `contextWindowByModel` > 渠道级 `contextWindow` > 本占位；四件占位族余
- *   maxTokens / 零成本两件维持占位）。占位 128k = 主流中位保守低报：占位小于
- *   真窗 ⇒ 判阈分母更小 ⇒ 早触发（安全侧），底栏「满」失实；占位大于真窗 ⇒
- *   触发偏晚（风险侧，不取虚报 200k）；
- * - maxTokens 8k：**未声明时的回落值**（04 §9 ⑥ 2026-12-10 批注：maxTokens 随
- *   本批升格为可声明面，解析序 = 按模型覆盖 `maxTokensByModel` > 渠道级
- *   `maxTokens` > 本占位；四件占位族余零成本一件维持占位）。原「输出帽保守
- *   低报无害」理由作废——低报**有害**：思考模型 reasoning tokens 计入输出预算，
- *   8k 占位使长回复被上游钉 `finish_reason:'length'` 截断；
- * - cost 四率全零：预算面诚实「无价目数据」（高报/臆造价目即预算护栏失真）；
- * - input 恒 ['text']、reasoning 缺省 false（pi-4 批经 def.reasoning 升格）：
- *   不宣称网关不可知的图像/推理支持。
+ * 输入模态规范序副本（`['image', 'text']` → `['text', 'image']`、`['text']` → `['text']`）。
+ * 读侧投影与工厂构造均经本函数归一，防顺序差异与引用共享。
  */
-const PLACEHOLDER_CONTEXT_WINDOW = 128_000;
-const PLACEHOLDER_MAX_TOKENS = 8_192;
+export function normalizeCustomInput(value: readonly ModelInputModality[]): ModelInputModality[] {
+  return normalizeModelInput(value);
+}
+
+/**
+ * 渠道级 / 按模型输入模态值域判据（undefined = 好形）：
+ * 非空字符串数组、元素闭集 `'text' | 'image'`、必含 `'text'`、禁止重复元素、顺序不限。
+ * `undefined` = 未声明（可选键缺席非坏值）。
+ */
+export function customInputProblem(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0) {
+    return `input 须为${CUSTOM_INPUT_RULE}`;
+  }
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (item !== 'text' && item !== 'image') {
+      return `input 须为${CUSTOM_INPUT_RULE}`;
+    }
+    if (seen.has(item)) {
+      return `input 须为${CUSTOM_INPUT_RULE}`;
+    }
+    seen.add(item);
+  }
+  if (!seen.has('text')) {
+    return `input 须为${CUSTOM_INPUT_RULE}`;
+  }
+  return undefined;
+}
+
+/**
+ * 输入模态覆盖表整体形判据（undefined = 好形）：须为非数组普通对象。
+ * 空表放行为无操作；整体形坏 = 条目级坏形（与 contextWindowByModel / maxTokensByModel 同律）。
+ */
+export function customInputByModelShapeProblem(raw: unknown): string | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 'inputByModel 须为对象';
+  return undefined;
+}
+
+/** 输入模态覆盖表修剪产物：kept = 规范序自有键子表（新对象）；dropped = 被丢弃子键清单 */
+export interface InputByModelPrune {
+  readonly kept: Readonly<Record<string, readonly ModelInputModality[]>>;
+  readonly dropped: ReadonlyArray<{ readonly model: string; readonly problem: string }>;
+}
+
+/**
+ * 输入模态覆盖表逐键修剪（2026-12-13 内置模型知识表批——04 §9 ⑥ item 5）：
+ * - `__proto__` 自有键点名丢弃（原型链保留名，即便 models 含同名也不入表）；
+ * - 不在同条目 models 清单内的键点名丢弃（条目保留）；
+ * - 值域坏（含显式 `undefined`）的子键点名丢弃（条目保留）；
+ * - 合法保留子键一律经 `normalizeCustomInput` 产出规范序副本（`['text']` 或 `['text', 'image']`）。
+ * 纯函数只返回 `{ kept, dropped }`，键保留或移除由 `settings-store` 包裹件承载。
+ */
+export function pruneInputByModel(
+  raw: Readonly<Record<string, readonly ModelInputModality[]>>,
+  models: readonly string[],
+): InputByModelPrune {
+  const modelSet = new Set(models);
+  const keptEntries: Array<[string, ModelInputModality[]]> = [];
+  const dropped: Array<{ model: string; problem: string }> = [];
+  for (const [model, value] of Object.entries(raw)) {
+    if (model === '__proto__') {
+      dropped.push({ model, problem: '不允许作为覆盖键（原型链保留名）' });
+      continue;
+    }
+    if (!modelSet.has(model)) {
+      dropped.push({ model, problem: '不在该渠道模型清单内' });
+      continue;
+    }
+    if (value === undefined || customInputProblem(value) !== undefined) {
+      dropped.push({ model, problem: `值须为${CUSTOM_INPUT_RULE}` });
+      continue;
+    }
+    keptEntries.push([model, normalizeCustomInput(value)]);
+  }
+  return { kept: Object.fromEntries(keptEntries), dropped };
+}
+
+/**
+ * 占位元数据（2026-12-13 内置模型知识表批翻档——04 §9 ⑥ 同日批注）：
+ * - contextWindow / maxTokens / input 三项已改走同域 `resolveCustomModelMeta` 七阶独立漏斗
+ *   （按模型覆盖 > 渠道级 > 知识表精确 > 归一化 > id 内嵌窗口+同族 > 家族规则 > 分层占位：
+ *   上下文未知 128K、推理模型输出未公布 32,768、其余未知输出 8,192、图片未知 `['text']`）；
+ * - cost 四率全零维持占位：预算面诚实「无价目数据」（高报/臆造价目即预算护栏失真）；
+ * - reasoning 维持 `def.reasoning ?? false` 由用户显式声明（不随表自动接线，避免误改请求体形态）。
+ */
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } as const;
 
 // —— pi-4 批承载面（04 §5 定谳）：工厂侧 def 注册表 ——
@@ -598,11 +702,12 @@ const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } as const;
 const channelDefs = new Map<string, CustomProviderDef>();
 
 /**
- * 除名自定义渠道 def 注册表（卸载腿同步摘——向导删除三联动之运行时除名步
- * 与本注册表同批回撤；重注册走 create 覆盖同 id 无须显式清）。
+ * 除名自定义渠道 def 注册表与运行时溯源侧表（卸载腿与注册被拒回撤同步摘——
+ * 04 §9 ⑥ 2026-12-13 批注：channelDefs 与溯源侧表生命周期同律）。
  */
 export function unregisterCustomProviderDef(id: string): void {
   channelDefs.delete(id);
+  deleteCustomProviderMetaSources(id);
 }
 
 /**
@@ -621,10 +726,11 @@ export function customThinkingBudgetsFor(
  *
  * @param id 渠道 id（settings customProviders 的 Record 键——保留字执法单源
  *   在 stack.registerCustomProvider 注册口〔R-1 评审修复役——装配/向导/编辑
- *   三腿同口；拒注回执 + host 侧 warn 跳条〕，本工厂不重复执法）
- * @param def 渠道定义件（protocol/baseUrl/models/headers + 声明键对两族——上下文
- *   窗口 contextWindow/contextWindowByModel〔批 C·①〕与输出上限
- *   maxTokens/maxTokensByModel〔2026-12-10 批〕）
+ *   三腿同口；拒注回执 + host 侧 warn 跳条〕；本工厂同步设内置保留字撞名防写护栏，
+ *   命中 `builtinProviderIds()` 时不写入 `channelDefs` 与溯源侧表，防先写后拒污染内置一方 provider）
+ * @param def 渠道定义件（protocol/baseUrl/models/headers + 声明键对三族——上下文
+ *   窗口 contextWindow/contextWindowByModel、输出上限 maxTokens/maxTokensByModel、
+ *   输入模态 input/inputByModel）
  * @param resolveKey 凭证取值闭包（装配位接凭证表现算——缺席 = 未配置态）
  */
 export function createCustomChannelProvider(
@@ -632,26 +738,15 @@ export function createCustomChannelProvider(
   def: CustomProviderDef,
   resolveKey: ResolveCustomProviderKey,
 ): Provider {
-  // Model 构造：裸 id 律 + 占位元数据（注释见常量头）；api 字段值 = 协议枚举
-  // （Model 级 provider/baseUrl 必填——pi-ai 全 Model 携带，此处渠道级同值）
-  // pi-8 三键注入：读侧（settings-store 闭集执法）过的好形直挂 Model 级字段
-  // ——流路与 complete 单发路两出口自动同面；compat 条件类型（按 api 分家联合）
-  // 由读侧白名单+值域执法背书，此处 as 收口不重复校验（判据单源律）。
-  // pi-4 reasoning 升格：def.reasoning ?? false（默认 false 维持「不宣称网关
-  // 不可知的推理支持」保守面）。
-  // 批 C·① 窗口声明取值（04 §9 ⑥ 2026-12-05 批注）：解析序 = 按模型覆盖
-  // contextWindowByModel[裸 id] > 渠道级 contextWindow > 占位 128K。覆盖表查
-  // 键只认自有键（Object.hasOwn——模型 id 撞原型链键名时 table[id] 会查出
-  // Object.prototype 成员当窗口；读侧修剪后表内只剩自有键，此处再兜一道）。
-  // 值域执法在读侧（条目级丢条 / 子键降级点名），此处不重复校验（判据单源律）。
-  // 2026-12-10 输出上限批：解析序 = maxTokensByModel[裸 id] > 渠道级 maxTokens >
-  // 占位 8K（同 contextWindow 三阶形；覆盖表查键只认自有键——兜底同上）。
+  // Model 构造：裸 id 律 + 七阶独立漏斗（resolveCustomModelMeta）；api 字段值 = 协议枚举
+  // （Model 级 provider/baseUrl 必填——pi-ai 全 Model 携带，此处渠道级同值）。
+  // pi-8 三键直挂 Model 级字段；pi-4 reasoning 维持 def.reasoning ?? false。
+  // 2026-12-13 内置模型知识表批：contextWindow / maxTokens / input 经 resolveCustomModelMeta
+  // 独立落源，溯源快照收集进 sourceEntries 写入同域溯源侧表（不污染 pi-ai Model 对象）。
+  const sourceEntries = new Map<string, ModelMetaSources>();
   const models: Model<Api>[] = def.models.map((bareId) => {
-    const byModel = def.contextWindowByModel;
-    const declaredWindow = byModel !== undefined && Object.hasOwn(byModel, bareId) ? byModel[bareId] : undefined;
-    const byMaxTokens = def.maxTokensByModel;
-    const declaredMaxTokens =
-      byMaxTokens !== undefined && Object.hasOwn(byMaxTokens, bareId) ? byMaxTokens[bareId] : undefined;
+    const meta = resolveCustomModelMeta(def, bareId);
+    sourceEntries.set(bareId, meta.sources);
     return {
       id: bareId,
       name: bareId,
@@ -659,10 +754,10 @@ export function createCustomChannelProvider(
       provider: id,
       baseUrl: def.baseUrl,
       reasoning: def.reasoning ?? false,
-      input: ['text'],
+      input: [...meta.input],
       cost: { ...ZERO_COST },
-      contextWindow: declaredWindow ?? def.contextWindow ?? PLACEHOLDER_CONTEXT_WINDOW,
-      maxTokens: declaredMaxTokens ?? def.maxTokens ?? PLACEHOLDER_MAX_TOKENS,
+      contextWindow: meta.contextWindow,
+      maxTokens: meta.maxTokens,
       // 自定义渠道头透传（非鉴权材料——定性见 CustomProviderDef 头注）
       ...(def.headers !== undefined ? { headers: { ...def.headers } } : {}),
       ...(def.compat !== undefined ? { compat: { ...def.compat } as Model<Api>['compat'] } : {}),
@@ -677,9 +772,12 @@ export function createCustomChannelProvider(
         : {}),
     } satisfies Model<Api>;
   });
-  // def 注册表登记（pi-4 承载面——装配/向导两腿同经本工厂单点维护；重注册
-  // 覆盖同 id〔向导编辑 = 删除+重建流程走 unregister+create 成对〕）
-  channelDefs.set(id, def);
+  // 撞名防护第一道（工厂侧——04 §9 ⑥ 2026-12-13 批注）：id 命中内置一方保留字时不写入
+  // channelDefs 与溯源侧表，防先写后拒污染内置 provider 溯源与思考预算；重注册覆写整槽清陈化项
+  if (!builtinProviderIds().includes(id)) {
+    channelDefs.set(id, def);
+    setCustomProviderMetaSources(id, sourceEntries);
+  }
   // auth 最小实装：ProviderAuth 是 {apiKey?, oauth?} 容器——走 apiKey 腿；
   // resolve 是 Models.checkAuth 的判据位（key 在场即已配置；apiKey 注入请求
   // 头由协议 streams 自理：anthropic=x-api-key / openai=Bearer——v1 按协议
