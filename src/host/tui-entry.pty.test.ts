@@ -1872,7 +1872,8 @@ describe('流式节拍律批①——真 PTY 合成思考回放（07 §4.1 L220 
         if (has(snap, '第二问') && snap.taskIndex >= 0) inTurn2 = true;
         else continue;
       }
-      if (snap.head === '生成中' || has(snap, '#E02#')) break;
+      // 离开思考期：活头转「生成中」、正文尾首拍落屏触发 R80 隐藏（taskIndex === -1）或回答标记落屏
+      if (snap.taskIndex === -1 || snap.head === '生成中' || has(snap, '#E02#')) break;
       titled.push(snap);
     }
     expect(titled.length, `${label}: 标题思考期帧数`).toBeGreaterThanOrEqual(minTitledFrames); // 夹具自证
@@ -1922,6 +1923,143 @@ describe('流式节拍律批①——真 PTY 合成思考回放（07 §4.1 L220 
     async () => {
       const output = await runReplay(5);
       await expectStableThinking(output, '慢速', PACING_HEADS.length, 10);
+    },
+    240_000,
+  );
+});
+
+/* ==================================================================================================
+ * 流式节拍律批②——真 PTY 轨道 B 高速正文与交错思考回放锁（07 §4.1 L220 ②③④⑦⑧；义务 #14）。
+ * 覆盖：高速 24 行正文逐拍推进不整屏瞬跳、message_end 短收尾零丢行零重影、交错思考回合
+ * （K1 → T1 → K2 → T2）触发 R80 隐藏单调锁后任务行零复现、ctrl+d 干净退 0。
+ * ================================================================================================== */
+
+const TRACK_B_LINES = Array.from(
+  { length: 24 },
+  (_, i) => `#B${String(i + 1).padStart(2, '0')}# 高速正文第 ${i + 1} 行`,
+);
+
+function trackBEntryScript(): string {
+  const usage = '{ input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 }';
+  const fastText = `${TRACK_B_LINES.join('\n')}\n`;
+  return [
+    `const root = process.argv[2];`,
+    `const { runTuiEntry } = await import(root + '/src/host/tui-entry.ts');`,
+    `const { attachRuntime } = await import(root + '/src/host/main.ts');`,
+    `const { fauxProvider } = await import(root + '/src/llm/index.ts');`,
+    `const faux = fauxProvider({`,
+    `  provider: 'faux-trackb',`,
+    `  models: [{ id: 'm1', reasoning: true }],`,
+    `  tokensPerSecond: 500,`,
+    `  tokenSize: { min: 1, max: 1 },`,
+    `});`,
+    `const usage = ${usage};`,
+    `faux.setResponses([`,
+    `  () => ({ role: 'assistant', content: [{ type: 'text', text: ${JSON.stringify(fastText)} }], usage, stopReason: 'stop', timestamp: 1 }),`,
+    `  () => ({ role: 'assistant', content: [`,
+    `    { type: 'thinking', thinking: '**一阶段分析**\\n准备输出第一段正文。' },`,
+    `    { type: 'text', text: '#I01# 首段正文输出完毕。\\n' },`,
+    `    { type: 'thinking', thinking: '**二阶段复核**\\n继续核对边界条件与细节。' },`,
+    `    { type: 'text', text: '#I02# 最终结论输出完毕。\\n' },`,
+    `  ], usage, stopReason: 'stop', timestamp: 2 }),`,
+    `]);`,
+    `const code = await runTuiEntry({`,
+    `  flags: { noPlugins: false, debug: false },`,
+    `  version: 'e2e-trackb',`,
+    `  providers: [faux.provider],`,
+    `  model: 'faux-trackb/m1',`,
+    `  onRuntime: attachRuntime,`,
+    `});`,
+    `process.exit(code);`,
+  ].join('\n');
+}
+
+describe('流式节拍律批②——真 PTY 轨道 B 高速正文与交错思考回放（07 §4.1 L220 ②③④⑦⑧；义务 #14）', () => {
+  it.skipIf(!hasPtyRelay())(
+    '真 PTY：高速 24 行正文逐拍推进且短收尾零丢行零重影；交错思考期 R80 隐藏后任务行不复现；干净退 0',
+    async () => {
+      const dataDir = makeTmpDir('tui-pty-trackb-data-');
+      const wsDir = makeTmpDir('tui-pty-trackb-ws-');
+      const scriptDir = makeTmpDir('tui-pty-trackb-script-');
+      const entryPath = join(scriptDir, 'trackb-entry.mts');
+      writeFileSync(entryPath, trackBEntryScript());
+      const hostEnv = isolatedHostEnv();
+      const lock = startPtyRelay(scriptDir, [process.execPath, '--import', TSX_LOADER, entryPath, REPO_ROOT], {
+        env: {
+          ...hostEnv,
+          BERRY_AGENT_DATA_DIR: dataDir,
+          BERRY_AGENT_DB_PATH: '',
+          BERRY_AGENT_LOG_LEVEL: 'silent',
+          BERRY_AGENT_SKIP_UPDATE_CHECK: '1',
+          FAUX_TRACKB_API_KEY: 'e2e-ready',
+          TERM: 'xterm-256color',
+        },
+        cwd: wsDir,
+      });
+      const getOut = lock.output;
+      await waitFor('TUI 起屏（OSC title 首写）', 60_000, () => count(getOut(), '\x1b]0;') >= 1, getOut);
+      await sleep(800);
+      lock.send('第一问高速正文\r');
+      await waitFor('第一轮 24 行高速正文终行落屏', 90_000, () => getOut().includes('#B24#'), getOut);
+      await sleep(1000);
+      lock.send('第二问交错思考\r');
+      await waitFor('第二轮交错思考终行落屏', 90_000, () => getOut().includes('#I02#'), getOut);
+      await sleep(1000);
+      lock.send('\x04');
+      const code = await exitWithTimeout(lock.exited, 30_000, getOut);
+      expect(code).toBe(0);
+
+      // 逐帧回放到 xterm 校验两轮
+      const frames = ptyFrames(getOut());
+      expect(frames.length).toBeGreaterThan(8);
+      const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true, scrollback: 5000 });
+      const seenPerFrame: number[] = [];
+      let sawI01 = false;
+      let sawI02 = false;
+      let taskReappearedDuringInterleave = false;
+      for (const frame of frames) {
+        await new Promise<void>((resolve) => term.write(frame, resolve));
+        const active = term.buffer.active;
+        const allLines = Array.from(
+          { length: active.length },
+          (_, y) => active.getLine(y)?.translateToString(true) ?? '',
+        );
+        const joined = allLines.join('\n');
+        const seenB = TRACK_B_LINES.filter((_, idx) =>
+          joined.includes(`#B${String(idx + 1).padStart(2, '0')}#`),
+        ).length;
+        seenPerFrame.push(seenB);
+
+        const snap = snapOf(term);
+        if (!sawI01 && joined.includes('#I01#') && snap.taskIndex === -1) {
+          sawI01 = true;
+        } else if (sawI01 && !sawI02) {
+          if (joined.includes('#I02#')) {
+            sawI02 = true;
+          } else if (snap.taskIndex >= 0) {
+            taskReappearedDuringInterleave = true;
+          }
+        }
+      }
+
+      // 终态全缓冲：24 条高速正文与 2 条交错正文各恰 1 份，零丢行零重影
+      const finalActive = term.buffer.active;
+      const finalAll = Array.from(
+        { length: finalActive.length },
+        (_, y) => finalActive.getLine(y)?.translateToString(true) ?? '',
+      );
+      const finalJoined = finalAll.join('\n');
+      for (let i = 1; i <= 24; i++) {
+        const tag = `#B${String(i).padStart(2, '0')}#`;
+        expect(finalJoined.split(tag).length - 1, `终态 ${tag} 须恰出现 1 份`).toBe(1);
+      }
+      expect(finalJoined.split('#I01#').length - 1).toBe(1);
+      expect(finalJoined.split('#I02#').length - 1).toBe(1);
+      // 渐进性：出现至少 1 个中间态（非单帧 0→24 整屏瞬跳）
+      const nonZeroDistinct = new Set(seenPerFrame.filter((n) => n > 0 && n < 24));
+      expect(nonZeroDistinct.size, '高速 24 行正文应逐拍渐进显现而非单帧 0→24 瞬跳').toBeGreaterThanOrEqual(1);
+      // R80 隐藏态槽内单调锁：#I01# 落屏隐藏后至 #I02# 期间任务行不得复现
+      expect(taskReappearedDuringInterleave, '交错思考期任务行不应复现（R80 槽内单调锁）').toBe(false);
     },
     240_000,
   );

@@ -1202,3 +1202,69 @@ describe('TranscriptView.topOccupiedRows（owned 空态引导让位读面）', (
     expect(detailed).toBe(renderedFootprint(view, 40));
   });
 });
+
+describe('流式节拍律批②（B4 owned 平滑跟底与挂起期不越队展开）', () => {
+  it('底随态随轨道 B 逐拍增量逐行贴底增长；离底态锁锚不被后续拍新增行强拉回底', () => {
+    const view = new TranscriptView();
+    const doc = new StreamingMarkdown(DEFAULT_THEME, 2);
+    const grid = new CellGrid(40, 8);
+    const rect = { row: 0, col: 0, width: 40, height: 8 };
+    const visibleLines = (): string[] => {
+      view.render(grid, rect);
+      return dumpRows(grid, rect);
+    };
+
+    // 1. 底随态逐拍喂入 1..15 行，每拍视口底行平滑推进到当前最新行
+    let text = '';
+    for (let i = 1; i <= 15; i++) {
+      text += `拍行-${String(i).padStart(2, '0')}\n`;
+      doc.update(text);
+      view.sync({ blocks: [streamingBlock(doc, text)], offset: 0 });
+      const rows = visibleLines();
+      expect(rows.some((r) => r.includes(`拍行-${String(i).padStart(2, '0')}`))).toBe(true);
+    }
+    expect(view.interaction).toBeNull(); // 仍处底随态
+
+    // 2. 上翻离底：锁定当前可见锚位
+    expect(
+      view.handleScrollKey({
+        kind: 'key',
+        key: 'pageup',
+        phase: 'press',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+      }),
+    ).toBe(true);
+    expect(view.interaction?.kind).toBe('scrolled');
+    const anchored = visibleLines();
+
+    // 3. 后续 5 拍继续喂入新行：离底态绝不被强拉回底，视口内容保持原位
+    for (let i = 16; i <= 20; i++) {
+      text += `拍行-${String(i).padStart(2, '0')}\n`;
+      doc.update(text);
+      view.sync({ blocks: [streamingBlock(doc, text)], offset: 0 });
+      expect(view.interaction?.kind).toBe('scrolled');
+      expect(visibleLines()).toEqual(anchored);
+    }
+  });
+
+  it('detailed 态下挂起思考未入 slot.thinking（空串）时不提前展开思考体，轮到入账后才展开', () => {
+    const view = new TranscriptView();
+    view.setPresentation('detailed');
+    const doc = new StreamingMarkdown(DEFAULT_THEME, 2);
+    doc.update('在途正文\n');
+    const slotEmptyThink = streamingBlock(doc, '在途正文\n');
+    view.sync({ blocks: [slotEmptyThink], offset: 0 });
+    const rowsWithoutThink = view.topOccupiedRows(40, 100);
+
+    // 轮到显现后 slot.thinking 才入账，detailed 态此时展开渲染
+    const slotWithThink: Extract<TranscriptBlock, { kind: 'streaming' }> = {
+      ...slotEmptyThink,
+      thinking: '第一行思考\n第二行思考\n第三行思考',
+    };
+    view.sync({ blocks: [slotWithThink], offset: 0 });
+    expect(view.topOccupiedRows(40, 100)).toBeGreaterThan(rowsWithoutThink);
+  });
+});

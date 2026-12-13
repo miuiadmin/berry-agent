@@ -183,15 +183,32 @@ class Harness {
     this.clock.advance(ms);
   }
 
+  /** 查询底层 LiveTranscript 流式槽是否仍在场（短收尾挂起态期间槽保持开态） */
+  private isSlotOpen(): boolean {
+    return (this.backend as unknown as { transcript: { readonly isSlotOpen: boolean } }).transcript.isSlotOpen;
+  }
+
+  /** 按 32 ms 步进排空 ≤ 200 ms 短收尾窗，每拍落入 xterm 检验四不变量，真正闭槽时记入 committed */
+  async drainTail(label: string, steps = 8): Promise<void> {
+    for (let i = 0; i < steps; i++) {
+      await this.settle(`${label}[${i + 1}]`, 32);
+      if (!this.isSlotOpen()) {
+        for (const key of this.visibleMarks()) this.committed.add(key);
+      }
+    }
+  }
+
   /** 事件直注 → 落帧 → 增量喂终端 → 四不变量检测（stepMs = 该步推进的墙钟毫秒——高速流 2ms / 慢速流 200ms） */
   async emit(label: string, ev: AgentEvent, stepMs = 2): Promise<void> {
-    // message_end 定稿：定稿前最后一帧在场的标记即该消息内容——先记为已定稿，再处理
-    // （正文 → 工具调用边界的吞行就发生在本事件的落帧里，事后才记会漏）
-    if (ev.type === 'message_end') for (const key of this.visibleMarks()) this.committed.add(key);
+    const marksBefore = ev.type === 'message_end' ? this.visibleMarks() : null;
     this.backend.onEnvelope({ sessionId: SESSION, event: ev }, true);
     await this.settle(label, stepMs);
-    // 定稿帧在场的标记同记（用户消息、toolResult 消息的标记只在本帧出现）
-    if (ev.type === 'message_end') for (const key of this.visibleMarks()) this.committed.add(key);
+    // 仅当 message_end 已真正摘槽定稿（!isSlotOpen）时才计入 committed；
+    // 若进入 200 ms 短收尾挂起态（槽仍开、长未闭合尾行仍在游标推进），待 drainTail 终拍闭槽时入账。
+    if (ev.type === 'message_end' && !this.isSlotOpen()) {
+      if (marksBefore !== null) for (const key of marksBefore) this.committed.add(key);
+      for (const key of this.visibleMarks()) this.committed.add(key);
+    }
   }
 
   /** 当前全缓冲内的标记键集（字母 + 序号） */
@@ -236,6 +253,22 @@ class Harness {
       turn: / · (本轮\s+\S+)/.exec(taskRow)?.[1] ?? '',
       labelText: view.find((line) => line.startsWith('思考中')) ?? '',
     };
+  }
+
+  /** 当前 DECSTBM 滚动区底（1 基，= rows - fixedHeight - gap；直接反映固定区真实高度） */
+  scrollBottom(): number {
+    return this.regionBottom1;
+  }
+
+  /** 视口内是否存在在场任务行（与 pty 同口径：排除转录区 `• ` 正文行） */
+  hasVisibleTaskRow(): boolean {
+    const all = this.bufferLines();
+    const view = all.slice(Math.max(0, all.length - this.rows));
+    return view.some(
+      (line) =>
+        /^[•◦] (思考中|生成中|正在对话中|重试中|正在压缩上下文)/.test(line) ||
+        /^[•◦] .*\(\d+s · 按 ESC 取消对话\)$/.test(line),
+    );
   }
 
   /** 某一固定串在全缓冲（scrollback + 视口）的出现行数——单行输出标记的终态计数断言用 */
@@ -413,9 +446,10 @@ async function normalTurn(h: Harness, t: number, answer: string, withTool = fals
     await h.emit('turn_end', { type: 'turn_end', turn: 1, stopReason: 'stop' });
   }
   await h.emit('agent_end', { type: 'agent_end', status: 'completed' });
+  await h.drainTail(`normalTurn-${t}-drain`);
 }
 
-/** 交错思考回合：思考 → 正文 → 再入思考段（任务行复见 +1 使固定区增高）→ 续正文；可选工具进度面板 6 行 */
+/** 交错思考回合：思考 → 正文 → 再入思考段（R80 槽内单调锁下固定区高度不变）→ 续正文；可选工具进度面板 6 行 */
 async function interleavedTurn(h: Harness, t: number, withToolPanel: boolean): Promise<void> {
   await h.emit(`user message_end ${t}`, {
     type: 'message_end',
@@ -536,6 +570,7 @@ async function interleavedTurn(h: Harness, t: number, withToolPanel: boolean): P
     await h.emit('turn_end', { type: 'turn_end', turn: 1, stopReason: 'stop' });
   }
   await h.emit('agent_end', { type: 'agent_end', status: 'completed' });
+  await h.drainTail(`interleavedTurn-${t}-drain`);
 }
 
 /** 满屏前置：一段长回答把滚动区写满并进入 scrollback */
@@ -568,7 +603,7 @@ describe('TUI 流式输出期间固定区增高——屏面不变量（R133 落�
     expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
   });
 
-  it('交错思考回合（正文之后再入思考段——任务行复见 +1 使固定区增高）：标记不丢不重、间隔行素空（修前红：相邻两行同文）', async () => {
+  it('交错思考回合（正文之后再入思考段——R80 槽内单调锁保持固定区等高）：标记不丢不重、间隔行素空', async () => {
     const h = new Harness();
     await fillScreen(h);
     for (const t of [1, 2]) await interleavedTurn(h, t, false);
@@ -912,7 +947,11 @@ describe('流式节拍律批①——屏面回放锁（07 篇 L220 ① / ⑤ / �
       type: 'message_end',
       message: assistant([{ type: 'text', text: markdown }]),
     });
-    spans.push(h.transcriptSpanRows());
+    // 轨道 B 短收尾窗（≤ 200 ms）内逐拍收口，确保终拍定稿零丢行且每拍单调不回缩
+    for (let i = 0; i < 8; i++) {
+      await h.drainTail(`md-drain-${i}`, 1);
+      spans.push(h.transcriptSpanRows());
+    }
     expect(spans.length).toBeGreaterThan(100);
     expect(spans.at(-1)!).toBeGreaterThan(spans[0]!); // 夹具自证：多行正文确已增长
     for (let i = 1; i < spans.length; i++) {
@@ -923,6 +962,183 @@ describe('流式节拍律批①——屏面回放锁（07 篇 L220 ① / ⑤ / �
     expect(h.countLinesContaining('#END95#')).toBe(1); // 定稿零丢行
     expect(h.countLinesContaining('查看文档')).toBe(1); // 链接 label 完整在场
     expect(h.countLinesContaining('example.com')).toBe(0); // LabelOnly 档不残留目的串
+    expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
+    h.stop();
+  });
+});
+
+describe('流式节拍律批②——轨道 B 全链路屏面回放锁（07 篇 L220 ②③④⑦⑧；义务 #14）', () => {
+  async function openTurn(h: Harness, t: number): Promise<void> {
+    await h.emit(`user message_end ${t}`, {
+      type: 'message_end',
+      message: { role: 'user', content: `#U${pad2(t)}# 轨道 B 节拍回合`, timestamp: t } as unknown as AgentMessage,
+    });
+    await h.emit('agent_start', { type: 'agent_start' });
+    await h.emit('turn_start', { type: 'turn_start', turn: 1 });
+    await h.emit('message_start', { type: 'message_start', role: 'assistant' });
+  }
+
+  it('【修前红】合成高速流（2 ms/chunk，30 条短源行）：单拍新增源行不超过加速上限且不整屏瞬跳，短收尾零丢行', async () => {
+    const h = new Harness(80, 24);
+    await openTurn(h, 81);
+    const lines = Array.from({ length: 30 }, (_, i) => `#S${pad2(i + 1)}# 高速正文第 ${i + 1} 行`);
+    let acc = '';
+    let prevSeen = 0;
+    const perStepDelta: number[] = [];
+    // 每 2 ms 注入一条完整源行（远快于 32 ms 拍）
+    for (let i = 0; i < lines.length; i++) {
+      acc += `${lines[i]}\n`;
+      await h.emit(`fast-${i + 1}`, {
+        type: 'message_update',
+        role: 'assistant',
+        partial: assistant([{ type: 'text', text: acc }]),
+      });
+      const seenNow = lines.filter((line) => h.countLinesContaining(line.slice(0, 5)) > 0).length;
+      perStepDelta.push(seenNow - prevSeen);
+      prevSeen = seenNow;
+    }
+    // 全部 30 行在 60 ms 内发完，轨道 B 尚未瞬跳到第 30 行
+    expect(prevSeen).toBeLessThan(30);
+    // 单拍（2 ms 步或 32 ms 拍）新增源行绝不超过轨道 B 常规加速上限 12 行
+    expect(Math.max(...perStepDelta)).toBeLessThanOrEqual(12);
+
+    // message_end 启动 ≤ 200 ms 短收尾，逐拍排空后 30 行零丢失且零重影
+    await h.emit('message_end', {
+      type: 'message_end',
+      message: assistant([{ type: 'text', text: acc }]),
+    });
+    await h.drainTail('fast-tail-drain');
+    await h.emit('agent_end', { type: 'agent_end', status: 'completed' });
+    for (let i = 0; i < lines.length; i++) {
+      expect(h.countLinesContaining(`#S${pad2(i + 1)}#`)).toBe(1);
+    }
+    expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
+    h.stop();
+  });
+
+  it('合成慢速流（200 ms/chunk，每条 1 短源行）：每行当拍 0 ms 直出零人工滞后，定稿零丢行', async () => {
+    const h = new Harness(80, 24);
+    await openTurn(h, 82);
+    const lines = Array.from({ length: 8 }, (_, i) => `#M${pad2(i + 1)}# 慢速正文第 ${i + 1} 行`);
+    let acc = '';
+    for (let i = 0; i < lines.length; i++) {
+      acc += `${lines[i]}\n`;
+      // 当拍仅推进 2 ms（远小于 32 ms 拍）即检查是否已直出落屏
+      await h.emit(`slow-${i + 1}`, {
+        type: 'message_update',
+        role: 'assistant',
+        partial: assistant([{ type: 'text', text: acc }]),
+      });
+      expect(h.countLinesContaining(`#M${pad2(i + 1)}#`), `慢流第 ${i + 1} 行须当拍直出`).toBe(1);
+      h.advance(198); // 间隔凑满 200 ms
+    }
+    await h.emit('message_end', {
+      type: 'message_end',
+      message: assistant([{ type: 'text', text: acc }]),
+    });
+    await h.emit('agent_end', { type: 'agent_end', status: 'completed' });
+    for (let i = 0; i < lines.length; i++) {
+      expect(h.countLinesContaining(`#M${pad2(i + 1)}#`)).toBe(1);
+    }
+    expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
+    h.stop();
+  });
+
+  it('【修前红】交错思考固定区等高（K1 → T1 → K2 → T2）：T1 隐藏后全程 taskRows 恒 0、固定区高零 ±1 翻转', async () => {
+    const h = new Harness(80, 24);
+    await openTurn(h, 83);
+    // K1 纯思考期：任务行在场
+    await h.emit('K1', {
+      type: 'message_update',
+      role: 'assistant',
+      partial: assistant([{ type: 'thinking', thinking: '**一阶段分析**\n准备输出正文。' }]),
+    });
+    expect(h.hasVisibleTaskRow()).toBe(true);
+    const scrollBottomDuringK1 = h.scrollBottom();
+
+    // T1 落屏：触发 R80 槽内单调锁，任务行隐藏（固定区减高 1 行 → 滚动区底增 1）
+    await h.emit('T1', {
+      type: 'message_update',
+      role: 'assistant',
+      partial: assistant([
+        { type: 'thinking', thinking: '**一阶段分析**\n准备输出正文。' },
+        { type: 'text', text: '#I01# 首段正文\n' },
+      ]),
+    });
+    await h.drainTail('T1-release', 2);
+    const scrollBottomAfterT1 = h.scrollBottom();
+    expect(h.hasVisibleTaskRow()).toBe(false);
+    expect(scrollBottomAfterT1).toBe(scrollBottomDuringK1 + 1);
+
+    // K2 交错重入思考（多 delta）：任务行恒隐藏、固定区真实高度（DECSTBM bottom）逐帧恒定零 ±1 翻转
+    const k2Chunks = ['**二阶段复核**', '\n核对边界条件一。', '\n核对边界条件二。'];
+    let k2 = '';
+    for (const chunk of k2Chunks) {
+      k2 += chunk;
+      await h.emit(`K2-${k2.length}`, {
+        type: 'message_update',
+        role: 'assistant',
+        partial: assistant([
+          { type: 'thinking', thinking: '**一阶段分析**\n准备输出正文。' },
+          { type: 'text', text: '#I01# 首段正文\n' },
+          { type: 'thinking', thinking: k2 },
+        ]),
+      });
+      expect(h.hasVisibleTaskRow()).toBe(false);
+      expect(h.scrollBottom()).toBe(scrollBottomAfterT1);
+    }
+
+    // T2 续正文直至 message_end：任务行恒隐藏、固定区真实高度持续稳定
+    await h.emit('T2', {
+      type: 'message_update',
+      role: 'assistant',
+      partial: assistant([
+        { type: 'thinking', thinking: '**一阶段分析**\n准备输出正文。' },
+        { type: 'text', text: '#I01# 首段正文\n' },
+        { type: 'thinking', thinking: k2 },
+        { type: 'text', text: '#I02# 续段结论\n' },
+      ]),
+    });
+    await h.drainTail('T2-release', 3);
+    expect(h.hasVisibleTaskRow()).toBe(false);
+    expect(h.scrollBottom()).toBe(scrollBottomAfterT1);
+    await h.emit('message_end', {
+      type: 'message_end',
+      message: assistant([
+        { type: 'thinking', thinking: '**一阶段分析**\n准备输出正文。' },
+        { type: 'text', text: '#I01# 首段正文\n' },
+        { type: 'thinking', thinking: k2 },
+        { type: 'text', text: '#I02# 续段结论\n' },
+      ]),
+    });
+    await h.drainTail('interleave-end');
+    await h.emit('agent_end', { type: 'agent_end', status: 'completed' });
+    expect(h.countLinesContaining('#I01#')).toBe(1);
+    expect(h.countLinesContaining('#I02#')).toBe(1);
+    expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
+    h.stop();
+  });
+
+  it('animations: false 全链路直通：30 行一次突发当拍全量落屏，message_end 无短收尾延迟零丢行', async () => {
+    const h = new Harness(80, 24, { animations: false });
+    await openTurn(h, 84);
+    const lines = Array.from({ length: 30 }, (_, i) => `#N${pad2(i + 1)}# 直通行 ${i + 1}`);
+    const full = `${lines.join('\n')}\n`;
+    await h.emit('direct-burst', {
+      type: 'message_update',
+      role: 'assistant',
+      partial: assistant([{ type: 'text', text: full }]),
+    });
+    // 仅推进 2 ms，全量 30 行已立即可见（零轨道 B 缓冲）
+    expect(h.countLinesContaining('#N30#')).toBe(1);
+    await h.emit('message_end', {
+      type: 'message_end',
+      message: assistant([{ type: 'text', text: full }]),
+    });
+    await h.emit('agent_end', { type: 'agent_end', status: 'completed' });
+    for (let i = 0; i < lines.length; i++) {
+      expect(h.countLinesContaining(`#N${pad2(i + 1)}#`)).toBe(1);
+    }
     expect(h.anomalies, summarize(h.anomalies)).toEqual([]);
     h.stop();
   });

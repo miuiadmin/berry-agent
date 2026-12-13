@@ -335,4 +335,25 @@ describe('MainScreen 固定区增高推送（R133 落码细则——07 篇 L219 
     expect(lines.slice(0, 6)).toEqual(['通知行', 'G1', 'G2', 'G3', 'G4', '']); // 修前红锚：引导落到被清除的旧尾行位（行 4–7）
     expect(lines[rows - 2 - 1]?.trim()).toBe(''); // 间隔行素空
   });
+
+  it('下游直冻无第二套释放账：上游逐拍喂入溢出多行 + 定稿换装，每条标记恰 1 份且间隔行恒素空', async () => {
+    const cols = 40;
+    const rows = 10;
+    const { io, screen } = makeRig(2, rows, cols);
+    const doc = new StreamingMarkdown();
+    let text = '';
+    for (let i = 1; i <= 14; i++) {
+      text += `#G${String(i).padStart(2, '0')}# 逐拍行 ${i}\n`;
+      doc.update(text);
+      screen.present([slot(text, doc)]);
+    }
+    screen.present([md(text)]);
+    const lines = await bufferOf(io, cols, rows);
+    const joined = lines.map(plain).join('\n');
+    for (let i = 1; i <= 14; i++) {
+      const tag = `#G${String(i).padStart(2, '0')}#`;
+      expect(joined.split(tag).length - 1, `${tag} 须恰出现一次`).toBe(1);
+    }
+    expect(lines[lines.length - 2 - 1]?.trim()).toBe(''); // 视口间隔行素空
+  });
 });

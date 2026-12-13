@@ -1501,3 +1501,106 @@ describe('流式节拍律批①——隔离 tmux 合成思考回放（07 §4.1 L
     180_000,
   );
 });
+
+/* ==================================================================================================
+ * 流式节拍律批②——隔离 tmux 轨道 B 高速正文与交错思考实拍锁（07 §4.1 L220 ②③④⑦⑧；义务 #14）。
+ * ================================================================================================== */
+
+const TMUX_TRACK_B_LINES = Array.from(
+  { length: 20 },
+  (_, i) => `#TB${String(i + 1).padStart(2, '0')}# 高速正文第 ${i + 1} 行`,
+);
+
+function tmuxTrackBEntryScript(): string {
+  const usage = '{ input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 }';
+  const fastText = `${TMUX_TRACK_B_LINES.join('\n')}\n`;
+  return [
+    `const root = process.argv[2];`,
+    `const { runTuiEntry } = await import(root + '/src/host/tui-entry.ts');`,
+    `const { attachRuntime } = await import(root + '/src/host/main.ts');`,
+    `const { fauxProvider } = await import(root + '/src/llm/index.ts');`,
+    `const faux = fauxProvider({`,
+    `  provider: 'faux-tmux-trackb',`,
+    `  models: [{ id: 'm1', reasoning: true }],`,
+    `  tokensPerSecond: 300,`,
+    `  tokenSize: { min: 1, max: 1 },`,
+    `});`,
+    `const usage = ${usage};`,
+    `faux.setResponses([`,
+    `  () => ({ role: 'assistant', content: [{ type: 'text', text: ${JSON.stringify(fastText)} }], usage, stopReason: 'stop', timestamp: 1 }),`,
+    `  () => ({ role: 'assistant', content: [`,
+    `    { type: 'thinking', thinking: '**第一阶段思考**\\n梳理边界条件。' },`,
+    `    { type: 'text', text: '#TI01# 首段正文输出完毕。\\n' },`,
+    `    { type: 'thinking', thinking: '**第二阶段复核**\\n核对最终结论。' },`,
+    `    { type: 'text', text: '#TI02# 二段正文输出完毕。\\n' },`,
+    `  ], usage, stopReason: 'stop', timestamp: 2 }),`,
+    `]);`,
+    `const code = await runTuiEntry({`,
+    `  flags: { noPlugins: false, debug: false },`,
+    `  version: 'e2e-tmux-trackb',`,
+    `  providers: [faux.provider],`,
+    `  model: 'faux-tmux-trackb/m1',`,
+    `  onRuntime: attachRuntime,`,
+    `});`,
+    `process.exit(code);`,
+  ].join('\n');
+}
+
+describe('流式节拍律批②——隔离 tmux 轨道 B 高速正文与交错思考实拍（07 §4.1 L220 ②③④⑦⑧；义务 #14）', () => {
+  it.skipIf(!hasUsableTmux())(
+    '隔离 tmux 内层：高速 20 行正文短收尾零丢行零重影；交错思考无详情残行；/exit 干净退 0',
+    async () => {
+      const name = `${SOCK}-trackb${++sessionCounter}`;
+      const dataDir = makeTmpDir('tui-tmux-trackb-data-');
+      const wsDir = makeTmpDir('tui-tmux-trackb-ws-');
+      const metaDir = makeTmpDir('tui-tmux-trackb-meta-');
+      const scriptDir = makeTmpDir('tui-tmux-trackb-script-');
+      const exitFile = join(metaDir, 'exit-code');
+      const scriptPath = join(scriptDir, 'tmux-trackb-entry.mts');
+      writeFileSync(scriptPath, tmuxTrackBEntryScript());
+      const command =
+        `cd '${wsDir}' && env -u COLORTERM -u BERRY_AGENT_DB_PATH -u BERRY_AGENT_MODEL ` +
+        `BERRY_AGENT_DATA_DIR='${dataDir}' BERRY_AGENT_LOG_LEVEL=silent BERRY_AGENT_SKIP_UPDATE_CHECK=1 ` +
+        `FAUX_TMUX_TRACKB_API_KEY='e2e-ready' TERM=xterm-256color ` +
+        `'${process.execPath}' --import '${TSX_LOADER}' '${scriptPath}' '${REPO_ROOT}'; ` +
+        `printf %s "$?" > '${exitFile}'`;
+      const created = tmux(['new-session', '-d', '-x', String(GEOM_W), '-y', String(GEOM_H), '-s', name, command]);
+      expect(created.status, `tmux new-session（trackb）失败：${created.stderr ?? ''}`).toBe(0);
+      if (serverPid === undefined) serverPid = captureServerPid(name);
+      liveSessions.push(name);
+      try {
+        await waitForStartup(name);
+        sendLiteral(name, '高速二十行');
+        sendKey(name, 'Enter');
+        await waitForScreen('高速 20 行终行落屏且任务行离场', STEP_TIMEOUT_MS, name, (lines) => {
+          return lines.some((l) => l.includes('#TB20#')) && parseTmuxThinkingView(lines).taskIndex === -1;
+        });
+
+        sendLiteral(name, '交错思考测试');
+        sendKey(name, 'Enter');
+        await waitForScreen('交错思考终行落屏且任务行离场', STEP_TIMEOUT_MS, name, (lines) => {
+          expect(parseTmuxThinkingView(lines).hasDetailGhost, '交错思考期不得出现详情残行').toBe(false);
+          return lines.some((l) => l.includes('#TI02#')) && parseTmuxThinkingView(lines).taskIndex === -1;
+        });
+
+        const hist = captureWithHistory(name);
+        for (let i = 1; i <= 20; i++) {
+          const tag = `#TB${String(i).padStart(2, '0')}#`;
+          expect(hist.split(tag).length - 1, `tmux 全缓冲 ${tag} 须恰出现 1 份`).toBe(1);
+        }
+        expect(hist.split('#TI01#').length - 1).toBe(1);
+        expect(hist.split('#TI02#').length - 1).toBe(1);
+
+        sendLiteral(name, '/exit');
+        sendKey(name, 'Enter');
+        await waitForSessionGone(name);
+        expect(await readExitCode({ name, dataDir, wsDir, exitFile })).toBe('0');
+      } finally {
+        for (const dir of [dataDir, wsDir, metaDir, scriptDir]) {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }
+    },
+    180_000,
+  );
+});
