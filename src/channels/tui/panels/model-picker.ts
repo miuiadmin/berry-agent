@@ -4,8 +4,10 @@
  *
  * - **统一组件底座**：建在 `ListSelectionView` Panel 面之上——标题「切换模型」+ 副标题「N 个模型」、
  *   `› ` 沟槽 + 整行底色选中形、provider 分组头行（`── <provider> ──`，不占号、不可停光标）、
- *   名称列 ` (current)` 当前项后缀 + 初始预选当前模型、描述列 `HideWhenNarrow{24}`、8 行帽与
- *   上下指示位恒预留；
+ *   名称列 ` (current)` 当前项后缀 + 初始预选当前模型、描述列 `SelectedBelowWhenNarrow{24}`
+ *   （窄窗所选描述落页脚说明位并与 `footerNote` 上下并显）、可见行帽随终端高度取
+ *   `clamp(floor(行数 × 0.4), 8, 16)` 且在场期随 `resize` 重算（`setViewportRows`——网关渠道
+ *   动辄数十个模型，相对固定 8 行的有意偏离）、上下指示位恒预留、整表超 9 项去编号；
  * - **按需搜索 `OnDemand('/')`（R166 / R167）**：未开搜时编号 `1`–`9` 在场可数字直达；按 `/`
  *   激活搜索行并去编号，子串不区分大小写匹配、保留原选中、粘贴走 `normalizePastedQuery`、空结果
  *   Enter 取消、Esc 首次仅退搜索、再按 Esc 关闭面板；
@@ -15,15 +17,30 @@
  * - **一级选定过渡期口径（07 篇 L336）**：模型 → 思考级别二级子层待 llm 契约扩位「模型支持的
  *   思考档位集」后接入，本批维持一级选定；
  * - **凭证过滤指路（R168）**：可选 `notice` 与 `BERRY_AGENT_MODEL` 逃生口迁入页脚 `footerNote` 位；
- * - **双模式承载**：声明 `presentation(): 'inline'`（owned 入底部区替换 composer、草稿保留；
- *   inline 仍由编排层经 `openFull` + `PickerOverlayHost` 1049 承载）。
+ * - **双模式贴底设置面板**：声明 `presentation(): 'inline'` + `fixedSlot(): 'settings-panel'`
+ *   （双转录模式统一入底部视图栈占编辑器槽位、草稿保留、不切备用屏、不抓鼠标）。
  */
 import type { CellBuffer, InputEvent, Region } from '../../engine/index.js';
 import type { HintSegment } from '../keys/hint.js';
 import { ListSelectionView, type SelectionItem } from '../surface/list-selection-view.js';
-import type { SurfaceView, ViewCompletion, ViewPresentation } from '../surface/types.js';
+import type { SurfaceView, ViewCompletion, ViewFixedSlot, ViewPresentation } from '../surface/types.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
-import { handlePickerWheel, isPlainSingleCharEvent } from './picker-surface.js';
+import { isPlainSingleCharEvent, SETTINGS_PANEL_SLOT } from './picker-surface.js';
+
+/** `/model` 可见行帽下限（矮终端兜底——`clamp` 下界） */
+export const MODEL_ROWS_CAP_MIN = 8;
+/** `/model` 可见行帽上限（高终端封顶——`clamp` 上界） */
+export const MODEL_ROWS_CAP_MAX = 16;
+
+/**
+ * `/model` 列表可见行帽（2026-12-13 设置选择器贴底化批——07 篇 L337 同日批注）：
+ * `clamp(floor(终端行数 × 0.4), 8, 16)`；非有限 / 非正行数视同下限。面板在场期由编排层
+ * 经 `setViewportRows` 随 `resize` 重算（纯函数——单测直锁）。
+ */
+export function modelPickerRowCap(viewportRows: number): number {
+  if (!Number.isFinite(viewportRows) || viewportRows <= 0) return MODEL_ROWS_CAP_MIN;
+  return Math.min(MODEL_ROWS_CAP_MAX, Math.max(MODEL_ROWS_CAP_MIN, Math.floor(viewportRows * 0.4)));
+}
 
 /** 模型条目（装配位从 llmRuntime 目录合成——本件不 import llm） */
 export interface ModelPickEntry {
@@ -61,35 +78,40 @@ export interface ModelPickerOptions {
    * `BERRY_AGENT_MODEL 可设全量` 呈现于页脚 note 位；缺席时不占 note 行。
    */
   readonly notice?: string;
+  /**
+   * 终端总行数（可选——可见行帽 `modelPickerRowCap` 的输入；缺席时沿组件缺省 8 行帽）。
+   * 面板在场期由编排层经 `setViewportRows` 随 `resize` 重算。
+   */
+  readonly viewportRows?: number;
 }
 
-/** 含次要动作 `s` 时的基座页脚（选中行自动拼接 `s 仅本会话`） */
+/** 含次要动作 `s` 时的基座页脚（选中行自动拼接 `s 仅本会话`；enter / esc 标记 essential——窄窗优先级整段让位先保住） */
 const MODEL_FOOTER_WITH_SESSION: readonly HintSegment[] = Object.freeze([
   { keys: '↑↓', label: '移动' },
-  { keys: 'enter', label: '选定（记为默认）' },
+  { keys: 'enter', label: '选定（记为默认）', priority: 'essential' },
   { keys: '/', label: '搜索' },
-  { keys: 'esc', label: '返回' },
+  { keys: 'esc', label: '返回', priority: 'essential' },
 ]);
 
 /** 仅主选定时的页脚（未注入 `onSelectSession`——键面诚实不含 `s`） */
 const MODEL_FOOTER_PRIMARY_ONLY: readonly HintSegment[] = Object.freeze([
   { keys: '↑↓', label: '移动' },
-  { keys: 'enter', label: '选定' },
+  { keys: 'enter', label: '选定', priority: 'essential' },
   { keys: '/', label: '搜索' },
-  { keys: 'q/esc', label: '返回' },
+  { keys: 'q/esc', label: '返回', priority: 'essential' },
 ]);
 
 /** 按需搜索态页脚 */
 const MODEL_SEARCH_FOOTER: readonly HintSegment[] = Object.freeze([
   { keys: '↑↓', label: '移动' },
-  { keys: 'enter', label: '选定' },
-  { keys: 'esc', label: '退出搜索' },
+  { keys: 'enter', label: '选定', priority: 'essential' },
+  { keys: 'esc', label: '退出搜索', priority: 'essential' },
 ]);
 
-/** 次要动作 `s` 定义（R167——仅本会话） */
+/** 次要动作 `s` 定义（R167——仅本会话；提示段 essential——窄窗不吞关键次要动作） */
 const SESSION_ONLY_ACTION = Object.freeze({
   key: 's',
-  hint: Object.freeze([{ keys: 's', label: '仅本会话' }]),
+  hint: Object.freeze([{ keys: 's', label: '仅本会话', priority: 'essential' as const }]),
 });
 
 /**
@@ -153,7 +175,9 @@ export class ModelPicker implements SurfaceView {
       searchMode: { onDemand: '/' },
       searchPlaceholder: '输入以筛选模型',
       autoNumberShortcuts: true,
-      descriptionLayout: { hideWhenNarrow: 24 },
+      hideNumberingOverNine: true,
+      descriptionLayout: { selectedBelowWhenNarrow: 24 },
+      ...(options.viewportRows !== undefined ? { maxVisibleRows: modelPickerRowCap(options.viewportRows) } : {}),
       footerNote,
       footerHint: options.onSelectSession !== undefined ? MODEL_FOOTER_WITH_SESSION : MODEL_FOOTER_PRIMARY_ONLY,
       emptyMessage: '无匹配模型',
@@ -184,6 +208,15 @@ export class ModelPicker implements SurfaceView {
     return 'inline';
   }
 
+  fixedSlot(): ViewFixedSlot {
+    return SETTINGS_PANEL_SLOT;
+  }
+
+  /** 终端行数同步（编排层每帧量高前注入——行帽随新几何即时收敛，`resize` 在场期动态重算） */
+  setViewportRows(rows: number): void {
+    this.list.setMaxVisibleRows(modelPickerRowCap(rows));
+  }
+
   completion(): ViewCompletion {
     return this.completionOverride ?? this.list.completion();
   }
@@ -207,9 +240,6 @@ export class ModelPicker implements SurfaceView {
 
   handleEvent(event: InputEvent): boolean {
     if (this.exited || this.completion() !== 'active') return true;
-    if (event.kind === 'mouse') {
-      return handlePickerWheel(this.list, event);
-    }
     // 非搜索激活态下 `q` 为退出捷键；进入 `/` 按需搜索态后 `q` 归查询输入
     if (!this.list.searchFieldVisible && isPlainSingleCharEvent(event, 'q')) {
       this.completionOverride = 'cancelled';

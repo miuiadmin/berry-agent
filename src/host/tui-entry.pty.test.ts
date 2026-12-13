@@ -545,26 +545,41 @@ describe('TUI 入口真终端进程级 e2e（E16——bin 入口 → 真 pty →
     120_000,
   );
 
-  // —— B8（2026-12-04 屏幕模型期 1）：inline 模式下四枚 picker 维持 1049 承载且单次开合恰一次往返 ——
+  // —— 2026-12-13 设置选择器贴底化批（07 篇 L220）：inline 模式五枚设置选择器统一贴底入栈、零 1049、零 3J ——
   it.skipIf(!hasPtyRelay())(
-    'B8 inline 1049 往返恰一次锁：/thinking 打开 Panel overlay → Esc 返回 → ctrl+d 退出，1049h / 1049l 各恰 1 次',
+    '贴底设置面板字节锁（inline 真 pty）：/thinking 与 /tui 开合零 1049h / 零 1049l / 零 3J 且干净退出 0',
     async () => {
       const lock = spawnTuiEntry();
       await waitFor('TUI 起屏（OSC title 首写）', 60_000, () => count(lock.output(), '\x1b]0;') >= 1, lock.output);
       await sleep(300);
+      const afterStartupAt = lock.output().length;
       lock.send('/thinking\r');
+      await waitFor('/thinking 贴底面板呈现', 30_000, () => lock.output().includes('深度思考'), lock.output);
+      await sleep(200);
+      const closeThinkingAt = lock.output().length;
+      lock.send('\x1b'); // Esc 收层返回主输入框（零 1049 / 零 3J）
       await waitFor(
-        '/thinking 进入 1049 备屏并呈现',
+        '/thinking 收层回主输入框',
         30_000,
-        () => count(lock.output(), '\x1b[?1049h') >= 1 && lock.output().includes('深度思考'),
+        () => lock.output().slice(closeThinkingAt).includes('输入消息…'),
         lock.output,
       );
       await sleep(200);
-      lock.send('\x1b'); // Esc 退出选择器返回主屏
+      const tuiOpenAt = lock.output().length;
+      lock.send('/tui\r');
       await waitFor(
-        '/thinking 退出 1049 备屏回主屏',
+        '/tui 贴底面板呈现',
         30_000,
-        () => count(lock.output(), '\x1b[?1049l') >= 1,
+        () => lock.output().slice(tuiOpenAt).includes('下次启动的 TUI 模式'),
+        lock.output,
+      );
+      await sleep(200);
+      const closeTuiAt = lock.output().length;
+      lock.send('q');
+      await waitFor(
+        '/tui 收层回主输入框',
+        30_000,
+        () => lock.output().slice(closeTuiAt).includes('输入消息…'),
         lock.output,
       );
       await sleep(200);
@@ -572,9 +587,10 @@ describe('TUI 入口真终端进程级 e2e（E16——bin 入口 → 真 pty →
       const code = await exitWithTimeout(lock.exited, 30_000, lock.output);
       expect(code).toBe(0);
       const out = lock.output();
-      // inline 模式下 /thinking 一次开合：1049h 与 1049l 各恰一次
-      expect(count(out, '\x1b[?1049h')).toBe(1);
-      expect(count(out, '\x1b[?1049l')).toBe(1);
+      // inline 模式下设置选择器开合：全过程零 1049h / 零 1049l，起屏后开合期零 3J 清滚动缓冲
+      expect(count(out, '\x1b[?1049h')).toBe(0);
+      expect(count(out, '\x1b[?1049l')).toBe(0);
+      expect(count(out.slice(afterStartupAt), '\x1b[3J')).toBe(0);
     },
     120_000,
   );

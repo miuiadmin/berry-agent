@@ -1081,7 +1081,10 @@ describe('runTuiEntry 装配序', () => {
     // 与换模型键手编路下沉 docs/usage.md「模型配置」——UX 话术批 §五 23 条）
     await until(() => io.output.includes('── 模型配置 ──'));
     expect(io.output).toContain('/setup 向导');
-    expect(io.output).toContain('/model 打开选择器');
+    // 贴底设置面板口径（冷读第 2 轮清偿——与 docs/usage.md 同口径：不再称「选择器 / 选择页」；
+    // 数字直达以「不超过 9 项」为前提——超 9 项整表去编号）
+    expect(io.output).toContain('/model 打开贴底设置面板');
+    expect(io.output).toContain('不超过 9 项时数字直达');
     expect(io.output).toContain('docs/usage.md');
     // 换模型键指路勘正（码面冷读甲 S4——07 篇 L253 / L336 R155 让位翻档：global.model-cycle
     // 缺省键 ctrl+p 已撤下，模型切换正门 = ctrl+x m 与 /model——与 docs/usage.md 键位表
@@ -2995,8 +2998,9 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
    *  装配 A 刷新行在回执后、装配 B 在回执前），故不以回执作锚；回执照出后推进两拍取整帧，断言以
    *  「刷新帧 = 行 2〔含当前档原词〕紧跟行 1〔思考词〕、其后不接模式词」这一与顺序无关的形判别 */
   const reselectThinkingMax = async (io: FakeTerminalIO): Promise<string> => {
+    const openMark = io.output.length;
     io.send('/thinking\r');
-    await until(() => stripAnsi(io.output).includes('7 级'));
+    await until(() => stripAnsi(io.output.slice(openMark)).includes('7 级'));
     const mark = io.output.length;
     io.send('\x1b[4~');
     io.send('\r');
@@ -3033,9 +3037,10 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
         // 注入坏词策略事件（持久层坏行形）→ 等值再选 max 触发 footer 重读（修前红：不读策略 fold——行 1 仍出「YOLO」）
         stack.driverOf(sid)!.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
         const frame = await reselectThinkingMax(io);
-        // 刷新帧：行 2「无沙箱 · ? 快捷键」紧跟行 1「思考满」——danger 原词与思考词照取、模式词已缩
-        expect(frame).toContain('无沙箱 · ? 快捷键思考满');
-        expect(frame).not.toContain('? 快捷键YOLO'); // 行 2 之后不接模式词（修前红锚：缓存行外的刷新行仍出「YOLO」）
+        // 刷新帧（贴底设置面板收层不触发全屏 repaint，固定区行 1 在上、行 2 在下）：danger 原词与思考词照取、模式词已缩
+        expect(frame).toContain('思考满');
+        expect(frame).toContain('无沙箱 · ? 快捷键');
+        expect(frame).not.toContain('YOLO'); // 策略 fold 抛只缩模式词（修前红锚：刷新行仍出「YOLO」）
         io.send('\x04');
         expect(await entry).toBe(0);
       } finally {
@@ -3070,9 +3075,10 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
         // 注入坏词策略事件（持久层坏行形）→ 等值再选 max 触发 footer 重读
         stack.driverOf(sid)!.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
         const frame = await reselectThinkingMax(io);
-        // 刷新帧：行 2「只读 · ? 快捷键」紧跟行 1「思考满」——行 2 原词与思考词照取、模式词已缩
-        expect(frame).toContain('只读 · ? 快捷键思考满');
-        expect(frame).not.toContain('? 快捷键计划'); // 修前红锚：行 2 之后不接模式词
+        // 刷新帧：行 2 原词「只读」与思考词照取、模式词「计划」已缩
+        expect(frame).toContain('思考满');
+        expect(frame).toContain('只读 · ? 快捷键');
+        expect(frame).not.toContain('计划'); // 修前红锚：策略 fold 抛须缩去模式词
         // 既有律零变：档位 fold 抛 → 整段缩位（模式词 / 思考词 / 沙箱原词全缩）——footer 重读由等值再选
         // 思考触发。2026-12-07 YOLO 模式对起本段改触发法：坏档位词会话下切档命令**不再落账**——
         // setSessionMode 现值读取先于任何 append（离开 danger 的判定须读 fold 现值）、坏词 fail-loud
@@ -4608,8 +4614,11 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     expect(frame).toContain('conservative / balanced / open'); // 预设名单源 APPROVAL_PRESETS
     expect(frame).toContain('enter 选定');
     expect(frame).toContain('esc 返回');
+    expect(io.output.slice(mark)).not.toContain('\x1b[?1049h'); // 贴底设置面板零 1049
+    const closeMark = io.output.length;
     io.send('q');
-    await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+    await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
+    expect(io.output.slice(closeMark)).not.toContain(ALT_LEAVE);
     io.send('\x04');
     expect(await entry).toBe(0);
   });
@@ -4715,8 +4724,10 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       io.send('/permissions\r');
       await until(() => squash(io.output.slice(mark)).includes('审批策略：ask|on-request|auto-approve|never（当前）')); // 值域四值
       expect(squash(io.output.slice(mark))).toContain('来源：本会话内切换');
+      const closeMark = io.output.length;
       io.send('q');
-      await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+      await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
+      expect(io.output.slice(mark)).not.toContain(ALT_LEAVE);
       io.send('\x04');
       expect(await entry).toBe(0);
     } finally {
@@ -4750,8 +4761,10 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       // R149：弹层维持三行结构——无「替我批准」自动审核行
       expect(frame).not.toContain('替我批准');
       expect(frame.toLowerCase()).not.toContain('approve for me');
+      const closeMark = io.output.length;
       io.send('q');
-      await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+      await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
+      expect(io.output.slice(mark)).not.toContain(ALT_LEAVE);
       io.send('\x04');
       expect(await entry).toBe(0);
     } finally {
@@ -5022,8 +5035,10 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     ); // 值域四值
     const frame = stripAnsi(io.output.slice(mark));
     expect(frame).toContain('来源：settings.json（保存的默认值）');
+    const closeMark = io.output.length;
     io.send('q');
-    await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+    await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
+    expect(io.output.slice(mark)).not.toContain(ALT_LEAVE);
     io.send('\x04');
     expect(await entry).toBe(0);
   });
@@ -5363,7 +5378,6 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       // 选 danger 行（End → danger → enter）：进 danger 的弹层路同样经 R03 闸前读——读失败即不开闸、不切档
       io.send('\x1b[4~');
       io.send('\r');
-      await waitAltLeaveCount(io, mark, 1); // 选层收屏
       await until(
         () =>
           squash(io.output.slice(mark)).includes(squash('审批策略读取失败：')) ||
@@ -5374,9 +5388,8 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       const frame = squash(io.output.slice(mark));
       expect(frame).toContain(squash(`${errorMark} 审批策略读取失败：APPROVAL_POLICY_INVALID：`)); // error 级标
       expect(io.output.slice(mark)).not.toContain(CONFIRM_TITLE); // R03 闸不开
-      // 选层自身进过一次副屏；出屏之后零新进入序（R03 闸不开——不因选层收屏后的重绘误判）
-      const afterLeave = io.output.slice(mark).split(ALT_LEAVE).slice(1).join(ALT_LEAVE);
-      expect(afterLeave).not.toContain('\x1b[?1049h');
+      // /permissions 贴底面板零 1049，且 R03 闸未开——全程零 1049h
+      expect(io.output.slice(mark)).not.toContain('\x1b[?1049h');
       expect(eventsOf('sandbox/mode')).toHaveLength(modeCount); // 档位事件数不变
       io.send('\x04');
       expect(await entry).toBe(0);
@@ -5656,8 +5669,10 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     io.send('/sandbox\r'); // 别名键入即生效——同一统一弹层
     await until(() => stripAnsi(io.output.slice(mark)).includes(PICKER_TITLE));
     expect(io.output.slice(mark)).not.toContain('◆ 沙箱 · 3 级'); // 旧计数头退场
+    const closeAliasMark = io.output.length;
     io.send('q');
-    await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+    await until(() => stripAnsi(io.output.slice(closeAliasMark)).includes('› 输入消息…'));
+    expect(io.output.slice(mark)).not.toContain(ALT_LEAVE);
     mark = io.output.length;
     io.send('/sandbox read-only\r'); // 别名带参随主名条目走内联位
     await until(() => stripAnsi(io.output.slice(mark)).includes(sandboxModeReceipt('read-only')));
@@ -5714,8 +5729,10 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     io.send('/permissions\r');
     await until(() => stripAnsi(io.output.slice(mark)).includes(PICKER_TITLE)); // 忙态照常开
     expect(io.output.slice(mark)).not.toContain('在任务进行中不可用');
+    const closeMark = io.output.length;
     io.send('q');
-    await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+    await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
+    expect(io.output.slice(mark)).not.toContain(ALT_LEAVE);
     releaseFirst(); // 首 run 放行 → run 收场
     io.send('\x04');
     expect(await entry).toBe(0);
@@ -7517,20 +7534,25 @@ describe('B8 宿主装配：/theme 主名与 /themes 隐藏别名 + /model s 仅
     io.send('\x03');
     await until(() => !stripAnsi(io.output.slice(-60)).includes('/them'));
 
-    // ③ 键入 /theme 打开选择器（标题「选择主题」）
+    // ③ 键入 /theme 打开选择器（标题「选择主题」，贴底设置面板零 1049）
     io.output = '';
     io.send('/theme\r');
     await until(() => stripAnsi(io.output).includes('选择主题'));
     expect(stripAnsi(io.output)).toContain('输入以筛选主题');
+    expect(io.output).not.toContain('\x1b[?1049h');
+    let closeMark = io.output.length;
     io.send('\x1b');
-    await until(() => io.output.includes('\x1b[?1049l'));
+    await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
+    expect(io.output).not.toContain('\x1b[?1049l');
 
-    // ④ 键入隐藏别名 /themes 同样打开选择器
+    // ④ 键入隐藏别名 /themes 同样打开选择器（贴底设置面板零 1049）
     io.output = '';
     io.send('/themes\r');
     await until(() => stripAnsi(io.output).includes('选择主题'));
+    closeMark = io.output.length;
     io.send('\x1b');
-    await until(() => io.output.includes('\x1b[?1049l'));
+    await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
+    expect(io.output).not.toContain('\x1b[?1049');
 
     io.send('\x04');
     expect(await entry).toBe(0);
@@ -8935,12 +8957,12 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       await until(() => io.output.includes(TUI_FOOTER_READY));
       expect(screenModelCapture.value).toBeUndefined(); // 当前运行态 = inline
 
-      // 首次打开：1049 进屏 + 标题 + scrollback (current) + 脚注
+      // 首次打开：贴底设置面板（零 1049）+ 标题 + scrollback (current) + 脚注
       let mark = io.output.length;
       io.send('/tui\r');
       await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
       const open1 = io.output.slice(mark);
-      expect(open1).toContain('\x1b[?1049h');
+      expect(open1).not.toContain('\x1b[?1049h');
       const plain1 = stripAnsi(open1);
       expect(plain1).toContain('scrollback (current)');
       expect(plain1).not.toContain('fullscreen (current)');
@@ -8956,15 +8978,13 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
           .fullscreenTranscript,
       ).toBeUndefined();
 
-      // Enter 确认：1049 收屏 + 单键增量写盘保留他键 + info 回执 + 不改当前运行态
+      // Enter 确认：收贴底面板（零 1049 / 零 3J）+ 单键增量写盘保留他键 + info 回执 + 不改当前运行态
       notifyCapture.calls.length = 0;
       const enterMark = io.output.length;
       io.send('\r');
-      await until(
-        () =>
-          io.output.slice(enterMark).includes('\x1b[?1049l') &&
-          squash(io.output.slice(enterMark)).includes(squash(formatTuiModeSavedReceipt(true))),
-      );
+      await until(() => squash(io.output.slice(enterMark)).includes(squash(formatTuiModeSavedReceipt(true))));
+      expect(io.output.slice(enterMark)).not.toContain('\x1b[?1049l');
+      expect(io.output.slice(enterMark)).not.toContain('\x1b[3J');
       expect(notifyCapture.calls).toContainEqual({
         message: formatTuiModeSavedReceipt(true),
         level: 'info',
@@ -8976,12 +8996,12 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       });
       expect(screenModelCapture.value).toBeUndefined(); // 当前运行态不变
 
-      // 重开观测位翻 fullscreen (current)（仍走 inline 1049 往返——运行态未切）
+      // 重开观测位翻 fullscreen (current)（贴底设置面板零 1049——运行态未切）
       mark = io.output.length;
       io.send('/tui\r');
       await until(() => stripAnsi(io.output.slice(mark)).includes('fullscreen (current)'));
       const open2 = io.output.slice(mark);
-      expect(open2).toContain('\x1b[?1049h');
+      expect(open2).not.toContain('\x1b[?1049h');
       expect(stripAnsi(open2)).not.toContain('scrollback (current)');
 
       // 上移选回 scrollback 并确认：写盘翻 false + 回执
@@ -8989,11 +9009,8 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       const enterMark2 = io.output.length;
       io.send('\x1b[A');
       io.send('\r');
-      await until(
-        () =>
-          io.output.slice(enterMark2).includes('\x1b[?1049l') &&
-          squash(io.output.slice(enterMark2)).includes(squash(formatTuiModeSavedReceipt(false))),
-      );
+      await until(() => squash(io.output.slice(enterMark2)).includes(squash(formatTuiModeSavedReceipt(false))));
+      expect(io.output.slice(enterMark2)).not.toContain('\x1b[?1049l');
       expect(notifyCapture.calls).toContainEqual({
         message: formatTuiModeSavedReceipt(false),
         level: 'info',
@@ -9028,15 +9045,12 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       await until(() => stripAnsi(io.output.slice(mark)).includes('fullscreen (current)'));
       const plain = stripAnsi(io.output.slice(mark));
       expect(plain).not.toContain('scrollback (current)');
-      expect(io.output.slice(mark)).toContain('\x1b[?1049h');
+      expect(io.output.slice(mark)).not.toContain('\x1b[?1049h');
       // 选同项（Enter 确认当前项）照写盘照回执——等值再选不短路（紧凑单行覆写为 2 空格缩进 + 尾换行规范形）
       const closeMark = io.output.length;
       io.send('\r');
-      await until(
-        () =>
-          io.output.slice(closeMark).includes('\x1b[?1049l') &&
-          squash(io.output.slice(closeMark)).includes(squash(formatTuiModeSavedReceipt(true))),
-      );
+      await until(() => squash(io.output.slice(closeMark)).includes(squash(formatTuiModeSavedReceipt(true))));
+      expect(io.output.slice(closeMark)).not.toContain('\x1b[?1049l');
       expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe(
         `${JSON.stringify({ fullscreenTranscript: true }, null, 2)}\n`,
       );
@@ -9064,15 +9078,12 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       io.send('/tui\r');
       await until(() => stripAnsi(io.output.slice(mark)).includes('fullscreen (current)'));
       expect(stripAnsi(io.output.slice(mark))).not.toContain('scrollback (current)');
-      expect(io.output.slice(mark)).toContain('\x1b[?1049h');
+      expect(io.output.slice(mark)).not.toContain('\x1b[?1049h');
       const closeMark = io.output.length;
       io.send('\x1b[A'); // ↑ → scrollback
       io.send('\r');
-      await until(
-        () =>
-          io.output.slice(closeMark).includes('\x1b[?1049l') &&
-          squash(io.output.slice(closeMark)).includes(squash(formatTuiModeSavedReceipt(false))),
-      );
+      await until(() => squash(io.output.slice(closeMark)).includes(squash(formatTuiModeSavedReceipt(false))));
+      expect(io.output.slice(closeMark)).not.toContain('\x1b[?1049l');
       expect(JSON.parse(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8'))).toEqual({
         theme: 'dark',
         fullscreenTranscript: false,
@@ -9141,8 +9152,9 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
         expect(stripAnsi(io.output.slice(mark))).toContain('fullscreen (current)');
         expect(stripAnsi(io.output.slice(mark))).not.toContain('scrollback (current)');
+        let closeMark = io.output.length;
         io.send('q');
-        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+        await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
 
         // 再次外部改回 false → 重开即标 scrollback (current)
         writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: false }));
@@ -9151,8 +9163,9 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
         expect(stripAnsi(io.output.slice(mark))).toContain('scrollback (current)');
         expect(stripAnsi(io.output.slice(mark))).not.toContain('fullscreen (current)');
+        closeMark = io.output.length;
         io.send('q');
-        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+        await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
 
         io.send('\x04');
         expect(await entry).toBe(0);
@@ -9174,8 +9187,9 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         io.send('/tui\r');
         await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
         expect(stripAnsi(io.output.slice(mark))).toContain('scrollback (current)');
+        let closeMark = io.output.length;
         io.send('q');
-        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+        await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
 
         // 外部修好为 fullscreenTranscript: true → 重开即标 fullscreen (current)
         writeFileSync(join(dataDir, SETTINGS_BASENAME), JSON.stringify({ fullscreenTranscript: true }));
@@ -9184,8 +9198,9 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
         expect(stripAnsi(io.output.slice(mark))).toContain('fullscreen (current)');
         expect(stripAnsi(io.output.slice(mark))).not.toContain('scrollback (current)');
+        closeMark = io.output.length;
         io.send('q');
-        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+        await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
 
         // 再次损坏 → 不健康时保守沿用原观测位 fullscreen (current)
         writeFileSync(join(dataDir, SETTINGS_BASENAME), '{ corrupted again');
@@ -9193,8 +9208,9 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         io.send('/tui\r');
         await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
         expect(stripAnsi(io.output.slice(mark))).toContain('fullscreen (current)');
+        closeMark = io.output.length;
         io.send('q');
-        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+        await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
 
         io.send('\x04');
         expect(await entry).toBe(0);
@@ -9226,9 +9242,10 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       io.send('\r');
       await until(
         () =>
-          io.output.slice(closeMark).includes('\x1b[?1049l') &&
+          stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…') &&
           notifyCapture.calls.some((c) => c.message.includes('settings.json 写入失败')),
       );
+      expect(io.output.slice(closeMark)).not.toContain('\x1b[?1049l');
       expect(notifyCapture.calls).toContainEqual({
         message: 'settings.json 写入失败（临时文件被占用）——TUI 模式未保存',
         level: 'error',
@@ -9247,8 +9264,9 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
       expect(stripAnsi(io.output.slice(mark))).toContain('scrollback (current)');
       expect(stripAnsi(io.output.slice(mark))).not.toContain('fullscreen (current)');
+      const closeReopenMark = io.output.length;
       io.send('q');
-      await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+      await until(() => stripAnsi(io.output.slice(closeReopenMark)).includes('› 输入消息…'));
 
       io.send('\x04');
       expect(await entry).toBe(0);
@@ -9264,13 +9282,13 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
     }
   });
 
-  it('【修前红·cr2 MINOR-2 续】坏文件提示单源、按承载模式单落位——inline 只在选择器帧内（零 notify、收层后主屏无该行）；owned 只发转录区 warn（恰 1 条、选择器帧不带提示）；修好后零提示零 notify；:memory: 零提示', async () => {
+  it('坏文件提示双模式统一走面板帧内提示（inline 与 owned 均在标题下可见、零 notify warn；修好后零提示；:memory: 零提示）', async () => {
     const NOTICE = 'settings.json 格式异常——当前标注可能已过期，本次选定不会保存（修复该文件后重试）';
     // notify 行形（「{级标符号} {正文}」——符号取 NOTIFY_SYMBOLS 表单源；去空白比对防折行断字）
     const warnSymbol = notifySymbolOf('warn');
     const warnLine = squash(`${warnSymbol} ${NOTICE}`);
 
-    // ① inline（1049 副屏承载）：提示只落选择器帧内——不发 notify（发了也要收层后才补吐，徒留一行）
+    // ① inline（贴底设置面板）：提示只落选择器帧内——零 notify、零 1049
     {
       const dataDir = rigDir('b10-cmd-unhealthy-data-');
       writeFileSync(join(dataDir, SETTINGS_BASENAME), '{ broken at boot');
@@ -9284,6 +9302,7 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
         expect(notifyCapture.calls.filter((c) => c.level === 'warn')).toEqual([]); // inline 零 notify
         const openText = io.output.slice(mark);
+        expect(openText).not.toContain('\x1b[?1049h');
         const openSquashed = squash(openText);
         // 恰一处可见（载体唯一）：提示只以选择器帧内形出现——每一次出现都不带 notify 级标前缀
         expect(openSquashed).toContain(squash(NOTICE));
@@ -9299,10 +9318,10 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         ); // 提示在标题下
         expect(stripAnsi(openText)).toContain('scrollback (current)'); // 观测位保守沿用
         expect(stripAnsi(openText)).toContain('重启后生效；启动旗标仍优先'); // 规范脚注位不被挤占
-        // 取消零写盘；收层后主屏复起帧落定，其上无该提示行（无 notify 即无补吐）
+        // 取消零写盘；收层后主屏无该提示行（无 notify 即无滞留）
         const closeMark = io.output.length;
         io.send('q');
-        await until(() => squash(io.output.slice(closeMark)).includes(squash(TUI_FOOTER_READY))); // 主屏 footer 复在场
+        await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
         await tick();
         await tick();
         expect(squash(io.output.slice(closeMark))).not.toContain(squash(NOTICE));
@@ -9317,8 +9336,9 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         await until(() => stripAnsi(io.output.slice(mark)).includes('fullscreen (current)'));
         expect(notifyCapture.calls.filter((c) => c.level === 'warn')).toEqual([]);
         expect(squash(io.output.slice(mark))).not.toContain(squash(NOTICE));
+        const closeMark2 = io.output.length;
         io.send('q');
-        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+        await until(() => stripAnsi(io.output.slice(closeMark2)).includes('› 输入消息…'));
 
         io.send('\x04');
         expect(await entry).toBe(0);
@@ -9328,7 +9348,7 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       }
     }
 
-    // ③ owned（底部区承载）：提示只发转录区 notify warn——恰 1 条，落在选择器标题之前；选择器帧不带提示
+    // ③ owned（贴底设置面板——2026-12-13 附带收口）：同走面板帧内提示（标题下）、零 notify warn
     {
       const dataDir = rigDir('b10-cmd-unhealthy-owned-data-');
       writeFileSync(join(dataDir, SETTINGS_BASENAME), '{ broken owned');
@@ -9345,20 +9365,13 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         const mark = io.output.length;
         io.send('/tui\r');
         await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
-        expect(notifyCapture.calls.filter((c) => c.level === 'warn')).toEqual([{ message: NOTICE, level: 'warn' }]); // 恰 1 条
+        expect(notifyCapture.calls.filter((c) => c.level === 'warn')).toEqual([]); // 不再分叉发往转录区 warn
         const frame = squash(io.output.slice(mark));
-        const warnAt = frame.indexOf(warnLine);
         const titleAt = frame.indexOf(squash('下次启动的 TUI 模式'));
-        expect(warnAt).toBeGreaterThanOrEqual(0);
-        expect(titleAt).toBeGreaterThan(warnAt); // warn 行先于选择器标题落屏
-        // 恰一处可见（载体唯一）：提示的每一次出现都是 notify 行（带级标前缀）——选择器帧不带提示
-        expect(frame).toContain(warnLine);
-        expect(
-          frame
-            .split(squash(NOTICE))
-            .slice(0, -1)
-            .every((prefix) => prefix.endsWith(warnSymbol)),
-        ).toBe(true);
+        const noticeAt = frame.indexOf(squash(NOTICE));
+        expect(titleAt).toBeGreaterThanOrEqual(0);
+        expect(noticeAt).toBeGreaterThan(titleAt); // 帧内标题下可见
+        expect(frame).not.toContain(warnLine);
         expect(io.output.slice(mark)).not.toContain('\x1b[?1049h'); // owned 底部区承载
         io.send('q');
         await tick();
@@ -9397,8 +9410,9 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
         expect(notifyCapture.calls.filter((c) => c.level === 'warn')).toEqual([]);
         expect(squash(io.output.slice(mark))).not.toContain(squash(NOTICE));
+        const closeMemMark = io.output.length;
         io.send('q');
-        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+        await until(() => stripAnsi(io.output.slice(closeMemMark)).includes('› 输入消息…'));
         io.send('\x04');
         expect(await entry).toBe(0);
       } finally {
@@ -9423,18 +9437,19 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         io.send('\x1b[B'); // 移到 fullscreen 后取消，确证未落盘
         const closeMark = io.output.length;
         io.send(cancelKey);
-        await until(() => io.output.slice(closeMark).includes('\x1b[?1049l'));
+        await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
+        expect(io.output.slice(closeMark)).not.toContain('\x1b[?1049l');
         expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe(rawSettings);
         expect(notifyCapture.calls.filter((c) => c.message.includes('已保存 TUI 模式'))).toEqual([]);
       }
-      // ctrl+d 收层并优雅退出（零写盘、退出码 0）
+      // ctrl+d 收层并优雅退出（零写盘、零 1049l、退出码 0）
       const mark = io.output.length;
       io.send('/tui\r');
       await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
       io.send('\x1b[B');
       io.send('\x04');
       expect(await entry).toBe(0);
-      expect(io.output.slice(mark)).toContain('\x1b[?1049l');
+      expect(io.output.slice(mark)).not.toContain('\x1b[?1049l');
       expect(readFileSync(join(dataDir, SETTINGS_BASENAME), 'utf8')).toBe(rawSettings);
     } finally {
       io.send('\x04');
@@ -9459,9 +9474,10 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         io.send('\r');
         await until(
           () =>
-            io.output.slice(closeMark).includes('\x1b[?1049l') &&
+            stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…') &&
             notifyCapture.calls.some((c) => c.message.includes('TUI 模式未保存')),
         );
+        expect(io.output.slice(closeMark)).not.toContain('\x1b[?1049l');
         expect(notifyCapture.calls).toContainEqual({
           message: expect.stringContaining('settings.json 格式异常期间拒绝写入'),
           level: 'error',
@@ -9472,8 +9488,9 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         io.send('/tui\r');
         await until(() => stripAnsi(io.output.slice(mark)).includes('scrollback (current)'));
         expect(stripAnsi(io.output.slice(mark))).not.toContain('fullscreen (current)');
+        const closeReopen = io.output.length;
         io.send('q');
-        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+        await until(() => stripAnsi(io.output.slice(closeReopen)).includes('› 输入消息…'));
 
         // 占用中调用 /tui（inline + 坏文件）：选择器拒开——提示随开窗落位，故只有占用降级回执恰 1 条 warn
         mark = io.output.length;
@@ -9524,9 +9541,10 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         io.send('\r');
         await until(
           () =>
-            io.output.slice(closeMark).includes('\x1b[?1049l') &&
+            stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…') &&
             notifyCapture.calls.some((c) => c.message.includes('无数据目录')),
         );
+        expect(io.output.slice(closeMark)).not.toContain('\x1b[?1049l');
         expect(notifyCapture.calls).toContainEqual({
           message: expect.stringContaining('无数据目录'),
           level: 'warn',
@@ -9535,8 +9553,9 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
         mark = io.output.length;
         io.send('/tui\r');
         await until(() => stripAnsi(io.output.slice(mark)).includes('scrollback (current)'));
+        const closeMem2 = io.output.length;
         io.send('q');
-        await until(() => io.output.slice(mark).includes('\x1b[?1049l'));
+        await until(() => stripAnsi(io.output.slice(closeMem2)).includes('› 输入消息…'));
 
         io.send('\x04');
         expect(await entry).toBe(0);
@@ -9600,7 +9619,8 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
       let closeMark = io.output.length;
       io.send('\x03');
-      await until(() => io.output.slice(closeMark).includes('\x1b[?1049l'));
+      await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
+      expect(io.output.slice(closeMark)).not.toContain('\x1b[?1049l');
 
       // 他会话忙态对照：会话 A 起第二轮 run → /new 切到闲置会话 B → /tui 不受他会话忙态阻拦
       const busy2Mark = io.output.length;
@@ -9614,7 +9634,8 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       await until(() => stripAnsi(io.output.slice(mark)).includes('下次启动的 TUI 模式'));
       closeMark = io.output.length;
       io.send('\x03');
-      await until(() => io.output.slice(closeMark).includes('\x1b[?1049l'));
+      await until(() => stripAnsi(io.output.slice(closeMark)).includes('› 输入消息…'));
+      expect(io.output.slice(closeMark)).not.toContain('\x1b[?1049l');
       expect(existsSync(join(dataDir, SETTINGS_BASENAME))).toBe(false);
 
       // 放行他会话 A 的在飞 run 至完结（免 ctrl+d 触发运行中任务退出确认）
@@ -9729,11 +9750,9 @@ describe('宿主写盘 I/O 异常收敛律：TUI 用户动作写盘位一律经�
       expect(() => io.send('\r')).not.toThrow();
       const failure = `主题已切换，但未保存：settings.json 写入失败（${MAPPED}）`;
       await until(
-        () =>
-          io.output.slice(closeMark).includes(ALT_LEAVE) &&
-          squash(io.output.slice(closeMark)).includes(squash(failure)) &&
-          failureCallOf(failure) !== undefined,
+        () => squash(io.output.slice(closeMark)).includes(squash(failure)) && failureCallOf(failure) !== undefined,
       );
+      expect(io.output.slice(closeMark)).not.toContain(ALT_LEAVE);
       expect(notifyCapture.calls).toContainEqual({ message: failure, level: 'error' });
       expectReceiptHygiene(failureCallOf(failure)!.message, dataDir, io.output.slice(closeMark));
       // 本次只有该 error 一条主题回执（成功态零回执不变量——无「已保存」类 info 叠报）
@@ -9747,8 +9766,10 @@ describe('宿主写盘 I/O 异常收敛律：TUI 用户动作写盘位一律经�
       const reopened = squash(io.output.slice(mark));
       expect(reopened).toContain('dark(current)');
       expect(reopened).not.toContain('auto(current)');
+      const closeReopenMark = io.output.length;
       io.send('\x1b');
-      await until(() => io.output.slice(mark).includes(ALT_LEAVE));
+      await until(() => stripAnsi(io.output.slice(closeReopenMark)).includes('› 输入消息…'));
+      expect(io.output.slice(mark)).not.toContain(ALT_LEAVE);
       // 盘上值不翻：theme 键未落
       expect(readHostSettings(dataDir).settings.theme).toBeUndefined();
       // TUI 存活且仍可交互：ctrl+d 空框优雅退出 0

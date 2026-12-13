@@ -17,20 +17,22 @@
  *   `onCopy` 在场时条目挂 `secondaryAction: { key: 'ctrl+y' }`（页脚自动拼 `ctrl+y 复制名`），
  *   经 `ListSelectionView` 原生次要动作在空查询与非空查询两态均直达、不退屏面板驻留；`Immediate`
  *   搜索下不拦截任何裸字符（`q` / `c` 均完整入查询），退出走 `esc` / `ctrl+c`；
- * - **双模式承载**：声明 `presentation(): 'inline'`（owned 入底部区替换 composer、草稿保留；
- *   inline 仍由编排层经 `openFull` + `PickerOverlayHost` 1049 承载）。
+ * - **双模式贴底设置面板**：声明 `presentation(): 'inline'` + `fixedSlot(): 'settings-panel'`
+ *   （双转录模式统一入底部视图栈占编辑器槽位、草稿保留、不切备用屏、不抓鼠标；窄窗描述
+ *   采用 `SelectedBelowWhenNarrow{24}` 落至列表底部说明位，页脚优先级让位保住 `enter` /
+ *   `ctrl+y` / `esc`）。
  */
 import type { CellBuffer, CellStyle, ColorValue, InputEvent, Region, Renderable } from '../../engine/index.js';
 import { DIM_STYLE, ellipsize, stringWidth, truncateToWidth } from '../../engine/index.js';
 import type { HintSegment } from '../keys/hint.js';
 import { highlight, tokenStyle } from '../markdown/highlight/index.js';
 import { ListSelectionView, sideBySideLayoutWidths, type SelectionItem } from '../surface/list-selection-view.js';
-import type { SurfaceView, ViewCompletion, ViewPresentation } from '../surface/types.js';
+import type { SurfaceView, ViewCompletion, ViewFixedSlot, ViewPresentation } from '../surface/types.js';
 import { overlayBoard } from '../theme/custom.js';
 import { builtinPalette, DEFAULT_THEME, resolveTheme, type ResolvedTheme } from '../theme/index.js';
 import type { PartialSemanticPalette } from '../theme/semantic.js';
 import { headStyleOf } from './panel-chrome.js';
-import { handlePickerWheel } from './picker-surface.js';
+import { SETTINGS_PANEL_SLOT } from './picker-surface.js';
 
 /** 主题条目（装配位合成：内置三档 + themes/ 目录文件名） */
 export interface ThemePickEntry {
@@ -115,20 +117,22 @@ const NARROW_DIFF_ROWS: readonly PreviewDiffRow[] = Object.freeze([
 /** 角色样例固定行数（5 行——保留 berry 特色角色样例段） */
 const ROLE_SAMPLE_COUNT = 5;
 
-/** 页脚键位提示（非空表——Immediate 搜索下退出走 esc / ctrl+c，不抢裸 q） */
+/** 页脚键位提示（非空表——Immediate 搜索下退出走 esc / ctrl+c，不抢裸 q；enter / esc 标记 essential） */
 const THEME_FOOTER_HINT: readonly HintSegment[] = Object.freeze([
   { keys: '↑↓', label: '移动' },
-  { keys: 'enter', label: '选定（立即生效并保存）' },
-  { keys: 'esc', label: '返回' },
+  { keys: 'enter', label: '选定（立即生效并保存）', priority: 'essential' },
+  { keys: 'esc', label: '返回', priority: 'essential' },
 ]);
 
 /** 页脚键位提示（空表） */
-const EMPTY_FOOTER_HINT: readonly HintSegment[] = Object.freeze([{ keys: 'esc', label: '返回' }]);
+const EMPTY_FOOTER_HINT: readonly HintSegment[] = Object.freeze([
+  { keys: 'esc', label: '返回', priority: 'essential' },
+]);
 
-/** 复制名次要动作定义（R169 / 07 篇 L295 2026-12-04 落码注：ctrl+y 在 Immediate 搜索两态均直达） */
+/** 复制名次要动作定义（R169 / 07 篇 L295 2026-12-04 落码注：ctrl+y 在 Immediate 搜索两态均直达；窄窗先保住） */
 const COPY_NAME_ACTION = Object.freeze({
   key: 'ctrl+y',
-  hint: Object.freeze([{ keys: 'ctrl+y', label: '复制名' }]),
+  hint: Object.freeze([{ keys: 'ctrl+y', label: '复制名', priority: 'essential' as const }]),
 });
 
 /** 内置主题名集 */
@@ -454,7 +458,8 @@ export class ThemePicker implements SurfaceView {
       searchMode: 'immediate',
       searchPlaceholder: '输入以筛选主题',
       autoNumberShortcuts: false,
-      descriptionLayout: { hideWhenNarrow: 24 },
+      hideNumberingOverNine: true,
+      descriptionLayout: { selectedBelowWhenNarrow: 24 },
       sideContent: options.entries.length > 0 ? this.widePreview : undefined,
       sideContentWidth: 'half',
       sideContentMinWidth: WIDE_PREVIEW_MIN_WIDTH,
@@ -490,6 +495,10 @@ export class ThemePicker implements SurfaceView {
     return 'inline';
   }
 
+  fixedSlot(): ViewFixedSlot {
+    return SETTINGS_PANEL_SLOT;
+  }
+
   completion(): ViewCompletion {
     return this.completionOverride ?? this.list.completion();
   }
@@ -511,7 +520,10 @@ export class ThemePicker implements SurfaceView {
     const sideHeight = this.widePreview.measure();
     if (sideHeight === 0) return base;
     const insetRows = this.hasPanelSurface ? 2 : 0;
-    const footerRows = 1;
+    // 页脚两位按同宽实算（2026-12-13 冷读第 1 轮清偿）：`SelectedBelowWhenNarrow{24}` 命中时
+    // 所选条目描述落底部说明位、与键位提示行上下叠放——页脚 ≥ 2 行；修前硬编码 1 行致量高
+    // 少算，侧栏共享内容区被扣掉说明行、角色样例 5 行因余高不足整块丢弃留死白
+    const footerRows = this.list.measureFooterRows(width);
     const sideWanted = insetRows + footerRows + sideHeight;
     const wanted = Math.max(base, sideWanted);
     return this.maxHeight === null ? wanted : Math.min(this.maxHeight, wanted);
@@ -528,9 +540,6 @@ export class ThemePicker implements SurfaceView {
 
   handleEvent(event: InputEvent): boolean {
     if (this.exited || this.completion() !== 'active') return true;
-    if (event.kind === 'mouse') {
-      return handlePickerWheel(this.list, event);
-    }
     return this.list.handleEvent(event);
   }
 

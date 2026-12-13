@@ -70,6 +70,7 @@ import {
   SAVE_CURSOR,
   setScrollRegion,
   SGR_RESET,
+  terminalWrapTailRow,
   cup,
 } from './ansi-rows.js';
 import {
@@ -115,6 +116,17 @@ export interface MainScreenOptions {
   readonly fixedHeight: number;
 }
 
+/** `setFixed` 固定区几何选项 */
+export interface SetFixedOptions {
+  /**
+   * 是否让出转录与固定区之间的 1 行间隔（2026-12-13 冷读第 2 轮清偿）：
+   * 贴底设置面板在场时由 `InlineDriver` 传 `true`，与全屏转录 `OwnedRoot`
+   * （`!hasBottomView && rowsAbove > 1`）同律，确保面板占满外硬帽 `rows − 1` 时
+   * 转录区仍保底 ≥ 1 行可见正文且滚动区不与间隔行重合。
+   */
+  readonly suppressGap?: boolean;
+}
+
 /** 缺省几何（真值以 io.size() 为准——resize 路装配调 handleResize） */
 const DEFAULT_COLUMNS = 80;
 const DEFAULT_ROWS = 24;
@@ -126,6 +138,11 @@ const DEFAULT_ROWS = 24;
  * DECSTBM bottom = rows−fixedHeight−间隔、余行清除上界 = fixedTop−间隔−1；
  * 间隔行不入滚动区不被写出（writeLine 区底触滚护住）恒素空——固定区增高时
  * 旧滚动区底行可能携流式槽残片落入，setFixed 增高支显式擦除（R133 落码细则）。
+ *
+ * 例外（2026-12-13 冷读第 2 轮清偿——07 篇 L220 ①「保转录区至少 1 行」与间隔行让路
+ * 条款）：贴底设置面板在场时经 `setFixed(grid, { suppressGap: true })` 让出间隔行——
+ * 与全屏转录 `OwnedRoot`（bottom view 在场不留 composer 间隔）同形；面板占满外硬帽
+ * `rows − 1` 时转录区恰 1 行（单行正文区——写行走延后滚转，见 `row0Committed`）。
  */
 const TRANSCRIPT_FIXED_GAP = 1;
 
@@ -167,6 +184,31 @@ export class MainScreen {
    * durableEndRow。与 frozenSlotLines 同置零同让位。
    */
   private frozenHeights: number[] = [];
+  /**
+   * 固定区是否声明让出间隔行（贴底设置面板在场时为 `true`——对齐 `OwnedRoot`
+   * `!hasBottomView` 不留 composer 间隔的同律；2026-12-13 冷读第 2 轮清偿）。
+   */
+  private suppressGap = false;
+  /**
+   * 单行正文区（间隔让出后滚动区恰 1 行）row 0 是否驻留一条**已定稿行**（durable /
+   * 瞬时 / 冻结槽行——尚未推入 scrollback）：主流终端（tmux 3.7c / xterm 族实测）不认
+   * DECSTBM `1;1r` 单行滚动区，故该态改走「延后滚转」——行写出不带尾随 LF 驻留 row 0
+   * 可见，下一行写入前经全屏滚转（`scrollSingleRow`）把驻留行推入 scrollback。
+   * 可变槽尾窗行与空态引导行不置位（原位重写、不进 scrollback——防残卷）。
+   */
+  private row0Committed = false;
+  /**
+   * 最近直写已定稿屏幕行环（收层非清屏回填的数据源——按真实落屏序记录 durable /
+   * 瞬时 / 冻结槽行的消毒后整行与物理高）：贴底设置面板收层时终端无法把已推入
+   * scrollback 的行拉回屏上，故由本环重写末段；列宽变化先清环（折行产物随宽失效），
+   * 超 2×帽裁旧（内存上限语义）。`repaint` 权威重建（连 scrollback 清空）即清环。
+   */
+  private durableRing: { readonly text: string; readonly physical: number }[] = [];
+  private durableRingColumns = DEFAULT_COLUMNS;
+  /** 本次 `suppressGap` 生命周期内是否发生过向 scrollback 推滚（收层非清屏回填判据——零推滚即零回填零重复） */
+  private pushedDuringSuppressGap = false;
+  /** 回填重放期（`refillTranscript` 内——重写行不重复入环） */
+  private replayingRing = false;
   /** 在场槽代次（null = 无槽——epoch 判据） */
   private slotEpoch: number | null = null;
   /** 本帧槽写出字节数（冻结 + 换装两段合计——字节帽判据观测面） */
@@ -204,6 +246,71 @@ export class MainScreen {
     const size = io.size();
     this.columns = size.columns;
     this.rows = size.rows;
+    this.durableRingColumns = size.columns;
+  }
+
+  /**
+   * 当前有效间隔行数（对齐 `OwnedRoot` `!hasBottomView` 同律——2026-12-13 冷读第 2 轮清偿）：
+   * - `suppressGap` 为真（贴底设置面板在场）→ `0`——面板占满外硬帽 `rows − 1` 时转录区
+   *   仍保底 1 行可见正文，且滚动区不与间隔行重合；
+   * - 其余常态 → `TRANSCRIPT_FIXED_GAP`（1 行素空间隔，既有契约零变）。
+   */
+  private gapRows(suppressGap: boolean = this.suppressGap): number {
+    return suppressGap ? 0 : TRANSCRIPT_FIXED_GAP;
+  }
+
+  /** 滚动区底行（0 基）= `rows − fixedHeight − 间隔 − 1`；`< 0` 表畸形几何无正文行 */
+  private regionBottomOf(fixedHeight: number, suppressGap: boolean): number {
+    return this.rows - fixedHeight - this.gapRows(suppressGap) - 1;
+  }
+
+  /** 当前滚动区底行（0 基） */
+  private regionBottom(): number {
+    return this.regionBottomOf(this.fixedHeight, this.suppressGap);
+  }
+
+  /**
+   * 单行正文区判定（间隔让出 ∧ 滚动区恰 1 行）：该态下 DECSTBM `1;1r` 在主流终端不生效
+   * （tmux 3.7c / xterm 族实测均当全屏滚动区），写行须走「延后滚转」路径（见 `row0Committed`）。
+   */
+  private isSingleRow(): boolean {
+    return this.suppressGap && this.regionBottom() === 0;
+  }
+
+  /** 将已消毒整行记入回填环（回放期不记；列宽变化先清环；超 2×帽裁旧防内存增长） */
+  private pushDurableRing(clean: string, physical: number): void {
+    if (this.durableRingColumns !== this.columns) {
+      this.durableRing = [];
+      this.durableRingColumns = this.columns;
+    }
+    this.durableRing.push({ text: clean, physical });
+    const cap = Math.max(4 * this.rows, 256);
+    if (this.durableRing.length > cap * 2) {
+      this.durableRing = this.durableRing.slice(this.durableRing.length - cap);
+    }
+  }
+
+  /** 稳定面收缩让位回缩时自环尾弹出回换装重写域的冻结行（与 `frozenSlotLines` 回缩同量） */
+  private popDurableRing(count: number): void {
+    if (count <= 0) return;
+    this.durableRing = this.durableRing.slice(0, Math.max(0, this.durableRing.length - count));
+  }
+
+  /**
+   * 单行正文区把 row 0 驻留行送入 scrollback 的全屏滚转步（终端无关兜底——对标 Codex
+   * `ScrollbackStrategy::FullScreen` 思路）：先自 row 1 起 `ED 0` 擦净固定区行（禁自 row 0
+   * 起擦——tmux 会把整屏归档进 history），再复位滚动区 `\x1b[r`（单行区内的 CRLF 不滚），
+   * 屏底 `CR+LF` 整屏上卷 1 行（row 0 → scrollback）；固定区随之上移 1 行——差分基准同步
+   * 失效（`prevFixed = null`），帧尾 `redrawFixed()` 在同一 DEC 2026 帧内全量重画复位
+   * （零闪烁、面板不残不丢行）。
+   */
+  private scrollSingleRow(): void {
+    if (this.rows > 1) this.emit(cup(1, 0) + SGR_RESET + '\x1b[J');
+    this.emit('\x1b[r' + cup(this.rows - 1, 0) + CR + LF);
+    this.prevFixed = null;
+    this.cursorRow = this.rows - 1;
+    this.cursorCol = 0;
+    if (this.suppressGap) this.pushedDuringSuppressGap = true;
   }
 
   /** 几何观测（装配层 resize 编舞消费） */
@@ -253,6 +360,10 @@ export class MainScreen {
   start(): void {
     this.withFrame(() => {
       this.invalidateCursorState();
+      this.durableRing = [];
+      this.durableRingColumns = this.columns;
+      this.row0Committed = false;
+      this.pushedDuringSuppressGap = false;
       this.emit(CLEAR_SCREEN);
       this.cursorCol = -1;
       this.applyScrollRegion();
@@ -285,7 +396,7 @@ export class MainScreen {
     // 空态引导占位行并账（07 §4.1 空转写态注——guideRows 与槽行数同尺取大：
     // 引导尾行也是「上次呈现的物理末行」，漏并即首块/槽到达后引导尾行残屏）
     const prevBottomRow = Math.min(
-      this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1,
+      this.regionBottom(),
       this.durableEndRow + Math.max(this.slotLineCount, this.guideRows) - 1,
     );
     // E'. 空态引导稳态短路（07 §4.1 空转写态注）：零块无槽且引导已按当前行集
@@ -394,6 +505,8 @@ export class MainScreen {
         // 让位行回抬量按其物理高（R32——冻结行可占多物理行；非越宽行高恒 1 与旧算全等）
         const giveBack = this.frozenHeights.slice(stableNow).reduce((sum, h) => sum + h, 0);
         this.durableEndRow = Math.max(0, this.durableEndRow - giveBack);
+        // 让位行回换装重写域 = 不再是已定稿屏幕行——自回填环尾同步弹出（防收层回填重写残卷）
+        this.popDurableRing(this.frozenSlotLines - stableNow);
         this.frozenSlotLines = stableNow;
         this.frozenHeights = this.frozenHeights.slice(0, stableNow);
       }
@@ -416,7 +529,7 @@ export class MainScreen {
         Number.POSITIVE_INFINITY,
       );
       slotTotalPhysical = frozenBand.totalPhysical;
-      const regionBottom = this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1;
+      const regionBottom = this.regionBottom();
       const capacity = regionBottom - this.durableEndRow + 1;
       // 溢出判据按物理行（R32）：未冻段物理高 = 槽总物理高 − Σ已冻行物理高
       const frozenPhysical = this.frozenHeights.reduce((sum, h) => sum + h, 0);
@@ -465,9 +578,14 @@ export class MainScreen {
       tailCacheHit = hit;
       if (!hit) {
         this.gotoRow(this.durableEndRow); // 未命中——光标归 durable 末（槽尾段落笔位）
+        // 可变尾窗行标记 untracked：单行正文区原位重写不触发滚转（防每帧把陈尾窗行推入
+        // scrollback 的残卷形）、不记回填环（收层回填只重写已定稿行，尾窗由随后的 present 重画）
         for (let i = 0; i < tailLines.length; i++) {
           const isLast = i === tailLines.length - 1;
-          const omitted = this.writeSlotLine(tailLines[i]!, isLast ? { noTrailingLf: true } : undefined);
+          const omitted = this.writeSlotLine(
+            tailLines[i]!,
+            isLast ? { noTrailingLf: true, untracked: true } : { untracked: true },
+          );
           if (isLast) tailOmittedLf = omitted;
         }
         this.slotTailCache = {
@@ -493,9 +611,10 @@ export class MainScreen {
     // （此时 cursorRow === regionBottom，跳过不误擦末行）；未省略 LF（回缩 / 槽收口 / 引导撤除）维持 cursorRow。
     // 轨道 C：命中支跳过——尾段逐行全等即无 stale 行（槽行账 / 区底均未变）
     if (!tailCacheHit) {
-      const fixedTop = this.rows - this.fixedHeight;
-      const clearStart = tailOmittedLf ? this.cursorRow + 1 : this.cursorRow;
-      const clearEnd = Math.min(fixedTop - TRANSCRIPT_FIXED_GAP - 1, prevBottomRow);
+      // 单行正文区 row 0 驻留已定稿行时跳过清除（durable 末无法再下移——驻留行待下一行
+      // 写入前经 scrollSingleRow 推入 scrollback，此处 EL 即抹掉尚未归档的正文行）
+      const clearStart = tailOmittedLf || this.row0Committed ? this.cursorRow + 1 : this.cursorRow;
+      const clearEnd = Math.min(this.regionBottom(), prevBottomRow);
       for (let row = clearStart; row <= clearEnd; row++) {
         const move = row > this.cursorRow ? cud(row === clearStart ? row - this.cursorRow : 1) : '';
         this.emit(move + CR + EL_TO_EOL);
@@ -534,7 +653,7 @@ export class MainScreen {
     // 占位后余区不足同缺席（与 setFixed 几何收账守卫同形：durable 末 + 引导行数
     // 超 区底 = 触滚上移头卡漂账）；纯全高判据在头卡多行在场时误放行（当时
     // 5 行框形；现 R29/spec-1 平面形 4 行、danger 档 5 行——几何同理）
-    if (this.durableEndRow + lines.length - 1 > this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1) {
+    if (this.durableEndRow + lines.length - 1 > this.regionBottom()) {
       // 极小终端诚实缺席：截半字形无意义——零画出零占账（guideSig 记当前签
       // 名防稳态帧反复试探重画；行账 0 = 不占清除上界）
       this.guideRows = 0;
@@ -544,9 +663,10 @@ export class MainScreen {
     }
     this.gotoRow(this.durableEndRow);
     // Phase 0 cr1：末行同传 noTrailingLf，使 10 行屏 5 行引导与 14 行屏 4 行头卡 + 5 行引导
-    // 恰落抵 regionBottom 时不触滚顶掉首行、不腐蚀 durableEndRow
+    // 恰落抵 regionBottom 时不触滚顶掉首行、不腐蚀 durableEndRow；引导行不入回填环
+    // （非 durable 内容——首块/槽/瞬时行到达即让位退场，收层回填不得重写）
     for (let i = 0; i < lines.length; i++) {
-      this.writeLine(lines[i]!, i === lines.length - 1 ? { noTrailingLf: true } : undefined);
+      this.writeLine(lines[i]!, i === lines.length - 1 ? { noTrailingLf: true, untracked: true } : { untracked: true });
     }
     this.guideRows = lines.length;
     this.guideSig = lines.join('\n');
@@ -584,16 +704,19 @@ export class MainScreen {
       // 余行清除上界并账空态引导（07 §4.1 空转写态注）：瞬时行占位后引导旧位
       // 行（含未被覆写的尾行）一并 EL 清，随后按新 durable 末重画引导（零块
       // 态引导恒随内容底重定位——瞬时行是过客不入块集，durable 末已推进）；
-      // 上界 = 间隔行之上（间隔行不被写出恒素空）
+      // 上界 = 间隔行之上（间隔行不被写出恒素空）。单行正文区 row 0 驻留刚写入的
+      // 已定稿瞬时行（durable 末无法再下移）——清除域必空，显式跳过防抹掉未归档行
       const clearEnd = Math.min(
-        this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1,
+        this.regionBottom(),
         this.durableEndRow + Math.max(this.slotLineCount, this.guideRows) - 1,
       );
-      for (let row = this.cursorRow; row <= clearEnd; row++) {
-        this.emit((row > this.cursorRow ? cud(1) : '') + CR + EL_TO_EOL);
-        this.cursorCol = -1;
+      if (!this.row0Committed) {
+        for (let row = this.cursorRow; row <= clearEnd; row++) {
+          this.emit((row > this.cursorRow ? cud(1) : '') + CR + EL_TO_EOL);
+          this.cursorCol = -1;
+        }
+        if (clearEnd > this.cursorRow) this.cursorRow = clearEnd; // 行账同步（同 present D 段——引导重归位的相对定位依赖真值）
       }
-      if (clearEnd > this.cursorRow) this.cursorRow = clearEnd; // 行账同步（同 present D 段——引导重归位的相对定位依赖真值）
       if (this.emptyGuide !== null) {
         this.drawEmptyGuide(); // 引导重归位（新 durable 末——签名失配重画）
       } else {
@@ -604,76 +727,199 @@ export class MainScreen {
     });
   }
 
-  /** 固定区网格更新（装配直呼——行级差分；几何变化时滚动区重设 + 差分基准失效） */
-  setFixed(grid: CellGrid): void {
+  /**
+   * 固定区网格更新（装配直呼——行级差分；几何变化时滚动区重设 + 差分基准失效）。
+   * `options.suppressGap` = 让出转录 / 固定区之间的 1 行间隔（贴底设置面板在场——对齐全屏
+   * 转录 `OwnedRoot`「bottom view 在场不留 composer 间隔」同律；兑现 07 篇 L220 ①「面板占满
+   * 外硬帽 `rows − 1` 时保转录区至少 1 行」与间隔行让路条款——2026-12-13 冷读第 2 轮清偿）。
+   *
+   * 开层 / 在场期滚动区收缩沿用 R133 按实际越界量推送（保证 scrollback 严格按序零丢行——
+   * 进入单行正文区时少推 1 行使末行驻留 row 0 可见）；面板收层且本轮确有推送时，由
+   * `refillTranscript` 自回填环把被推入 scrollback 的对话末段非清屏重写回让出的滚动区
+   * （消除收层空洞与头卡消失回归；零推送的短会话不触发回填、零重写零重复）。
+   */
+  setFixed(grid: CellGrid, options?: SetFixedOptions): void {
     this.withFrame(() => {
-      if (grid.rows !== this.fixedHeight) {
-        const oldRegionBottom = this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1;
-        const newRegionBottom = this.rows - grid.rows - TRANSCRIPT_FIXED_GAP - 1;
-        if (grid.rows < this.fixedHeight) {
-          // 收缩残影擦除（fx2-C）：固定区钉屏底，新基行之上的旧行不再被新格
-          // 覆写（差分只写新格行集）——残影滞屏并入新滚动区正文域冒充正文。
-          // 逐行绝对 cup + SGR 复位 + EL 擦除（复位先行——旧行可携配色残留；
-          // EL 禁空格填充同律）。行区间 = [新基行, 旧基行)（0 基、旧首行起）
-          const firstStale = this.rows - this.fixedHeight;
-          const lastStale = this.rows - grid.rows - 1;
-          for (let row = firstStale; row <= lastStale; row++) {
-            this.emit(cup(row, 0) + SGR_RESET + EL_TO_EOL);
-            this.cursorCol = -1;
-          }
-        } else {
-          // 增高支（R133 落码细则——07 §4.1 L219 主屏条 2026-12-05 批注；用户真机报
-          // 「流式输出期间一行显示成两行」的修前形态：本支零写出）。固定区每增高 Δ 行，
-          // 滚动区底部让出 Δ 行——这些行此刻可能带着 durable 正文。处置三步：
-          // ① 按实际越界量推送：推送量 = max(0, durable 末行 − 新区底〔下限 0〕)——
-          //    durable 末行的语义即「下一落笔行必须是区内空行」，故它就是越界判据；
-          //    非满屏恒零推送（正文顶锚定流式下行，按增高量盲推会把顶部正文提前
-          //    推入 scrollback），满屏时恰推被占行数。推送在重设 DECSTBM **之前**、于
-          //    旧滚动区区底写 CR+LF（DECSTBM 区内换行——顶行入 scrollback；不用 CSI S
-          //    ——codex scrollback.rs grow_viewport 同形）；durable 末行随推送量上移到
-          //    新区底（由下方钳位收敛——推送量 = 末行 − 新区底，钳位结果与之等价），
-          //    不钳到已占行（修前硬钳且零推送 = 后块首垫行覆写正文末行的吞行形）。旧区
-          //    不足两行（区底 < 1）时推送量封顶 0——单行史 FullScreen 兜底在本件不可达
-          //    （durableEndRow ≤ 区底由 writeLine / setFixed / retakeGeometry 的钳制
-          //    与 repaint 归零共同维持）
-          const push = Math.max(0, this.durableEndRow - Math.max(0, newRegionBottom));
-          if (push > 0 && oldRegionBottom >= 1) {
-            this.emit(cup(oldRegionBottom, 0));
-            for (let i = 0; i < push; i++) this.emit(CR + LF);
-            this.cursorCol = -1;
-          }
-          // ② 新间隔行显式擦除：推送只保证被占的 durable 行让位——流式槽残片（mutable，
-          //    下一帧重写）可能恰落在间隔行上，而间隔行不在滚动区、不在固定区、不在
-          //    D 段清除域（上界恒在间隔行之上）——间隔行素空不变量须在此主动恢复
+      const suppressGap = options?.suppressGap ?? false;
+      if (grid.rows === this.fixedHeight && suppressGap === this.suppressGap) {
+        this.fixedGrid = grid;
+        this.redrawFixed();
+        return;
+      }
+      const oldFixedHeight = this.fixedHeight;
+      const oldSuppressGap = this.suppressGap;
+      const oldRegionBottom = this.regionBottomOf(oldFixedHeight, oldSuppressGap);
+      const newRegionBottom = this.regionBottomOf(grid.rows, suppressGap);
+      const wasSingleRow = this.isSingleRow();
+      const wasRow0Committed = this.row0Committed;
+      // 进入单行正文区（间隔已让出 ∧ 滚动区恰 1 行）：推送基准减 1 使对话末行驻留 row 0 可见
+      const enteringSingleRow = suppressGap && newRegionBottom === 0 && !wasSingleRow;
+      const committedBefore = this.durableEndRow >= 1;
+      // 新开面板周期起点清推送标志（跨周期不残留）
+      if (suppressGap && !oldSuppressGap) this.pushedDuringSuppressGap = false;
+      // 离开单行正文区且新区底 ≤ 0（2026-12-13 冷读第 3 轮清偿）：原本驻留在 row 0 的已定稿行
+      // 尚未入 scrollback（`wasSingleRow && wasRow0Committed`），而收层恢复 `rows − 1`（`newRegionBottom = -1`，
+      // `gapRow === 0` 将擦除 `row 0`）或 `rows − 2`（`newRegionBottom = 0` 且离开单行态，
+      // `durableEndRow` 将钳至 0 致下笔覆写 `row 0`）高长草稿常规固定区时，须先经 `scrollSingleRow()`
+      // 把驻留行归档入 scrollback，防止永久丢失
+      if (wasSingleRow && wasRow0Committed && (newRegionBottom < 0 || (!suppressGap && newRegionBottom === 0))) {
+        this.scrollSingleRow();
+      }
+
+      if (grid.rows < oldFixedHeight) {
+        // 收缩残影擦除（fx2-C）：固定区钉屏底，新基行之上的旧行不再被新格
+        // 覆写（差分只写新格行集）——残影滞屏并入新滚动区正文域冒充正文。
+        // 逐行绝对 cup + SGR 复位 + EL 擦除（复位先行——旧行可携配色残留；
+        // EL 禁空格填充同律）。行区间 = [新基行, 旧基行)（0 基、旧首行起——含新间隔行）。
+        // 终端缩行后旧固定区高可越过新屏高（面板占满外硬帽 rows − 1 时缩 1 行即触发）：
+        // 区间两端钳入屏内——负行 cup 是废字节（tmux 把 `ESC[0;1H` 当 home 误擦 row 0）
+        const firstStale = Math.max(0, this.rows - oldFixedHeight);
+        const lastStale = Math.min(this.rows - 1, this.rows - grid.rows - 1);
+        for (let row = firstStale; row <= lastStale; row++) {
+          this.emit(cup(row, 0) + SGR_RESET + EL_TO_EOL);
+          this.cursorCol = -1;
+        }
+      } else if (newRegionBottom < oldRegionBottom) {
+        // 增高支（R133 落码细则——07 §4.1 L219 主屏条 2026-12-05 批注；用户真机报
+        // 「流式输出期间一行显示成两行」的修前形态：本支零写出）。滚动区每收缩 Δ 行，
+        // 区底让出的这些行此刻可能带着 durable 正文。处置两步：
+        // ① 按实际越界量推送：推送量 = max(0, durable 末行 − 新区底〔下限 0〕)——
+        //    进入单行正文区时减 1 保留末行驻留 row 0 可见。推送在重设 DECSTBM **之前**、
+        //    于旧滚动区区底写 CR+LF（DECSTBM 区内换行——顶行入 scrollback，严格保历史序）
+        const push = Math.max(0, this.durableEndRow - (enteringSingleRow ? 1 : 0) - Math.max(0, newRegionBottom));
+        if (push > 0 && oldRegionBottom >= 1) {
+          this.emit(cup(oldRegionBottom, 0));
+          for (let i = 0; i < push; i++) this.emit(CR + LF);
+          this.cursorCol = -1;
+          if (suppressGap) this.pushedDuringSuppressGap = true;
+        }
+        // ② 新间隔行显式擦除：间隔行不在滚动区、不在固定区、不在 D 段清除域——
+        //    间隔已让出时无此行
+        if (!suppressGap) {
           const gapRow = this.rows - grid.rows - TRANSCRIPT_FIXED_GAP;
           if (gapRow >= 0) {
             this.emit(cup(gapRow, 0) + SGR_RESET + EL_TO_EOL);
             this.cursorCol = -1;
           }
         }
-        this.fixedHeight = grid.rows;
-        this.applyScrollRegion();
-        this.prevFixed = null; // 高度变化——差分基准失效全量重画
-        this.slotTailCache = null; // 轨道 C：固定区高变——区底迁移、尾窗容量变，C 段缓存失效
-        // durable 末行钳入新区（下限 0——畸形几何〔固定区高 = 行数 − 1〕下新区底为负，
-        // 账不为负：缩回后续写自区顶起笔）。增高支推送后末行恰落到 max(0, 新区底)——
-        // 与钳位结果等价；收缩支与零推送形由本钳位收账
-        this.durableEndRow = Math.max(0, Math.min(this.durableEndRow, newRegionBottom));
-        // 槽行账保留（R133 落码细则④）：在屏槽行仍在原位（收缩）或随推送量上移（增高），
-        // 余行清除上界 = min(新区底, durable 末 + max(槽行数, 引导行数) − 1) 继续覆盖它们
-        // ——修前此处无条件清零，紧随一帧的余行清除够不到旧槽尾（槽回缩后旧折行尾巴滞屏）
-        // 空态引导账随几何重推（Phase 0 cr1 勘正——与 R133 ④ slotLineCount 不清零同律）：
-        // 引导底行越过新区底时仅清空 guideSig（强制下帧 present 重评不短路），严禁清零
-        // guideRows——否则 flush() 先 setFixed 后 present 时 D 段 prevBottomRow 丢失仍在
-        // 滚动区内的上半截引导行，导致引导退场/容不下时旧引导残屏（D 段与 appendTransient
-        // 的 clearEnd 均已按 newRegionBottom 截断，确保安全擦净区内残行）
-        if (this.durableEndRow + this.guideRows - 1 > this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1) {
-          this.guideSig = '';
-        }
+      }
+      this.fixedHeight = grid.rows;
+      this.suppressGap = suppressGap;
+      const stillSingleRow = this.isSingleRow();
+      // 单行驻留位：进入单行区且此前有已定稿行 → true；仍在单行区 → 保持；离开单行区 → false
+      this.row0Committed = enteringSingleRow ? committedBefore : stillSingleRow ? wasRow0Committed : false;
+      this.applyScrollRegion();
+      this.prevFixed = null; // 几何变化——差分基准失效全量重画
+      this.slotTailCache = null; // 轨道 C：固定区几何变化——区底迁移、尾窗容量变，C 段缓存失效
+      // durable 末行收账：离开单行区且 row 0 原驻留已定稿行时，row 0 已占 1 行（下笔落 row 1）；
+      // 其余按新区底钳入（下限 0——畸形几何账不为负）
+      const baseDurable = !stillSingleRow && wasRow0Committed ? Math.max(this.durableEndRow, 1) : this.durableEndRow;
+      this.durableEndRow = Math.max(0, Math.min(baseDurable, newRegionBottom));
+      if (this.durableEndRow + this.guideRows - 1 > newRegionBottom) {
+        this.guideSig = '';
       }
       this.fixedGrid = grid;
+      // 贴底设置面板收层（`suppressGap: true → false`）且本轮在场期确曾向 scrollback 推滚：
+      // 非清屏把对话末段重写回让出的滚动区（零清屏、零清滚动缓冲、消除空洞与头卡消失）；
+      // 零推滚的短会话不触发回填、零重写零重复
+      if (oldSuppressGap && !suppressGap) {
+        const shouldRefill = this.pushedDuringSuppressGap;
+        this.pushedDuringSuppressGap = false;
+        if (shouldRefill) this.refillTranscript();
+      }
       this.redrawFixed();
     });
+  }
+
+  /**
+   * 权威重建前固定区几何预置（2026-12-13 冷读第 3 轮清偿——零写出）：`repaint` / `handleResize`
+   * 的清屏与行集全量重写落在件内当下的 `fixedHeight` / `suppressGap` 几何上；停屏期缩窗
+   * （`retakeGeometry` 只收敛屏高宽）与「同步收层未落帧即挂起」两路会让重建落在陈旧几何上
+   * （面板在场挂起缩窗复起 row 0 被收缩擦除抹空 / 收层后挂起复起 scrollback 凭空多一份尾段）。
+   * 本面只改几何账、**不产出任何字节**：屏高宽重取 + 固定区总高与间隔让出态预置；旧几何的
+   * 固定区网格与差分基准一并失效（重建尾步 `setFixed` 同几何早退支全量重画）；单行驻留位与
+   * 收层回填判据随旧几何作废（驻留行与被遮末段由随后的行集全量重写承载——不走非清屏回填）。
+   * 调用契约：同帧内紧随权威重建（`repaint` / `handleResize`）并以固定区落位收尾——期间
+   * 屏上滚动区与固定区不更新（随即被重建清屏覆盖）。
+   */
+  presetFixedGeometry(fixedHeight: number, suppressGap: boolean): void {
+    const size = this.io.size();
+    this.columns = size.columns;
+    this.rows = size.rows;
+    this.fixedHeight = fixedHeight;
+    this.suppressGap = suppressGap;
+    this.invalidateCursorState();
+    this.fixedGrid = null;
+    this.prevFixed = null;
+    this.row0Committed = false;
+    this.pushedDuringSuppressGap = false;
+    this.durableEndRow = 0;
+  }
+
+  /**
+   * 非清屏回填转录末段（2026-12-13 冷读第 2 轮清偿——贴底设置面板收层专用；调用位须在
+   * 帧内且几何已落定）：固定区收缩让出的滚动区无法自终端 scrollback 拉回面板在场期推入
+   * 的行（主流终端 RI / 反向卷不回捞 history），由本件把回填环（真实落屏序的已定稿行）
+   * 末段重写回滚动区：清正文区 → 自环尾取整行累计物理高 ≤ 行数 − 1 → 自顶门逐行重写
+   * （顶锚定；满屏呈稳态「区底留空」）。零 `ESC[2J`、零 `ESC[3J`、零触滚。
+   */
+  private refillTranscript(): void {
+    this.slotTailCache = null; // 轨道 C：回填重写正文区——C 段缓存失效
+    const bottom = this.regionBottom();
+    if (bottom < 0 || this.durableRing.length === 0 || this.durableRingColumns !== this.columns) return;
+    const rows = bottom + 1;
+    // 常规单行滚动区（面板收层恢复 `rows − 2` 高长草稿常规固定区——2026-12-13 冷读第 3 轮清偿）：
+    // 区内只容 1 行，环末行整行重写会经终端软折越入其下间隔行——仅取末物理行片段原位重写
+    // （与收层前 row 0 驻留所见同段；原驻留行已由 setFixed 先归档入 scrollback，零丢失）
+    if (rows === 1) {
+      const last = this.durableRing[this.durableRing.length - 1]!;
+      this.emit(cup(0, 0) + SGR_RESET);
+      this.cursorRow = 0;
+      this.cursorCol = -1;
+      this.replayingRing = true;
+      try {
+        this.writeLine(terminalWrapTailRow(last.text, Math.max(1, this.columns)), {
+          noTrailingLf: true,
+          untracked: true,
+        });
+      } finally {
+        this.replayingRing = false;
+      }
+      this.slotLineCount = 0;
+      this.guideRows = 0;
+      this.guideSig = '';
+      return;
+    }
+    const picked: { readonly text: string; readonly physical: number }[] = [];
+    let total = 0;
+    for (let i = this.durableRing.length - 1; i >= 0; i--) {
+      const entry = this.durableRing[i]!;
+      // 严格遵守累计物理高 ≤ rows − 1（满屏稳态「区底留空」、零触滚——2026-12-14 冷读第 4 轮清偿）：
+      // 环末单条多物理行超过 rows − 1 时不得免帽入选（收层前 row 0 已完整保留其末物理行、
+      // 前段已在 scrollback；强行整条重写会经尾随 LF 或 autowrap 越区底把前段二次推入 scrollback，
+      // 省略 LF 又会令 durableEndRow 停在区底致下笔覆写末物理行）
+      if (total + entry.physical > rows - 1) break;
+      picked.push(entry);
+      total += entry.physical;
+    }
+    if (picked.length === 0 || total <= this.durableEndRow) return;
+    for (let row = 0; row <= bottom; row++) {
+      this.emit(cup(row, 0) + SGR_RESET + EL_TO_EOL);
+    }
+    this.emit(cup(0, 0));
+    this.cursorRow = 0;
+    this.cursorCol = 0;
+    this.row0Committed = false;
+    this.replayingRing = true;
+    try {
+      for (let i = picked.length - 1; i >= 0; i--) this.writeLine(picked[i]!.text);
+    } finally {
+      this.replayingRing = false;
+    }
+    this.durableEndRow = this.cursorRow;
+    this.slotLineCount = 0;
+    this.guideRows = 0;
+    this.guideSig = '';
   }
 
   /**
@@ -693,6 +939,10 @@ export class MainScreen {
       this.durableEndRow = 0;
       this.guideRows = 0; // 空态引导账随清屏失效（emptyGuide 态位存续——present 按态重画）
       this.guideSig = '';
+      // 回填环与单行驻留位随权威重建失效（scrollback 镜像最新重建——环由重写行重新积累）
+      this.durableRing = [];
+      this.row0Committed = false;
+      this.pushedDuringSuppressGap = false;
       this.prevFixed = null; // 差分基准随清屏失效（2026-09-17 收官批）：清屏抹掉屏上固定区而模型 grid 不变——基准不失效则同值 diff 零写出、屏恒空白（tmux e2e 抓获启动抹屏形：会话注册即 repaint 空 transcript + 调用方 renderFixed 同值 grid 再 diff；resize 同高度形同洞）
       this.emit(REPAINT_PURGE_CLEAR);
       this.cursorCol = -1;
@@ -733,13 +983,19 @@ export class MainScreen {
       this.invalidateCursorState();
       this.columns = size.columns;
       this.rows = size.rows;
+      // 即刻几何收敛仅重设滚动区与收账 `durableEndRow` / `row0Committed`，并清空随旧几何失效的
+      // `durableRing` 与 `pushedDuringSuppressGap`；正文重排统一交 75ms 防抖后的 `handleResize` 权威重建收敛
+      const wasRow0Committed = this.row0Committed;
       this.applyScrollRegion();
       this.prevFixed = null;
       // Phase 0 P0-D：下界钳 0（与 setFixed 同式），防极小屏缩行时 durableEndRow 落负行
-      this.durableEndRow = Math.max(
-        0,
-        Math.min(this.durableEndRow, this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1),
-      );
+      const newBottom = this.regionBottom();
+      const baseDurable = newBottom > 0 && wasRow0Committed ? Math.max(this.durableEndRow, 1) : this.durableEndRow;
+      this.durableEndRow = Math.max(0, Math.min(baseDurable, newBottom));
+      this.row0Committed = this.isSingleRow() && wasRow0Committed;
+      this.durableRing = [];
+      this.durableRingColumns = this.columns;
+      this.pushedDuringSuppressGap = false;
     });
   }
 
@@ -783,7 +1039,7 @@ export class MainScreen {
 
   /** 滚动区确立/重设（DECSTBM 规范行为是光标归 home——随后显式归位呈现不变式位）；间隔行不入滚动区 */
   private applyScrollRegion(): void {
-    const bottom = Math.max(1, this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP);
+    const bottom = Math.max(1, this.rows - this.fixedHeight - this.gapRows());
     this.emit(setScrollRegion(bottom));
     this.emit(cup(this.rows - 1, 0));
     this.cursorRow = this.rows - 1;
@@ -797,9 +1053,10 @@ export class MainScreen {
    * 而账只 +1 即漂账——后续追加块从回执中段起笔覆写正文（tmux 实红在案）。
    * 拆段后物理行账与终端一致；raw 模式 LF 纯行进不回列，每段显式 CR 起笔。
    */
-  private writeLine(text: string, opts?: { readonly noTrailingLf?: boolean }): boolean {
-    const regionBottom = this.rows - this.fixedHeight - TRANSCRIPT_FIXED_GAP - 1;
+  private writeLine(text: string, opts?: { readonly noTrailingLf?: boolean; readonly untracked?: boolean }): boolean {
+    const regionBottom = this.regionBottom();
     const cols = Math.max(1, this.columns);
+    const singleRow = this.isSingleRow();
     const segs = text.split('\n');
     let lastOmittedLf = false;
     for (let s = 0; s < segs.length; s++) {
@@ -820,6 +1077,12 @@ export class MainScreen {
       // 宽字 URL 在列缘早折时少计物理行、误判 lineWidth % cols === 0 跳过 EL 且续行
       // 预清少清一行，致第 3 行残影与 cursorRow 漂移；非越宽行与纯 ASCII 恰满列行均精确一致
       const { rows: physical, endsAtColumnEdge } = measureTerminalWrap(clean, cols);
+      // 单行正文区（贴底设置面板占满外硬帽）：走延后滚转路径（DECSTBM `1;1r` 主流终端不认）
+      if (singleRow) {
+        lastOmittedLf = this.writeSingleRowLine(clean, physical, endsAtColumnEdge, opts?.untracked === true);
+        continue;
+      }
+      if (opts?.untracked !== true && !this.replayingRing) this.pushDurableRing(clean, physical);
       // 续行预清（2026-12-03 L206 落码注 / visual-r1-019，对标 codex insert_history.rs:301-308）：
       // 物理行数 > 1 的不预折（URL-only）行写入前，先对滚动区内将被终端软折覆盖的后续物理行
       // 执行 SavePosition → 逐续行 MoveDown + CR + Clear(UntilNewLine) → RestorePosition，
@@ -851,7 +1114,10 @@ export class MainScreen {
       const steps = omitLf ? physical - 1 : physical;
       for (let p = 0; p < steps; p++) {
         if (this.cursorRow < regionBottom) this.cursorRow++;
-        else if (this.durableEndRow > 0) this.durableEndRow--; // 触滚：已写内容上移（B 段随后整账重赋、槽写路保持真值）
+        else {
+          if (this.suppressGap && opts?.untracked !== true) this.pushedDuringSuppressGap = true;
+          if (this.durableEndRow > 0) this.durableEndRow--; // 触滚：已写内容上移（B 段随后整账重赋、槽写路保持真值）
+        }
       }
       lastOmittedLf = omitLf;
     }
@@ -923,9 +1189,69 @@ export class MainScreen {
     this.cursorCol = targetCol;
   }
 
-  /** 槽行直写（含帧字节计量——冻结段与换装段共用；透传 noTrailingLf 并返回末段是否省略尾随 LF） */
-  private writeSlotLine(text: string, opts?: { readonly noTrailingLf?: boolean }): boolean {
+  /**
+   * 槽行直写（含帧字节计量——冻结段与换装段共用；透传 noTrailingLf / untracked 并返回
+   * 末段是否省略尾随 LF）——untracked = 可变尾窗行（原位重写、不记回填环）。
+   */
+  private writeSlotLine(
+    text: string,
+    opts?: { readonly noTrailingLf?: boolean; readonly untracked?: boolean },
+  ): boolean {
     this.slotFrameBytes += text.length;
     return this.writeLine(text, opts);
+  }
+
+  /**
+   * 单行正文区写行（延后滚转——2026-12-13 冷读第 2 轮清偿 + 第 3 轮多物理行修复）：该态下
+   * 滚动区恰 1 行且 DECSTBM `1;1r` 在 tmux 3.7c / xterm 族均不生效（实测当全屏滚动区），
+   * 故不依赖「区底 LF 触滚」，并拆开可变尾窗行（`untracked`）与已定稿行两条路径：
+   * - 写前先处置此前驻留的已定稿行：`row0Committed` 为真 → 先 `scrollSingleRow()` 把它送入
+   *   scrollback（两条路径同律——驻留行不归档即被覆写丢失）；
+   * - `untracked === true`（流式可变尾窗行 / 引导）：除上述归档外绝不因本行触发滚转——单行区
+   *   仅 1 行可见，对 `physical > 1`（不预折的 URL-only 行）经 `terminalWrapTailRow` 取末物理行
+   *   片段在 `row 0` 原位覆写（不越 `row 0`、不脏固定区、不把陈尾窗重复推入 scrollback）；
+   * - `untracked === false`（已定稿 durable / 瞬时 / 冻结槽行）：
+   *   - 单物理行：`cup(0, 0) + CR + clean + eolClear` 驻留 `row 0`（无尾随 LF）；
+   *   - 多物理行：走「写前清区 + 写后纯滚转」——`row 1..rows-1` 先擦净并确保全屏滚动区
+   *     `\x1b[r`（旧固定区字符不得随滚转冒充正文、续行不得被滚转前的擦除销毁），再自 `row 0`
+   *     写出整行（软折铺开 `row 0..`），随后只发纯滚转 `cup(rows-1, 0) + (CR + LF) × n`、
+   *     `n = min(p, rows) − 1`（行数超屏高时写出期已在屏底自动滚去 `p − rows` 行），使前
+   *     `p − 1` 个物理行按序入 scrollback、末物理行完整驻留 `row 0`；差分基准失效、帧尾
+   *     `redrawFixed()` 在同一 DEC 2026 帧内全量重画复位固定区。
+   * 返回恒 true（尾随 LF 省略——present D 段据此跳过余行清除）。
+   */
+  private writeSingleRowLine(text: string, physical: number, endsAtColumnEdge: boolean, untracked: boolean): boolean {
+    if (this.row0Committed) {
+      // 已清 row 1..rows-1、复位全屏滚动区并置 prevFixed = null（驻留的已定稿行入 scrollback）
+      this.scrollSingleRow();
+    } else if (!untracked && physical > 1) {
+      // 写前清区：多物理行自 row 0 向下铺开，先擦净 row 1..rows-1 并设全屏滚动区
+      if (this.rows > 1) this.emit(cup(1, 0) + SGR_RESET + '\x1b[J');
+      this.emit('\x1b[r'); // 全屏滚动区——折行溢出向下铺开而非区内滚
+      this.prevFixed = null;
+    } else {
+      this.emit('\x1b[r'); // 全屏滚动区——折行溢出向下铺开而非区内滚
+    }
+    // 可变尾窗多物理行：单行区仅容 1 行——取末物理行片段原位覆写（末列缘判据与整行同一末态）
+    const clean = untracked && physical > 1 ? terminalWrapTailRow(text, Math.max(1, this.columns)) : text;
+    const hasTrailingEl = clean.endsWith(EL_TO_EOL + SGR_RESET) || clean.endsWith(EL_TO_EOL);
+    const eolClear = hasTrailingEl || endsAtColumnEdge ? '' : EL_TO_EOL;
+    this.emit(cup(0, 0) + CR + clean + eolClear);
+    if (!untracked && physical > 1) {
+      // 写后纯滚转（不再擦 row 1）：前 p − 1 个物理行按序滚入 scrollback，末物理行驻留 row 0
+      const scrollSteps = Math.min(physical, this.rows) - 1;
+      if (scrollSteps > 0) this.emit(cup(this.rows - 1, 0) + (CR + LF).repeat(scrollSteps));
+      this.prevFixed = null;
+      if (this.suppressGap) this.pushedDuringSuppressGap = true;
+    }
+    this.cursorRow = 0;
+    this.cursorCol = -1;
+    if (!untracked) {
+      if (!this.replayingRing) this.pushDurableRing(clean, physical);
+      this.row0Committed = true;
+    } else {
+      this.row0Committed = false;
+    }
+    return true;
   }
 }

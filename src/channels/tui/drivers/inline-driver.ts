@@ -378,7 +378,13 @@ export class InlineDriver implements ScreenDriver {
       transcriptInteraction: this.transcriptInteraction,
     }).render(grid, { row: 0, col: 0, width: layout.columns, height: layout.total });
     this.lastFixedHeight = layout.total;
-    this.screen.setFixed(grid);
+    // 贴底设置面板在场（段表含 settings-panel 槽）时让出转录 / 固定区 1 行间隔——与全屏
+    // 转录 OwnedRoot「bottom view 在场不留 composer 间隔」同形；面板占满外硬帽 rows − 1 时
+    // 转录区仍保底 1 行；面板开合时 MainScreen 自回填环把被遮末段重写回可见窗
+    // （2026-12-13 冷读第 2 轮清偿）——编排层紧随补一次 present 重画可变尾窗与空态引导
+    this.screen.setFixed(grid, {
+      suppressGap: layout.segments.some((segment) => segment.id === 'settings-panel'),
+    });
   }
 
   /** 空态引导置态（透传 MainScreen.setEmptyGuide——纯状态零写出） */
@@ -399,6 +405,16 @@ export class InlineDriver implements ScreenDriver {
   /** resize 事件帧即刻几何收敛（透传 MainScreen.retakeGeometry——R19 之一） */
   retakeGeometry(): void {
     this.screen.retakeGeometry();
+  }
+
+  /**
+   * 权威重建前固定区几何预置（零写出——透传 `MainScreen.presetFixedGeometry`，2026-12-13
+   * 冷读第 3 轮清偿）：只改主屏几何账（屏高宽重取 + 固定区总高 + 间隔让出态），不画固定区、
+   * 不重设滚动区、不触发收层回填；同帧内须紧随 `repaint` / `handleResize` 并以 `setFixedLayout` 收尾。
+   */
+  presetFixedGeometry(geometry: { readonly fixedHeight: number; readonly suppressGap: boolean }): void {
+    this.lastFixedHeight = geometry.fixedHeight;
+    this.screen.presetFixedGeometry(geometry.fixedHeight, geometry.suppressGap);
   }
 
   /**

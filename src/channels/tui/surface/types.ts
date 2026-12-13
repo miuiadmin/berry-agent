@@ -103,16 +103,41 @@ export interface OverlayHandle {
 }
 
 /**
+ * 视图固定区槽位声明（2026-12-13 设置选择器贴底化批——单源声明位，供 `BottomArea` 与
+ * 编排层 `layoutFixed()` 识别，不反向依赖 `panels/`）：
+ * - `'overlay'`：常规模态浮层（缺省；inline 居编辑器上方、owned 替换 composer）；
+ * - `'approval'`：审批面板（inline 居底栈带状态行之下、owned 替换 composer）；
+ * - `'settings-panel'`：贴底设置面板（五枚设置选择器专用——双转录模式统一占编辑器槽位
+ *   替换编辑器、草稿保留、仅在场期解除 owned 三分之二上限夹紧）。
+ */
+export type ViewFixedSlot = 'overlay' | 'approval' | 'settings-panel';
+
+/**
  * 泛化视图协议（扩展 `OverlayContent`——既有 `OverlayContent` 零改造即可兼容）：
- * 新增呈现形 `presentation()`、自动完成弹栈 `completion()` 与统一高帽注入 `setMaxHeight()`。
+ * 新增呈现形 `presentation()`、自动完成弹栈 `completion()`、固定区槽位 `fixedSlot()`
+ * 与统一高帽注入 `setMaxHeight()`。
  */
 export interface SurfaceView extends OverlayContent {
   /** 视图呈现形（缺省视为 `'inline'`） */
   presentation?(): ViewPresentation;
   /** 视图完成态（缺省视为 `'active'`；变为 `'accepted'` 或 `'cancelled'` 时自动弹栈） */
   completion?(): ViewCompletion;
+  /** 固定区槽位声明（缺省视为 `'overlay'`；`'approval'` = 底栈带；`'settings-panel'` = 贴底设置面板） */
+  fixedSlot?(): ViewFixedSlot;
   /** 可用高帽注入（取代旧 `ViewportCapAware`，供 `BottomArea` 与编排层统一按余量注入） */
   setMaxHeight?(maxHeight: number): void;
+  /** 终端总行数注入（可选——供 `/model` 等随终端高度动态计算可见行帽的视图在场期随 resize 重算） */
+  setViewportRows?(rows: number): void;
+}
+
+/**
+ * 读视图固定区槽位声明（声明位分诊单源）：只认 `'approval'` / `'settings-panel'` 两类
+ * 显式声明，其余（含缺席或未识别值）一律归 `'overlay'` 常规段。
+ */
+export function viewFixedSlotOf(view: SurfaceView): ViewFixedSlot {
+  const slot = view.fixedSlot?.();
+  if (slot === 'approval' || slot === 'settings-panel') return slot;
+  return 'overlay';
 }
 
 /* ---------------- 转录源与交互态轻量契约 ---------------- */
@@ -167,6 +192,7 @@ export type FixedSegmentId =
   | 'shortcuts'
   | 'shortcut-hud'
   | 'overlay'
+  | 'settings-panel'
   | 'editor'
   | 'ask'
   | 'tool'

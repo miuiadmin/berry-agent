@@ -30,7 +30,9 @@
  *   key_hint.rs:26-41 `MODIFIER_LABELS` 与 :94-124 `display_label`）；
  * - **整段让位 `fitHintSegments`**：放不下的整条不出、以 `…` 收口，不截断半段
  *   （对偶 footer_hint.rs:38-63 `HintLine::new`——放不下时 `next + overflow_space > width`
- *   即止并补 `…` / ` …` 标记，`width` 为 0 不出标记）。
+ *   即止并补 `…` / ` …` 标记，`width` 为 0 不出标记）；2026-12-13 设置选择器贴底化批
+ *   扩 `HintSegment.priority` 优先级整段让位（关键段先保、`normal` 段按原序逐个试纳），
+ *   输入无 `'essential'` 段时既有律逐字节不变。
  */
 import type { CellBuffer, CellStyle, RgbChannels } from '../../engine/index.js';
 import { colorRgbOf, stringWidth } from '../../engine/index.js';
@@ -60,7 +62,16 @@ export interface HintSegment {
   readonly keys: string;
   /** 动作词 / 说明词 */
   readonly label: string;
+  /**
+   * 窄窗让位优先级（2026-12-13 设置选择器贴底化批——R168 优先级整段让位扩展）：
+   * `'essential'` = 关键段（主动作 / 当前行次要动作 / 退出键），窄窗整段让位时先保住；
+   * `'normal'`（缺省）= 其余段。输入不含任何 `'essential'` 段时让位律与修前逐字节一致。
+   */
+  readonly priority?: HintPriority;
 }
+
+/** 提示段让位优先级词 */
+export type HintPriority = 'essential' | 'normal';
 
 /** 两段着色环境（主题 + 可选探测色——亮底混 0.85 的供血位） */
 export interface HintStyleEnv {
@@ -226,16 +237,81 @@ function segmentText(segment: HintSegment, platform: NodeJS.Platform): string {
   return segment.keys === '' ? segment.label : `${displayLabelChord(segment.keys, platform)} ${segment.label}`;
 }
 
+/** 溢出标记 ` …`（有入选段）或 `…`（零入选段）的显示宽 */
+const OVERFLOW_MARK_WIDTH = 2;
+
+/**
+ * 优先级整段让位（R168 扩展——输入含 `'essential'` 段且全段超宽时启用；口诀见
+ * 07 篇 L470 同日批注）：
+ * 1. 先计全部 `'essential'` 段加 ` …` 余量是否放得下——放得下即全保；
+ * 2. 放不下则仅在 `'essential'` 段内从左到右逐段纳入（每段均扣 2 列 ` …` 余量，
+ *    遇首个超宽即止），不再试纳 `'normal'` 段（「超宽退回时仅在 essential 内让位」）；
+ * 3. 全保 `'essential'` 后按输入原序逐个尝试纳入 `'normal'` 段——逐段独立判定
+ *    （某段过宽跳过、续试后续更窄段），入选条件 = 入选全集 + ` …` 余量 ≤ 宽；
+ * 4. 入选段统一按原输入下标序排布（调用方按序落格即得原序）。
+ */
+function fitHintSegmentsByPriority(
+  segments: readonly HintSegment[],
+  widths: readonly number[],
+  width: number,
+): HintSegmentsFit {
+  const joinedWidth = (indices: readonly number[]): number => {
+    let total = 0;
+    for (let i = 0; i < indices.length; i++) total += widths[indices[i]!]! + (i === 0 ? 0 : HINT_SEPARATOR_WIDTH);
+    return total;
+  };
+  const essential = segments
+    .map((segment, index) => (segment.priority === 'essential' ? index : -1))
+    .filter((i) => i >= 0);
+  const chosen = new Set<number>();
+  if (joinedWidth(essential) + OVERFLOW_MARK_WIDTH <= width) {
+    // 全保 essential
+    for (const index of essential) chosen.add(index);
+    // 再按输入原序逐个试纳 normal 段
+    for (let i = 0; i < segments.length; i++) {
+      if (segments[i]!.priority === 'essential') continue;
+      chosen.add(i);
+      if (joinedWidth([...chosen].sort((a, b) => a - b)) + OVERFLOW_MARK_WIDTH > width) chosen.delete(i);
+    }
+  } else {
+    // 超宽退回：仅在 essential 内从左到右逐段纳入（每段扣 2 列余量，遇首个超宽即止）
+    let end = 0;
+    for (const index of essential) {
+      const start = end + (chosen.size === 0 ? 0 : HINT_SEPARATOR_WIDTH);
+      if (start + widths[index]! + OVERFLOW_MARK_WIDTH > width) break;
+      chosen.add(index);
+      end = start + widths[index]!;
+    }
+  }
+  // 入选全集按原输入下标序排一次（fitted 与合计宽共用——2026-12-13 冷读第 1 轮清偿：修前重复拷贝排序两次）
+  const sorted = [...chosen].sort((a, b) => a - b);
+  const fitted = sorted.map((index) => segments[index]!);
+  return { fitted, overflow: true, width: joinedWidth(sorted) };
+}
+
 /**
  * 整段让位（对偶 footer_hint.rs:38-63 `HintLine::new`）：逐段累加 `串接符 3 + 段宽`，
  * 当段之后还有段时须再留 2 列（` …` 标记位）；放不下即止——其后有段则 `overflow`。
  * `width` 为 0 时全部让位（零宽行不出任何字）。
+ *
+ * 优先级扩展（2026-12-13 设置选择器贴底化批）：全段放得下原样全出；输入含
+ * `'essential'` 段且超宽时改走 `fitHintSegmentsByPriority`（`overflow` 恒真、
+ * 行尾恒留 ` …` 余量）；输入无 `'essential'` 段时维持上述从左到右遇首个超宽即止
+ * 的既有律（既有调用方零回归）。
  */
 export function fitHintSegments(
   segments: readonly HintSegment[],
   width: number,
   platform: NodeJS.Platform = process.platform,
 ): HintSegmentsFit {
+  const hasEssential = segments.some((segment) => segment.priority === 'essential');
+  if (hasEssential) {
+    const widths = segments.map((segment) => stringWidth(segmentText(segment, platform)));
+    let total = 0;
+    for (let i = 0; i < widths.length; i++) total += widths[i]! + (i === 0 ? 0 : HINT_SEPARATOR_WIDTH);
+    if (width > 0 && total <= width) return { fitted: [...segments], overflow: false, width: total };
+    return fitHintSegmentsByPriority(segments, widths, Math.max(0, width));
+  }
   const fitted: HintSegment[] = [];
   let end = 0;
   let overflow = false;

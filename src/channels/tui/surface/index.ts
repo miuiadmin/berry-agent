@@ -6,6 +6,7 @@
  */
 export {
   createFixedLayout,
+  viewFixedSlotOf,
   type FixedLayout,
   type FixedSegment,
   type FixedSegmentId,
@@ -19,6 +20,7 @@ export {
   type TranscriptPresentation,
   type TranscriptRowSource,
   type ViewCompletion,
+  type ViewFixedSlot,
   type ViewPresentation,
 } from './types.js';
 export {

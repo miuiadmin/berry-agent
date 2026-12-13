@@ -184,6 +184,81 @@ describe('fitHintSegments 整段让位（R168——放不下的整条不出、�
   });
 });
 
+describe('fitHintSegments 优先级整段让位（2026-12-13 设置选择器贴底化批——R168 扩展）', () => {
+  // `/model` 页脚形：`↑↓ 移动`(7) · `enter 选定`(10，essential) · `/ 搜索`(6) · `esc 返回`(8，essential)
+  // · `s 仅本会话`(10，essential)；串接符 3——全段 53、essential 全保 34
+  const MODEL_FOOTER: readonly HintSegment[] = [
+    { keys: '↑↓', label: '移动' },
+    { keys: 'enter', label: '选定', priority: 'essential' },
+    { keys: '/', label: '搜索' },
+    { keys: 'esc', label: '返回', priority: 'essential' },
+    { keys: 's', label: '仅本会话', priority: 'essential' },
+  ];
+
+  it('口诀 (1)：全段放得下原样全出、零溢出', () => {
+    const fit = fitHintSegments(MODEL_FOOTER, 53, 'darwin');
+    expect(fit.fitted.map((s) => s.keys)).toEqual(['↑↓', 'enter', '/', 'esc', 's']);
+    expect(fit.overflow).toBe(false);
+    expect(fit.width).toBe(53);
+  });
+
+  it('口诀 (3)(4)：窄窗先全保 essential 再按原序试纳 normal——保住 esc 返回与 s 仅本会话（修前左至右让位吞掉两段）', () => {
+    const fit = fitHintSegments(MODEL_FOOTER, 40, 'darwin');
+    // normal 两段各试纳皆超宽（44+2 / 43+2 > 40）——逐段跳过；essential 三段按原下标序排布
+    expect(fit.fitted.map((s) => s.keys)).toEqual(['enter', 'esc', 's']);
+    expect(fit.overflow).toBe(true);
+    expect(fit.width).toBe(34);
+    expect(measureHintSpans(MODEL_FOOTER, 40, 'darwin')).toBe(36); // 34 + 「 …」2
+    // 对照：无优先级段的既有律（修前形）——左至右遇首个超宽即止，`esc 返回` 与 `s 仅本会话` 整段丢失
+    const legacy = MODEL_FOOTER.map(({ priority: _priority, ...rest }) => rest);
+    expect(fitHintSegments(legacy, 40, 'darwin').fitted.map((s) => s.keys)).toEqual(['↑↓', 'enter', '/']);
+  });
+
+  it('口诀 (4)：过宽 normal 段跳过、后续更窄段可入选——入选段统一按原输入下标序排布', () => {
+    // 宽 45：`↑↓ 移动` 试纳 44+2 > 45 跳过；`/ 搜索` 试纳 43+2 ≤ 45 入选（修前左至右律下它排在前段之后一并丢失）
+    const skipWide = fitHintSegments(MODEL_FOOTER, 45, 'darwin');
+    expect(skipWide.fitted.map((s) => s.keys)).toEqual(['enter', '/', 'esc', 's']);
+    expect(skipWide.width).toBe(43);
+    // 宽 46：`↑↓ 移动` 亦入选（44+2 ≤ 46）；`/ 搜索` 全集 53+2 > 46 跳过
+    expect(fitHintSegments(MODEL_FOOTER, 46, 'darwin').fitted.map((s) => s.keys)).toEqual(['↑↓', 'enter', 'esc', 's']);
+    // 原序交错形：只有靠后的 normal 段放得下时，排布仍按输入下标（normal 居中原位）
+    const interleaved: readonly HintSegment[] = [
+      { keys: '/', label: '搜索搜索搜索' },
+      { keys: 'enter', label: '选定', priority: 'essential' },
+      { keys: 'q', label: '查询' },
+      { keys: 'esc', label: '返回', priority: 'essential' },
+    ];
+    const mixed = fitHintSegments(interleaved, 33, 'darwin');
+    expect(mixed.fitted.map((s) => s.keys)).toEqual(['enter', 'q', 'esc']);
+  });
+
+  it('口诀 (2)：essential 全段超宽时仅在 essential 内从左到右逐段纳入（每段扣 2 列余量、遇首个超宽即止）', () => {
+    // 34 + 2 = 36 > 35：退回逐段——enter(10) ✓、esc(10+3+8) ✓、s(21+3+10+2 = 36 > 35) 止
+    const partial = fitHintSegments(MODEL_FOOTER, 35, 'darwin');
+    expect(partial.fitted.map((s) => s.keys)).toEqual(['enter', 'esc']);
+    expect(partial.overflow).toBe(true);
+    expect(partial.width).toBe(21);
+    // 仅首段可纳：enter + 2 = 12 恰等宽
+    expect(fitHintSegments(MODEL_FOOTER, 12, 'darwin').fitted.map((s) => s.keys)).toEqual(['enter']);
+    expect(fitHintSegments(MODEL_FOOTER, 12, 'darwin').width).toBe(10);
+    // 全丢弃：零段 + overflow；行尾留 1 列 `…`
+    const none = fitHintSegments(MODEL_FOOTER, 11, 'darwin');
+    expect(none.fitted).toEqual([]);
+    expect(none.overflow).toBe(true);
+    expect(none.width).toBe(0);
+    expect(styledHintSpans(MODEL_FOOTER, 11, { theme: T16 }, 'darwin').map((s) => s.text)).toEqual(['…']);
+    expect(measureHintSpans(MODEL_FOOTER, 11, 'darwin')).toBe(1);
+    // 宽度 0：零字（既有律）
+    expect(fitHintSegments(MODEL_FOOTER, 0, 'darwin')).toEqual({ fitted: [], overflow: true, width: 0 });
+  });
+
+  it('落格：窄窗行 = essential 三段 + 「 …」收口，实占不越宽', () => {
+    const grid = new CellGrid(40, 1);
+    renderHintSpans(grid, 0, 0, MODEL_FOOTER, 40, { theme: T16 }, 'darwin');
+    expect(readRow(grid, 0, 40)).toBe('enter 选定 · esc 返回 · s 仅本会话 …');
+  });
+});
+
 describe('styledHintSpans / renderHintSpans 两段着色落格', () => {
   const env: HintStyleEnv = { theme: T16 };
 

@@ -12,11 +12,10 @@
  * - `previewThemeOf` / `swatchOf` / `bandSwatchOf` 纯函数色深同源锁保留。
  */
 import { describe, expect, it, vi } from 'vitest';
-import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
+import type { InputEvent, KeyEvent } from '../../engine/index.js';
 import { CellGrid, color256, colorRgb, colorRgbOf, stringWidth, type ColorValue } from '../../engine/index.js';
 import { bandSwatchOf, previewThemeOf, swatchOf, ThemePicker } from './theme-picker.js';
 import type { ThemePickEntry, ThemePickerOptions } from './theme-picker.js';
-import { PickerOverlayHost } from './picker-surface.js';
 import { displayLabel } from '../keys/hint.js';
 import { builtinPalette, DARK_PALETTE, resolveTheme } from '../theme/index.js';
 import { overlayBoard } from '../theme/custom.js';
@@ -31,19 +30,6 @@ const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
   meta: false,
   phase: 'press',
   ...mods,
-});
-
-/** mouse 滚轮事件夹具 */
-const wheel = (dir: 'wheel-up' | 'wheel-down'): MouseEvent => ({
-  kind: 'mouse',
-  phase: 'press',
-  button: dir,
-  col: 0,
-  row: 1,
-  ctrl: false,
-  alt: false,
-  shift: false,
-  meta: false,
 });
 
 /** 条目夹具：内置三档 + 自定义两枚（其一坏文件） */
@@ -201,6 +187,43 @@ describe('ThemePicker sideContent diff + 角色样例即时预览（R171 / 07 �
     expect(shortWide.lines.some((l) => /\d+\s+-/.test(l))).toBe(true);
     expect(shortWide.lines.some((l) => /\d+\s+\+/.test(l))).toBe(true);
     expect(shortWide.lines.some((l) => l.includes('次要信息示例'))).toBe(false);
+  });
+
+  it('宽屏并排态页脚按同宽实算：100 列长名自定义主题命中 SelectedBelowWhenNarrow{24} 时说明行计入量高，右侧 8 行 diff + 5 行角色样例完整呈现无死白（冷读第 1 轮清偿）', () => {
+    const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
+    const entries: readonly ThemePickEntry[] = [
+      { name: 'auto', detail: '跟随终端明暗（自动检测）', broken: false, isCustom: false },
+      { name: 'dark', detail: '内置暗色', broken: false, isCustom: false },
+      { name: 'light', detail: '内置亮色', broken: false, isCustom: false },
+      // 展示名「catppuccin-mocha (自定义)」占 25 列——100 列并排态下列表宽 49、描述余宽 20 < 24
+      { name: 'catppuccin-mocha', detail: '柔和暗色系自定义主题', broken: false, isCustom: true },
+    ];
+    // 平面布局（无 surface inset）与面板面（上下各 1 行 inset）两档同锁
+    for (const theme of [undefined, tc]) {
+      const { picker } = makePicker({
+        entries,
+        current: 'catppuccin-mocha',
+        onCopy: vi.fn(),
+        ...(theme !== undefined ? { theme } : {}),
+      });
+      const { grid, lines } = dumpLines(picker, 100);
+      // 所选条目描述落底部说明位、紧贴键位提示行之上；键位提示行之下只剩面板下 inset
+      const descIdx = lines.findIndex((l) => l.trimStart().startsWith('柔和暗色系自定义主题'));
+      const hintIdx = lines.findIndex((l) => l.includes('enter 选定'));
+      expect(descIdx).toBeGreaterThan(0);
+      expect(hintIdx).toBe(descIdx + 1);
+      expect(lines.slice(hintIdx + 1).every((l) => l.trim() === '')).toBe(true);
+      // 右侧并排栏自标签行起到说明行之前逐行有内容：1 标签 + 8 diff + 5 角色样例 = 14 行无死白
+      //（修前量高少算 1 行说明位 → 角色样例整块丢弃、并排栏下段 4 行死白）
+      const labelIdx = lines.findIndex((l) => l.includes('预览'));
+      expect(descIdx - labelIdx).toBe(14);
+      // 并排栏左缘 = 第 51 列（100 列 − 两侧间隙 2 后对半：侧栏宽 47 / 49）
+      const side = lines.slice(labelIdx, descIdx).map((_l, i) => readRow(grid, labelIdx + i, 49, 51));
+      side.forEach((line, i) => expect(line, `右侧并排栏第 ${i + 1} 行`).not.toBe(''));
+      expect(side.slice(1, 9).filter((l) => /^\d+\s+[-+ ]/.test(l))).toHaveLength(8);
+      const roleAnchors = ['帮我把这段代码重构一下', '改动 3 处', '"berry-agent"', '已完成', '次要信息示例'];
+      side.slice(9).forEach((line, i) => expect(line).toContain(roleAnchors[i]!));
+    }
   });
 
   it('光标移动样例色与标签随在选条目即时换色（含自定义 overlay、auto / 坏文件诚实缺席）', () => {
@@ -374,36 +397,6 @@ describe('ThemePicker 键面与选中形', () => {
     expect(dCalls).toEqual(['exit', 'quit']);
   });
 
-  it('滚轮 ±3 行夹取不环绕（含过滤态首项 wheel-up / 末项 wheel-down 不环绕跳端——甲 F3）', () => {
-    const { picker, onSelect } = makePicker({ current: 'auto' });
-    const selected = (): string => dumpLines(picker, 80).lines.find((l) => l.startsWith('›')) ?? '';
-    expect(selected()).toContain('auto');
-    picker.handleEvent(wheel('wheel-down')); // 0 → 3 (my-theme)
-    expect(selected()).toContain('my-theme');
-    picker.handleEvent(wheel('wheel-up')); // 3 → 0 (auto)
-    expect(selected()).toContain('auto');
-    expect(onSelect).not.toHaveBeenCalled();
-
-    // 过滤态仅剩 [dark-one, dark-two]，前后各有被过滤项
-    const filterEntries: readonly ThemePickEntry[] = [
-      { name: 'auto', detail: '内置', broken: false },
-      { name: 'dark-one', detail: '自定义', broken: false },
-      { name: 'light', detail: '内置', broken: false },
-      { name: 'dark-two', detail: '自定义', broken: false },
-      { name: 'zen', detail: '自定义', broken: false },
-    ];
-    const fp = makePicker({ entries: filterEntries, current: 'dark-one' });
-    const selectedFp = (): string => dumpLines(fp.picker, 80).lines.find((l) => l.startsWith('›')) ?? '';
-    fp.picker.handleEvent({ kind: 'text', text: 'dark' } as InputEvent);
-    expect(selectedFp()).toContain('dark-one');
-    fp.picker.handleEvent(wheel('wheel-up')); // 首可见项上滚：夹止不环绕
-    expect(selectedFp()).toContain('dark-one');
-    fp.picker.handleEvent(wheel('wheel-down')); // 下滚至末可见项 dark-two
-    expect(selectedFp()).toContain('dark-two');
-    fp.picker.handleEvent(wheel('wheel-down')); // 末可见项下滚：夹止不环绕
-    expect(selectedFp()).toContain('dark-two');
-  });
-
   it('在选行填充形：truecolor 整行 selectionBg + bold；16 档回退 inverse + bold', () => {
     const tc = resolveTheme(DARK_PALETTE, 'truecolor', { r: 30, g: 30, b: 30 });
     const { grid, lines } = dumpLines(makePicker({ theme: tc, current: 'dark' }).picker, 72);
@@ -461,18 +454,22 @@ describe('previewThemeOf / swatchOf / bandSwatchOf 纯函数色深同源锁（�
     expect(bandSwatchOf(explicit, '256')).toEqual({ bg: color256(16), fg: undefined });
     expect(bandSwatchOf(explicit, 'truecolor')).toEqual({ bg: colorRgbOf(1, 2, 3), fg: undefined });
   });
-});
 
-describe('PickerOverlayHost 转发 setMaxHeight 与 completion（甲 N3）', () => {
-  it('render 向内层同步 setMaxHeight(region.height)，并转发 completion()', () => {
-    const { picker } = makePicker({ current: 'dark' });
-    const spy = vi.spyOn(picker, 'setMaxHeight');
-    const host = new PickerOverlayHost(picker);
-    expect(host.completion()).toBe('active');
-    const grid = new CellGrid(100, 12);
-    host.render(grid, { row: 0, col: 0, width: 100, height: 12 });
-    expect(spy).toHaveBeenCalledWith(12);
-    host.handleEvent(k('escape'));
-    expect(host.completion()).toBe('cancelled');
+  it('贴底设置面板新契约：fixedSlot="settings-panel"、窄窗 SelectedBelowWhenNarrow{24} 描述落底部说明位、窄窗页脚保住复制名与返回', () => {
+    const entries: ThemePickEntry[] = [
+      { name: 'very-long-custom-theme-name', detail: '长自定义主题说明文字', broken: false, isCustom: true },
+      { name: 'dark', detail: '内置暗色', broken: false, isCustom: false },
+    ];
+    const { picker } = makePicker({ entries, current: 'very-long-custom-theme-name', onCopy: vi.fn() });
+    expect(picker.presentation()).toBe('inline');
+    expect(picker.fixedSlot()).toBe('settings-panel');
+    // 56 列窄窗下描述余宽 < 24：所选条目描述落至底部说明位而不整列消失
+    const { lines } = dumpLines(picker, 56);
+    expect(lines.some((l) => l.includes('长自定义主题说明文字'))).toBe(true);
+    // 60 列窄窗（含 onCopy）：优先级整段让位保住 enter / 复制名 / esc
+    const footer60 = dumpLines(picker, 60).lines.at(-1) ?? '';
+    expect(footer60).toContain('enter 选定（立即生效并保存）');
+    expect(footer60).toContain('esc 返回');
+    expect(footer60).toContain('复制名');
   });
 });

@@ -49,7 +49,7 @@ const POLICY_FLAG = '--approval-policy';
  * 当前进程不变」退役）。
  */
 export const PERMISSIONS_USAGE = `用法：/permissions [档] [--approval-policy=<${APPROVAL_POLICY_VALUES.join('|')}>]
-  档                      read-only | workspace-write | danger（不填 = 打开权限设置页；进 danger 须确认）
+  档                      read-only | workspace-write | danger（不填 = 打开权限设置面板；进 danger 须确认）
   --approval-policy=<策略> 审批策略即刻生效于后续工具调用，并写入 settings.json 作为以后启动的默认值`;
 
 /** 合法内联形（两旋钮各自可选——缺省键不入对象） */

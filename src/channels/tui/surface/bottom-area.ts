@@ -34,15 +34,16 @@
  */
 import { EMPTY_STYLE } from '../../engine/index.js';
 import type { CellBuffer, Region } from '../../engine/index.js';
-import type {
-  FixedLayout,
-  FixedSegment,
-  FixedSegmentId,
-  PopupPlacement,
-  SurfaceOptions,
-  SurfaceView,
-  TranscriptInteraction,
-  ViewPresentation,
+import {
+  viewFixedSlotOf,
+  type FixedLayout,
+  type FixedSegment,
+  type FixedSegmentId,
+  type PopupPlacement,
+  type SurfaceOptions,
+  type SurfaceView,
+  type TranscriptInteraction,
+  type ViewPresentation,
 } from './types.js';
 import type { ViewStack } from './view-stack.js';
 
@@ -124,8 +125,12 @@ export const ABOVE_SLOT_SEGMENTS: ReadonlySet<FixedSegmentId> = new Set<FixedSeg
   'overlay',
 ]);
 
-/** 视图承载段集合（编排层以这两段承载视图栈内非 `'full'` 视图——按栈序逐一对应） */
-export const VIEW_SEGMENT_IDS: ReadonlySet<FixedSegmentId> = new Set<FixedSegmentId>(['overlay', 'approval']);
+/** 视图承载段集合（编排层以这三段承载视图栈内非 `'full'` 视图——按栈序逐一对应） */
+export const VIEW_SEGMENT_IDS: ReadonlySet<FixedSegmentId> = new Set<FixedSegmentId>([
+  'overlay',
+  'approval',
+  'settings-panel',
+]);
 
 /** R-f 触发弹层 `overlay` → `above-composer` 降级的段集合（设计稿 §5.2 R-f 映射表——5 个触发段） */
 export const POPUP_DOWNGRADE_TRIGGER_SEGMENTS: ReadonlySet<FixedSegmentId> = new Set<FixedSegmentId>([
@@ -309,16 +314,23 @@ export class BottomArea {
   }
 
   /**
-   * 替换 composer 的 Inline 视图段判定（R-b）：仅 owned（`ownsScreen`）且栈顶呈现 `inline`
-   * ——inline 驱动下视图维持编辑器上方段（§6.2 裁定 1「只迁渲染位非降模态」）；
-   * Centered 对话框在场时其前序 Inline 视图作降档背景占据 composer 位（R-c）。
+   * 替换 composer 的 Inline 视图段判定（R-b + 2026-12-13 设置选择器贴底化批）：
+   * - owned（`ownsScreen`）：全部栈顶 `inline` 视图替换 composer（Centered 对话框在场时
+   *   其前序 `inline` 视图作降档背景占据 composer 位，R-c）；
+   * - inline（`!ownsScreen`）：仅声明 `fixedSlot(): 'settings-panel'`（或承载段为
+   *   `'settings-panel'`）的贴底设置面板替换编辑器槽位，运行期模态（`overlay` / `approval`）
+   *   维持既有编辑器上方 / 底栈带段位不变（07 篇 L220 ①）。
    */
   private composerViewSegment(): FixedSegment | null {
-    if (this.options.ownsScreen !== true) return null;
     const top = this.topView();
     if (top === null) return null;
     const presentation = presentationOf(top);
-    if (presentation === 'inline') return this.topViewSegment();
+    const topSeg = this.topViewSegment();
+    const isSettingsPanel = viewFixedSlotOf(top) === 'settings-panel' || topSeg?.id === 'settings-panel';
+    if (this.options.ownsScreen !== true) {
+      return isSettingsPanel && presentation === 'inline' ? topSeg : null;
+    }
+    if (presentation === 'inline') return topSeg;
     if (presentation === 'centered' && !this.warningsActive && this.stackViews.length >= 2) {
       const below = this.stackViews[this.stackViews.length - 2]!;
       // 前序视图须为 Inline（codex view_stack 递归同形——期 1 只认一层）
