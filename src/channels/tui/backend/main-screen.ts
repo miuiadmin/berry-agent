@@ -751,9 +751,11 @@ export class MainScreen {
         // 收缩残影擦除（fx2-C）：固定区钉屏底，新基行之上的旧行不再被新格
         // 覆写（差分只写新格行集）——残影滞屏并入新滚动区正文域冒充正文。
         // 逐行绝对 cup + SGR 复位 + EL 擦除（复位先行——旧行可携配色残留；
-        // EL 禁空格填充同律）。行区间 = [新基行, 旧基行)（0 基、旧首行起——含新间隔行）
-        const firstStale = this.rows - oldFixedHeight;
-        const lastStale = this.rows - grid.rows - 1;
+        // EL 禁空格填充同律）。行区间 = [新基行, 旧基行)（0 基、旧首行起——含新间隔行）。
+        // 终端缩行后旧固定区高可越过新屏高（面板占满外硬帽 rows − 1 时缩 1 行即触发）：
+        // 区间两端钳入屏内——负行 cup 是废字节（tmux 把 `ESC[0;1H` 当 home 误擦 row 0）
+        const firstStale = Math.max(0, this.rows - oldFixedHeight);
+        const lastStale = Math.min(this.rows - 1, this.rows - grid.rows - 1);
         for (let row = firstStale; row <= lastStale; row++) {
           this.emit(cup(row, 0) + SGR_RESET + EL_TO_EOL);
           this.cursorCol = -1;

@@ -252,6 +252,32 @@ describe('MainScreen 单行正文区——贴底设置面板占满外硬帽（07
     expect(emptyLines[17]).toBe('[back r0]');
   });
 
+  it('面板占满外硬帽时终端缩行：retakeGeometry + 新几何 setFixed 零负行 / 零 row-0 定位废字节（修前：收缩擦除自负行起笔，tmux 把 `ESC[0;1H` 当 home 误擦 row 0）', async () => {
+    const { io, screen } = makeRig(ROWS);
+    screen.present(FULL_HISTORY);
+    screen.setFixed(fixedGrid('panel', PANEL_FIXED), { suppressGap: true });
+    expect(line(viewOf(await bufferOf(io, ROWS), ROWS), 0)).toContain('#D11#');
+
+    // 终端自 20 行缩至 18 行：旧固定区高 19 > 新屏高——即刻几何收敛 + 按新几何落 17 行面板
+    const io18 = io as unknown as { rows: number };
+    io18.rows = 18;
+    (screen as unknown as { io: { rows: number } }).io.rows = 18;
+    const frameStart = io.frames.length;
+    screen.retakeGeometry();
+    screen.setFixed(fixedGrid('panel18', ROWS - 3), { suppressGap: true });
+    const bytes = io.frames.slice(frameStart).join('');
+    expect(bytes).not.toMatch(/\x1b\[0;\d+H/); // 零 row-0 相对定位废字节
+    expect(bytes).not.toMatch(/\x1b\[-\d+;\d+H/); // 零负行定位
+    // 新几何面板仍锚底占满外硬帽（单行正文区）：row 1 起为面板行
+    const term = new Terminal({ cols: COLS, rows: 18, allowProposedApi: true, scrollback: 4000 });
+    for (const chunk of io.frames) await new Promise<void>((resolve) => term.write(chunk, () => resolve()));
+    const view18 = Array.from({ length: 18 }, (_, y) =>
+      term.buffer.active.getLine(term.buffer.active.length - 18 + y)?.translateToString(true),
+    );
+    expect(view18[1]).toBe('[panel18 r0]');
+    expect(view18[17]).toBe('[panel18 r16]');
+  });
+
   it('多行正文区（面板未占满外硬帽，30 行屏）：间隔让出后末段可见、在场期回执落正文区、收层全段回屏', async () => {
     const ROWS30 = 30;
     const { io, screen } = makeRig(ROWS30);
