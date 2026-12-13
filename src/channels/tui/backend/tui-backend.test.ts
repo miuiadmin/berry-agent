@@ -16,6 +16,7 @@
  * 硬退复原钩 2031 同写（七役扫描批——复原对称律）、resumeMain 复起重查
  * （七役扫描批——副屏在场窗通知丢弃的补偿面）、colorEnv 三档接线。
  */
+import { Terminal } from '@xterm/headless';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22598,4 +22599,208 @@ describe('五枚设置选择器统一为贴底设置面板：布局预算、双�
       });
     },
   );
+
+  describe('冷读第 2 轮清偿：inline 组合几何（56×20 转录 ≥ 1 行 + /theme ctrl+y 不污染面板）与收层非清屏回填（100×30 / 空会话头卡与引导）', () => {
+    /** 回放 MemoryTerminalIO 全帧至 @xterm/headless 并返回全缓冲与末 rows 行视口 */
+    async function replayScreen(
+      io: MemoryTerminalIO,
+      cols: number,
+      rows: number,
+    ): Promise<{ all: string[]; view: string[] }> {
+      const term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 4000 });
+      for (const chunk of io.frames) await new Promise<void>((resolve) => term.write(chunk, () => resolve()));
+      const active = term.buffer.active;
+      const all = Array.from({ length: active.length }, (_, y) => active.getLine(y)?.translateToString(true) ?? '');
+      return { all, view: all.slice(Math.max(0, all.length - rows)) };
+    }
+
+    /** 构造指定列×行的 inline TuiBackend（注入两行 footer 与可选会话头卡，真机同形） */
+    function makeInlineScreenRig(cols: number, rows: number, withHeader = false) {
+      const io = new MemoryTerminalIO(cols, rows);
+      const clock = new ManualClock();
+      const backend = new TuiBackend(io, {
+        externalEditor: async () => ({ status: 'missing-editor' as const }),
+        schedule: clock.schedule,
+        cancelSchedule: clock.cancel,
+        now: clock.now,
+        fpsCap: 1e6,
+        sessionId: SESSION,
+        footer: FOOTER_RIG,
+        ...(withHeader ? { sessionHeader: { version: '0.1.1', model: 'alpha/m-00', directory: '/tmp/cr2-demo' } } : {}),
+      });
+      backend.start();
+      clock.advance(1);
+      return { io, backend, clock, pump: () => clock.advance(1) };
+    }
+
+    const MANY_30 = Array.from({ length: 30 }, (_, i) => ({
+      spec: i < 15 ? `alpha/m-${String(i).padStart(2, '0')}` : `beta/n-${String(i - 15).padStart(2, '0')}`,
+      provider: i < 15 ? 'alpha' : 'beta',
+      model: i < 15 ? `m-${i}` : `n-${i - 15}`,
+      description: '128K 上下文',
+    }));
+
+    /** 推进假钟跨过帧合并窗，令已入队的 notify 行全部落屏 */
+    const settle = (rig: { clock: ManualClock }): void => rig.clock.advance(400);
+
+    it('inline 56×20：/model 让出间隔行（对话紧邻面板顶行）；/theme 占满外硬帽时 row 0 保留可见对话行、ctrl+y 回执落 row 0 且面板标题行零污染', async () => {
+      const rig = makeInlineScreenRig(56, 20);
+      const { io, backend } = rig;
+      for (let i = 0; i < 16; i++) backend.notify(`历史锚-${i}`);
+      backend.notify('inline-narrow-anchor');
+      settle(rig);
+
+      // 1) /model（本装置无 OSC 11 底色内衬——面板 14 行 + 状态行 2 = 16 行）：间隔让出后
+      //    正文区 4 行（0..3）紧邻面板顶行——最后三条对话行在行 0..2 可见、行 3 为区底空行；
+      //    修前间隔行恒留：正文区仅 3 行（最后一条锚落行 1、行 3 是空白间隔行）
+      expect(backend.openModelPicker(MANY_30, 'alpha/m-00', () => {})).toBe(true);
+      rig.pump();
+      const modelScreen = await replayScreen(io, 56, 20);
+      const titleRow = modelScreen.view.findIndex((line) => line.includes('切换模型'));
+      expect(titleRow).toBe(4);
+      expect(modelScreen.view[2]).toContain('inline-narrow-anchor'); // 修前：行 2 是区底空行
+      expect(modelScreen.view[3]?.trim()).toBe(''); // 区底留空（稳态：下一落笔位）——非间隔行
+      expect(modelScreen.view[19]).toContain('/w'); // 状态行钉屏底
+
+      // 2) Esc 收层后开 /theme（窄窗堆叠预览 17 行 + 状态行 2 = 19：占满外硬帽 rows − 1）——
+      //    单行正文区：row 0 驻留最后一条对话行，面板自 row 1 起
+      io.emitInput('\x1b');
+      rig.clock.advance(50);
+      rig.pump();
+      expect(
+        backend.openThemes(
+          [
+            { name: 'auto', detail: '跟随终端', broken: false },
+            { name: 'dark', detail: '深色', broken: false },
+            { name: 'light', detail: '浅色', broken: false },
+          ],
+          'auto',
+          () => {},
+        ),
+      ).toBe(true);
+      rig.pump();
+      const themeOpen = await replayScreen(io, 56, 20);
+      const themeTitleRow = themeOpen.view.findIndex((line) => line.includes('选择主题'));
+      expect(themeTitleRow).toBe(1); // 修前：row 0 是空白间隔行——零对话可见
+      expect(themeOpen.view[0]).toContain('inline-narrow-anchor');
+
+      // 3) ctrl+y 复制主题名：回执落 row 0（驻留行让位入 scrollback），面板标题行完整不破
+      io.emitInput('\x19');
+      rig.pump();
+      const themeScreen = await replayScreen(io, 56, 20);
+      expect(themeScreen.view[0]).toContain('已复制主题名：auto');
+      expect(themeScreen.view[1]).toContain('选择主题');
+      expect(themeScreen.all.some((line) => line.includes('inline-narrow-anchor'))).toBe(true); // 零丢行
+      expect(themeScreen.all.filter((line) => line.includes('inline-narrow-anchor'))).toHaveLength(1); // 恰一次
+    });
+
+    it('inline 100×30 满屏对话：/model 收层非清屏回填末段紧邻输入框（零 19 行空洞、零 2J/3J/1049），Enter 选定回执紧接末段之上', async () => {
+      const { io, backend, clock, pump } = makeInlineScreenRig(100, 30);
+      backend.notify('SCROLLBACK-ANCHOR-CR2');
+      for (let i = 0; i < 30; i++) backend.notify(`对话流回执-${String(i).padStart(2, '0')}`);
+      pump();
+
+      const beforeOpenIdx = io.frames.length;
+      expect(backend.openModelPicker(MANY_30, 'alpha/m-00', () => {})).toBe(true);
+      pump();
+      io.emitInput('\x1b');
+      clock.advance(50);
+      pump();
+
+      const cycleBytes = io.frames.slice(beforeOpenIdx).join('');
+      expect(cycleBytes).not.toContain('\x1b[?1049h');
+      expect(cycleBytes).not.toContain('\x1b[?1049l');
+      expect(cycleBytes).not.toContain('\x1b[2J');
+      expect(cycleBytes).not.toContain('\x1b[3J');
+
+      const afterEsc = await replayScreen(io, 100, 30);
+      // 输入框上方正文区由末段铺满：最后一条回执落在紧邻输入框的倒数正文行（行 22..24，绝非停在行 7 下留空洞）
+      const composerRow = afterEsc.view.findIndex((line) => line.includes('输入消息'));
+      expect(composerRow).toBeGreaterThanOrEqual(24);
+      const lastLineRow = afterEsc.view.findIndex((line) => line.includes('对话流回执-29'));
+      expect(lastLineRow).toBeGreaterThanOrEqual(composerRow - 4);
+      expect(lastLineRow).toBeLessThan(composerRow);
+      expect(afterEsc.all.some((line) => line.includes('SCROLLBACK-ANCHOR-CR2'))).toBe(true);
+
+      // 再次打开并用 Enter 选定触发回执：回执落在输入框正上方（紧邻对话流回执-29），不悬浮屏中
+      expect(
+        backend.openModelPicker(MANY_30, 'alpha/m-00', (spec) => {
+          backend.notify(`已切换默认模型：${spec}`);
+        }),
+      ).toBe(true);
+      pump();
+      io.emitInput('\r');
+      pump();
+      const afterSelect = await replayScreen(io, 100, 30);
+      const receiptRow = afterSelect.view.findIndex((line) => line.includes('已切换默认模型'));
+      const composerRow2 = afterSelect.view.findIndex((line) => line.includes('输入消息'));
+      expect(receiptRow).toBeGreaterThanOrEqual(composerRow2 - 4);
+      expect(receiptRow).toBeLessThan(composerRow2);
+    });
+
+    it('inline 贴底设置面板在场时终退：先收层重写转录可见窗再出屏——被面板遮住的对话末段不随 ED 0 清固定区消失在终端', async () => {
+      const rig = makeInlineScreenRig(56, 20);
+      const { io, backend } = rig;
+      for (let i = 0; i < 16; i++) backend.notify(`终退锚-${String(i).padStart(2, '0')}`);
+      settle(rig);
+      // /theme 窄窗堆叠预览占满外硬帽（单行正文区）：开层把 13 行对话推入 scrollback、仅末行驻留 row 0
+      expect(
+        backend.openThemes(
+          [
+            { name: 'auto', detail: '跟随终端', broken: false },
+            { name: 'dark', detail: '深色', broken: false },
+            { name: 'light', detail: '浅色', broken: false },
+          ],
+          'auto',
+          () => {},
+        ),
+      ).toBe(true);
+      rig.pump();
+      const openScreen = await replayScreen(io, 56, 20);
+      expect(openScreen.view.findIndex((line) => line.includes('选择主题'))).toBe(1);
+
+      // 面板在场直接终退：先收层并重写可见窗（末段回屏），再出屏清固定区
+      backend.stop();
+      const afterStop = await replayScreen(io, 56, 20);
+      expect(afterStop.view.some((line) => line.includes('选择主题'))).toBe(false); // 面板随固定区清除
+      // 本装置常态固定区 4 行（输入框 2 + 状态行 2）+ 间隔行 1：正文区行 0..13——让出的 13 行由末段铺满
+      expect(afterStop.view[12]).toContain('终退锚-15'); // 对话末段回屏后钉在正文区底
+      expect(afterStop.view[11]).toContain('终退锚-14');
+      expect(afterStop.view[13]?.trim()).toBe(''); // 区底空行（稳态）
+      expect(afterStop.view[0]).toContain('终退锚-03');
+    });
+
+    it('inline 空会话（100×30 与 56×20）：开合 /model 后会话头卡与空态引导完整回场', async () => {
+      // 1) 100×30 空会话：开合后头卡与空态引导（输入消息开始对话）双双在屏
+      const wide = makeInlineScreenRig(100, 30, true);
+      const wideBefore = await replayScreen(wide.io, 100, 30);
+      expect(wideBefore.view.join('\n')).toContain('berry-agent');
+      expect(wideBefore.view.join('\n')).toContain('输入消息开始对话');
+
+      expect(wide.backend.openModelPicker(MANY_30, 'alpha/m-00', () => {})).toBe(true);
+      wide.pump();
+      wide.io.emitInput('\x1b');
+      wide.clock.advance(50);
+      wide.pump();
+      const wideAfter = await replayScreen(wide.io, 100, 30);
+      expect(wideAfter.view.join('\n')).toContain('berry-agent');
+      expect(wideAfter.view.join('\n')).toContain('输入消息开始对话');
+
+      // 2) 56×20 空会话：开面板时头卡被压入 scrollback，收层回填后头卡三行完整回场
+      const narrow = makeInlineScreenRig(56, 20, true);
+      const narrowBefore = await replayScreen(narrow.io, 56, 20);
+      expect(narrowBefore.view.join('\n')).toContain('berry-agent');
+      expect(narrowBefore.view.join('\n')).toContain('/tmp/cr2-demo');
+
+      expect(narrow.backend.openModelPicker(MANY_30, 'alpha/m-00', () => {})).toBe(true);
+      narrow.pump();
+      narrow.io.emitInput('\x1b');
+      narrow.clock.advance(50);
+      narrow.pump();
+      const narrowAfter = await replayScreen(narrow.io, 56, 20);
+      expect(narrowAfter.view.join('\n')).toContain('berry-agent');
+      expect(narrowAfter.view.join('\n')).toContain('/tmp/cr2-demo');
+      expect(narrowAfter.view.join('\n')).toContain('输入消息开始对话');
+    });
+  });
 });

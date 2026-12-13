@@ -1363,12 +1363,73 @@ function startMultiModelSession(mode: 'inline' | 'owned', width: number, height:
 
 describe('贴底设置面板真终端实拍锁（100×30 与 56×20、inline 与 owned——07 篇 L220 ⑦）', () => {
   it.skipIf(!hasUsableTmux())(
-    'inline 模式 100×30 与 56×20：/model 贴底锚定、对话与头卡可见、零 1049、超 9 项无编号槽、关闭后滚动缓冲保留',
+    'inline 模式 100×30 与 56×20：/model 贴底锚定、对话与头卡可见、零 1049、超 9 项无编号槽、关闭后滚动缓冲保留；空会话开合头卡与引导回场；56×20 面板上方保留可见转录行且回执不落间隔行；收层末段对话紧邻输入框',
     async () => {
       const session = startMultiModelSession('inline', 100, 30);
       await waitForStartup(session.name);
+
+      // 0) 空会话开合回场（冷读第 2 轮清偿——修前：开合 /model 后点阵引导乃至头卡一并消失，
+      //    打一字再删才恢复）：100×30 空会话头卡与空态引导开合前后均在屏
+      const emptyHasChrome = (lines: readonly string[]): boolean =>
+        lines.some((line) => line.includes('berry-agent')) && lines.some((line) => line.includes('输入消息开始对话'));
+      expect(emptyHasChrome(captureLines(session.name))).toBe(true);
+      sendLiteral(session.name, '/model');
+      sendKey(session.name, 'Enter');
+      await waitForScreen('inline 空会话 100×30 /model 贴底呈现', STEP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((line) => line.includes('切换模型')),
+      );
+      sendKey(session.name, 'Escape');
+      await waitForScreen(
+        'inline 空会话 100×30 /model 收层',
+        ESC_DISMISS_TIMEOUT_MS,
+        session.name,
+        (lines) => !lines.some((line) => line.includes('切换模型')) && lines.some(isComposerLine),
+      );
+      expect(emptyHasChrome(captureLines(session.name))).toBe(true);
+
+      // 0b) 缩窗至 56×20（仍为空会话）：头卡三行 + 引导在屏；开 /model（占满外硬帽——单行正文区）
+      //     时标题之上保留可见转录行（头卡末行驻留 row 0），收层后头卡与引导完整回场
+      expect(tmux(['resize-window', '-t', session.name, '-x', '56', '-y', '20']).status).toBe(0);
+      await waitForScreen(
+        'inline 空会话缩窗至 56×20 就绪',
+        STEP_TIMEOUT_MS,
+        session.name,
+        (lines) => lines.length === 21,
+      );
+      await sleep(300); // 越过 75ms resize 权威重建窗
+      const emptyNarrowBefore = captureLines(session.name);
+      expect(emptyNarrowBefore.some((line) => line.includes('berry-agent'))).toBe(true);
+      expect(emptyNarrowBefore.some((line) => line.includes('输入消息开始对话'))).toBe(true);
+      sendLiteral(session.name, '/model');
+      sendKey(session.name, 'Enter');
+      await waitForScreen(
+        'inline 空会话 56×20 /model 窄矮屏呈现',
+        STEP_TIMEOUT_MS,
+        session.name,
+        (lines) => lines.length === 21 && lines.some((line) => line.includes('切换模型')),
+      );
+      const emptyNarrowOpen = captureLines(session.name);
+      expect(emptyNarrowOpen.findIndex((line) => line.includes('切换模型'))).toBe(1); // 修前：row 0 是空白间隔行
+      expect(emptyNarrowOpen[0] ?? '').toMatch(/tui-tmux-picker-inline-ws-/); // 头卡末行驻留——标题之上可见转录行
+      sendKey(session.name, 'Escape');
+      await waitForScreen(
+        'inline 空会话 56×20 /model 收层',
+        ESC_DISMISS_TIMEOUT_MS,
+        session.name,
+        (lines) => !lines.some((line) => line.includes('切换模型')) && lines.some(isComposerLine),
+      );
+      const emptyNarrowAfter = captureLines(session.name);
+      expect(emptyNarrowAfter.some((line) => line.includes('berry-agent'))).toBe(true);
+      expect(
+        emptyNarrowAfter.some((line) => line.includes('/tmp/') || line.includes('tui-tmux-picker-inline-ws-')),
+      ).toBe(true);
+      expect(emptyNarrowAfter.some((line) => line.includes('输入消息开始对话'))).toBe(true);
+      expect(tmux(['resize-window', '-t', session.name, '-x', '100', '-y', '30']).status).toBe(0);
+      await waitForScreen('inline 复原至 100×30', STEP_TIMEOUT_MS, session.name, (lines) => lines.length === 31);
+      await sleep(300);
+
       // 先向对话流写一枚瞬时回执锚（`/rename` 回执不入 durable 块，若关闭 /model 误发 `\x1b[3J` 会永久消失），
-      // 再发多条 `/pwd` 将锚行推入 tmux 原生 scrollback（且留最后一条 `/pwd` 在可视正文区作对话可见锚）
+      // 再发多条 `/pwd` 将锚行推入 tmux 原生滚动缓冲（且留最后一条 `/pwd` 在可视正文区作对话可见锚）
       sendLiteral(session.name, '/rename PICKER-SCROLLBACK-ANCHOR');
       sendKey(session.name, 'Enter');
       await waitForScreen('rename 锚行落屏', STEP_TIMEOUT_MS, session.name, (lines) =>
@@ -1407,7 +1468,7 @@ describe('贴底设置面板真终端实拍锁（100×30 与 56×20、inline 与
       // 面板锚底（非屏顶 row 0），状态行在最底行，无下半屏死黑
       expect(wideTitleRow).toBeGreaterThan(2);
       expect(wideFooterRow).toBe(29);
-      // 面板上方仍可见对话/头卡内容
+      // 面板上方仍可见对话/头卡内容；间隔行已让出——面板顶行之上是转录区底空行（稳态）而非空白间隔行
       const aboveWide = wideLines.slice(0, wideTitleRow).join('\n');
       expect(aboveWide).toMatch(/>_ berry-agent|tui-tmux-picker-inline-ws-/);
       // 30 行终端：行帽 = floor(30×0.4) = 12 → 可见条目行（含分组头）> 8，且超过 9 项无数字编号
@@ -1427,10 +1488,24 @@ describe('贴底设置面板真终端实拍锁（100×30 与 56×20、inline 与
       );
       expect(alternateOn(session.name)).toBe('0');
       expect(captureWithHistory(session.name)).toContain('PICKER-SCROLLBACK-ANCHOR');
+      // 收层非清屏回填（冷读第 2 轮清偿——修前：收层后仅余屏顶数行旧内容、输入框上方 19 行空洞）：
+      // 末段对话紧邻输入框——最后一条 /pwd 回执在输入框之上（隔区底空行与间隔行），其上连续铺满
+      const closedWide = captureLines(session.name);
+      const closedComposerRow = closedWide.findIndex(isComposerLine);
+      // 固定区 5 行（输入框 3 行〔上垫 + › 行 + 下垫〕+ 状态行 2 行）+ 间隔行 1 + 区底空行 1：
+      // `isComposerLine` 匹配输入框中行（index 26）→ 上垫 25、间隔 24、区底 23、对话末行 22（/pwd 折行尾段）、21（路径首行）
+      expect(closedComposerRow).toBeGreaterThanOrEqual(25);
+      expect(closedWide[closedComposerRow - 2] ?? '').toMatch(/^\s*$/); // 间隔行素空
+      expect(closedWide[closedComposerRow - 3] ?? '').toMatch(/^\s*$/); // 区底空行（稳态——下一落笔位）
+      expect(closedWide.slice(closedComposerRow - 6, closedComposerRow - 3).join('\n')).toContain(
+        'tui-tmux-picker-inline-ws-',
+      );
+      for (let row = closedComposerRow - 14; row <= closedComposerRow - 4; row++) {
+        expect((closedWide[row] ?? '').trim(), `row ${row}`).not.toBe(''); // 末段连续铺满、零空洞
+      }
 
       // 3) 缩窗至 56×20 再开 /model：窄窗描述折至下方说明位且与 notice 并显、页脚保住 s 仅本会话、零 1049
-      const resized = tmux(['resize-window', '-t', session.name, '-x', '56', '-y', '20']);
-      expect(resized.status).toBe(0);
+      expect(tmux(['resize-window', '-t', session.name, '-x', '56', '-y', '20']).status).toBe(0);
       await waitForScreen(
         'inline 缩窗至 56×20 就绪',
         STEP_TIMEOUT_MS,
@@ -1438,6 +1513,13 @@ describe('贴底设置面板真终端实拍锁（100×30 与 56×20、inline 与
         (lines) => lines.length === 21, // capture-pane 末带换行 → 20 行 + 尾空串
       );
       await sleep(300); // 越过 75ms resize 权威重建窗
+      // 短回执锚（单行可容于 56 列——与 owned 段 owned-narrow-anchor 同形）：56×20 下面板占满外硬帽，
+      // 以它证「面板上方保留可见转录行」
+      sendLiteral(session.name, '/rename inline-narrow-anchor');
+      sendKey(session.name, 'Enter');
+      await waitForScreen('inline 短回执锚落屏', STEP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((line) => line.includes('inline-narrow-anchor')),
+      );
       sendLiteral(session.name, '/model');
       sendKey(session.name, 'Enter');
       await waitForScreen(
@@ -1466,6 +1548,10 @@ describe('贴底设置面板真终端实拍锁（100×30 与 56×20、inline 与
       expect(narrowDescRow).toBeLessThan(narrowNoteRow);
       expect(narrowNoteRow).toBeLessThan(19); // 说明位在底栏之上
       expect(narrowLines.findIndex((line) => line.includes('s 仅本会话'))).toBeGreaterThan(narrowNoteRow); // 页脚提示在说明位之下
+      // 面板占满外硬帽时标题之上保留可见转录行（冷读第 2 轮清偿——07 篇 L220 ①「保转录区至少 1 行」；
+      // 修前 row 0 是空白间隔行、零对话可见，`narrowTitleRow > 0` 被空白行假绿满足）
+      expect(narrowTitleRow).toBe(1);
+      expect(narrowLines[0] ?? '').toContain('inline-narrow-anchor');
       sendKey(session.name, 'Escape');
       await waitForScreen(
         'inline 56×20 /model 收层回主输入框',
@@ -1474,8 +1560,45 @@ describe('贴底设置面板真终端实拍锁（100×30 与 56×20、inline 与
         (lines) => !lines.some((line) => line.includes('切换模型')) && lines.some(isComposerLine),
       );
       expect(alternateOn(session.name)).toBe('0');
+      // 收层回填：末段对话紧邻输入框（输入框中行之上：上垫 + 间隔 + 区底空行 → 末段正文紧邻其上）
+      const closedNarrow = captureLines(session.name);
+      const closedNarrowComposerRow = closedNarrow.findIndex(isComposerLine);
+      expect(closedNarrowComposerRow).toBeGreaterThanOrEqual(15);
+      expect(closedNarrow[closedNarrowComposerRow - 4] ?? '').toContain('inline-narrow-anchor');
+
+      // 4) 56×20 开 /theme（窄窗堆叠预览占满外硬帽）按 ctrl+y：回执落转录行（row 0）、面板标题行零污染
+      //    （冷读第 2 轮清偿——修前滚动区恰为间隔行本身：回执直接覆写间隔行、连写即覆写面板顶行）
+      sendLiteral(session.name, '/theme');
+      sendKey(session.name, 'Enter');
+      await waitForScreen(
+        'inline 56×20 /theme 贴底呈现',
+        STEP_TIMEOUT_MS,
+        session.name,
+        (lines) => lines.length === 21 && lines.some((line) => line.includes('选择主题')),
+      );
+      const themeOpen = captureLines(session.name);
+      const themeTitleRow = themeOpen.findIndex((line) => line.includes('选择主题'));
+      expect(themeTitleRow).toBe(1);
+      expect(themeOpen[0] ?? '').toContain('inline-narrow-anchor');
+      sendKey(session.name, 'C-y');
+      await waitForScreen('inline 56×20 /theme ctrl+y 回执落屏', STEP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((line) => line.includes('已复制主题名')),
+      );
+      const themeCopied = captureLines(session.name);
+      expect(themeCopied[0] ?? '').toContain('已复制主题名'); // 回执落转录行
+      expect(themeCopied[1] ?? '').toContain('选择主题'); // 面板标题行完整——未被回执覆写
+      expect(themeCopied[19] ?? '').toMatch(/Auto|工作区写/);
+      expect(captureWithHistory(session.name)).toContain('inline-narrow-anchor'); // 驻留行让位入 scrollback——零丢行
+      sendKey(session.name, 'Escape');
+      await waitForScreen(
+        'inline 56×20 /theme 收层回主输入框',
+        ESC_DISMISS_TIMEOUT_MS,
+        session.name,
+        (lines) => !lines.some((line) => line.includes('选择主题')) && lines.some(isComposerLine),
+      );
+      expect(alternateOn(session.name)).toBe('0');
     },
-    90_000,
+    120_000,
   );
 
   it.skipIf(!hasUsableTmux())(

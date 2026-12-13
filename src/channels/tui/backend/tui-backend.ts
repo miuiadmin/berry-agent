@@ -2055,6 +2055,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 排除注意态——双转录模式同路）
    */
   private pickerView: SurfaceView | null = null;
+  /**
+   * 上帧固定区的贴底设置面板态（2026-12-13 冷读第 2 轮清偿）：是否在场 + 在场时固定区
+   * 总高。`renderFixed` 据此判定「面板过渡」帧（开层 / 收层 / 在场期固定区总高变化）——
+   * 终端滚动转录模式下 `MainScreen` 随几何落定自回填环重写转录可见窗，本层紧随补一次
+   * present 重画可变槽尾窗与空态引导（见 `renderFixed` inline 尾段）。
+   */
+  private settingsPanelOpen = false;
+  private settingsPanelRows = -1;
+  /** 面板过渡帧待补的收口 present（由 flush 尾步在 ops 排完后按需执行，不抢跑队列到达序） */
+  private pendingPanelPresent = false;
   /** 副屏加载位帧请求待发柄（R21——单待发合并；closeAlt 收口） */
   private altFrameHandle: unknown = null;
   /**
@@ -3163,6 +3173,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /** 对称出屏：先置停再交驱动终退（在场副屏先收 + 模式串反序 + DECSTBM 复位 + raw 复原）+ 定时器与外显全收 */
   stop(): void {
     if (!this.running) return;
+    // 贴底设置面板在场时终退（2026-12-13 冷读第 2 轮清偿）：先收层并按常态几何落固定区——
+    // 终端滚动转录模式下面板遮住的已定稿末段只在回填环里，须随收层重写回屏；否则随后的
+    // 置停令已排帧作废，这段对话随 LEAVE_MAIN 后的 ED 0 清固定区一并消失在终端
+    if (this.pickerHandle !== null) {
+      this.closePicker();
+      this.runInFrame(() => this.renderFixed());
+      this.pendingPanelPresent = false;
+    }
     // 先置停再收副屏（挖掘 27 轮 [8]）：驱动 closeFull → resume 守卫即 skip，避免终退发出探测
     this.running = false;
     this.altHandle = null;
@@ -5926,6 +5944,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 切焦判定须在位覆盖**前**比对（等回声分治支消费）
     const focusSwitched = sessionId !== this.sessionId;
     const previousSessionId = this.sessionId; // R35：旧焦 id 先取（位覆盖前——存账键）
+    // 切焦前贴底设置面板是否在场（inline 收层回填判据——closePicker 之前取）
+    const pickerWasOpen = focusSwitched && this.pickerHandle !== null;
     this.sessionId = sessionId;
     // 切焦草稿分账（R35——07 §4.1 L253 批注）：先存旧焦稿再还原新焦稿。本位在
     // 投影重建之前——换稿帧经 handleEditorChange 对账链时陈账让位（守卫位），
@@ -6027,6 +6047,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // inline 无此成员——`?.` 短路零行为变化）；多步编舞合入单帧原子写出
     this.runInFrame(() => {
       this.driver.selectSession?.(sessionId);
+      // 终端滚动转录模式切焦前贴底设置面板在场（2026-12-13 冷读第 2 轮清偿）：权威重建
+      // **先**按收层后几何落固定区并非清屏回填转录末段——否则重建落在面板在场的单行
+      // 滚动区里写全量行集、随后收层擦除仍留空洞；本位同帧内随后即被权威重建取代
+      if (pickerWasOpen && !this.driver.geometry.ownsScreen) {
+        this.renderFixed();
+        this.pendingPanelPresent = false;
+      }
       this.driver.repaint(this.rowsSource());
       this.replayTransients(rescued); // 重建后按到达序补吐（槽让位/现宽收口编舞单源）
       // 非聚焦会话完成行待吐账：救助重放之后按到达序各吐一次、吐即清（批注 ③⑦）
@@ -9634,8 +9661,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       }
       // 帧序真源：present op 的行集是入队时的真相（transcript.snapshot 可能已前进
       // ——本循环只按 op 自带快照判定，不回看 flush 时刻 snapshot）
+      let ranPresent = false;
       for (const op of ops) {
         if (op.kind === 'present') {
+          ranPresent = true;
           this.driver.present(
             { blocks: op.blocks, offset: op.offset, themeRevision: op.themeRevision },
             { now: this.now() },
@@ -9663,6 +9692,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       if (this.needFixed) {
         this.needFixed = false;
         this.renderFixed();
+      }
+      // 贴底设置面板过渡收口 present：放在 ops 之后避免抢跑同帧已入队的 transient 到达序；
+      // 同帧已有 present op 时不重复画（已按最新快照收敛）
+      if (this.pendingPanelPresent) {
+        this.pendingPanelPresent = false;
+        if (!ranPresent) this.driver.present(this.rowsSource(), { now: this.now() });
       }
     });
   }
@@ -10838,6 +10873,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     this.popupFrameRows = popupFrameRows;
     // 夹高迟滞跨帧态回存（R69）：本帧夹态 → 存实得高为下帧输入；非夹态 → 清
     this.editorClampHeight = editorClampHeight;
+    // 贴底设置面板过渡判定（开层 / 收层 / 在场期固定区总高变化——见本方法 inline 尾段）
+    const settingsPanelTransition =
+      hasSettingsPanel !== this.settingsPanelOpen || (hasSettingsPanel && layout.total !== this.settingsPanelRows);
+    this.settingsPanelOpen = hasSettingsPanel;
+    this.settingsPanelRows = hasSettingsPanel ? layout.total : -1;
     // SurfaceOptions 下发（B4）：inline 折算常量（弹层 above-composer / 三行栈不分立）由驱动补全
     if (ownsScreen) {
       // owned 声明值（设计稿 §6.1）：弹层 overlay 缺省（交互态 / 失焦 / 栈非空的强制 hidden 与
@@ -10854,6 +10894,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       popupPlacement: 'above-composer',
       separateStatusLine: false,
     });
+    if (!settingsPanelTransition) return;
+    // 贴底设置面板过渡（2026-12-13 冷读第 2 轮清偿）：MainScreen 已随几何落定让出 / 恢复
+    // 间隔行并在收层时非清屏回填已定稿末段；标待补 present 由 flush 尾步（ops 之后）执行，
+    // 既让可变槽尾窗与空态引导按新几何重评，又不打乱同帧已入队 transient 的到达序
+    this.pendingPanelPresent = true;
   }
 
   /**
