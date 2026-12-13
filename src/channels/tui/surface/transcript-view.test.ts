@@ -1112,33 +1112,84 @@ describe('TranscriptView 首轮冷读乙路清偿回归锁', () => {
 });
 
 describe('TranscriptView.topOccupiedRows（owned 空态引导让位读面）', () => {
-  it('空内容返 0；非正上限返 0', () => {
+  /** 渲染到足够高的网格，取「末个非空行下标 + 1」= 内容实际铺到的行数 */
+  function renderedFootprint(view: TranscriptView, width: number): number {
+    const grid = new CellGrid(width, 400);
+    view.render(grid, { row: 0, col: 0, width, height: 400 });
+    let last = -1;
+    dumpRows(grid).forEach((line, i) => {
+      if (line.trim() !== '') last = i;
+    });
+    return last + 1;
+  }
+
+  function tipCell(text: string): RenderedBlockCell {
+    return new RenderedBlockCell({ id: 'tip', lines: [{ plain: text, runs: [] }] });
+  }
+
+  it('空内容返 0；宽或上限非正、非数值返 0，且不产生任何布局（与 render 的几何守卫同律）', () => {
     const view = new TranscriptView();
     expect(view.topOccupiedRows(40, 100)).toBe(0);
     view.sync({ blocks: [headerBlock(), userBlock('甲')], offset: 0 });
     expect(view.topOccupiedRows(40, 0)).toBe(0);
     expect(view.topOccupiedRows(40, -3)).toBe(0);
+    expect(view.topOccupiedRows(0, 10)).toBe(0);
+    expect(view.topOccupiedRows(-4, 10)).toBe(0);
+    expect(view.topOccupiedRows(40, Number.NaN)).toBe(0);
+    expect(view.topOccupiedRows(Number.NaN, 10)).toBe(0);
+    expect(view.cacheStats.entries).toBe(0); // 非法几何零布局、不入缓存
   });
 
-  it('自内容顶起累加物理行（含块间前导空行），累计达上限即止并返回上限', () => {
+  it('入参取整与 render 的布局缓存键同口径：浮点宽不产生错键未命中', () => {
+    const view = new TranscriptView();
+    view.sync({ blocks: [headerBlock()], offset: 0 });
+    expect(view.topOccupiedRows(40.9, 10.7)).toBe(4);
+    expect(view.cacheStats.misses).toBe(1);
+    const grid = new CellGrid(40, 10);
+    view.render(grid, { row: 0, col: 0, width: 40, height: 10 });
+    expect(view.cacheStats.hits).toBeGreaterThanOrEqual(1); // 头卡与上面的占行计数同键命中（render 内对同一块可多次读取）
+    expect(view.cacheStats.misses).toBe(1); // 没有新的未命中——浮点宽没有造成错键
+  });
+
+  it('累计达上限即止并返回上限：上限之外的块不被布局（早退有锁）', () => {
+    const view = new TranscriptView();
+    view.sync({ blocks: [headerBlock(), userBlock('甲'), userBlock('乙'), userBlock('丙')], offset: 0 });
+    expect(view.topOccupiedRows(40, 4)).toBe(4);
+    expect(view.cacheStats.entries).toBe(1); // 只布局了头卡——三个用户块未被触及
+    expect(view.topOccupiedRows(40, 1000)).toBe(16); // 头卡 4 行 + 三个用户块各 4 行（含前导空行）
+    expect(view.cacheStats.entries).toBe(4);
+  });
+
+  it('活槽走零渲染计数：行集不物化、不入缓存，内容远超上限时返回恰为上限', () => {
+    const paragraphs = Array.from({ length: 1800 }, (_, i) => `活槽流式第 ${i + 1} 段内容 payload-line-${i + 1}`).join(
+      '\n\n',
+    );
+    const doc = new StreamingMarkdown(DEFAULT_THEME, 2);
+    doc.update(paragraphs);
+    let rowsForCalls = 0;
+    const originalRowsFor = doc.rowsFor.bind(doc);
+    doc.rowsFor = (w: number): StyledGrapheme[][] => {
+      rowsForCalls++;
+      return originalRowsFor(w);
+    };
+    const view = new TranscriptView();
+    view.sync({ blocks: [headerBlock(), streamingBlock(doc, paragraphs)], offset: 0 });
+    expect(view.topOccupiedRows(40, 12)).toBe(12);
+    expect(rowsForCalls).toBe(0); // 只计数、未物化任何行集
+    expect(view.cacheStats.entries).toBe(1); // 仅头卡入缓存——活槽不入账
+  });
+
+  it('占行数与实际渲染铺到的行数一致：compact / detailed 两态与尾随单元同口径', () => {
     const view = new TranscriptView();
     view.sync(
-      { blocks: [headerBlock(), userBlock('甲')], offset: 0 },
-      { trailingCells: [new RenderedBlockCell({ id: 't', lines: [{ plain: '提示', runs: [] }] })] },
+      { blocks: [headerBlock(), thinkingBlock('思考'.repeat(80), false), userBlock('甲')], offset: 0 },
+      { trailingCells: [tipCell('提示：已保存')] },
     );
-    const full = view.topOccupiedRows(40, 1000);
-    // 头卡 4 行（前导空行 + 标题 + 模型 + 目录）+ 用户块 4 行（含前导空行——块渲染器的块间留白计入）+ 尾随单元 1 行
-    expect(full).toBe(9);
-    expect(view.topOccupiedRows(40, full)).toBe(full);
-    expect(view.topOccupiedRows(40, 5)).toBe(5);
-    expect(view.topOccupiedRows(40, 1)).toBe(1);
-  });
-
-  it('活槽走零渲染计数（不物化行集）：内容远超上限时返回恰为上限', () => {
-    const view = new TranscriptView();
-    const longText = Array.from({ length: 3600 }, (_, i) => `行 ${i}`).join('\n');
-    view.sync({ blocks: [headerBlock(), streamingBlock(null, longText)], offset: 0 });
-    expect(view.topOccupiedRows(40, 12)).toBe(12);
-    expect(view.topOccupiedRows(40, 4)).toBe(4);
+    const compact = view.topOccupiedRows(40, 400);
+    expect(compact).toBe(renderedFootprint(view, 40));
+    view.setPresentation('detailed');
+    const detailed = view.topOccupiedRows(40, 400);
+    expect(detailed).toBeGreaterThan(compact); // 折叠思考在 detailed 态强制展开
+    expect(detailed).toBe(renderedFootprint(view, 40));
   });
 });

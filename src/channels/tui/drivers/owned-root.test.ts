@@ -10,7 +10,7 @@
  *    转录区仅 1 行时不画；
  * 3. 瞬时行尾随单元（`TranscriptView.sync(source, { trailingCells })`——B6 对 B5 的最小加法）：
  *    落在 durable 末块之后、末位活槽之前（与 inline「归 durable 末」同序）；
- * 4. 空态引导画转录区中央（行居中 + 列居中）；转录区容不下全组行诚实缺席；顶侧让位按转录区顶在埧行
+ * 4. 空态引导画转录区中央（行居中 + 列居中）；转录区容不下全组行诚实缺席；顶侧让位按转录区顶在场占行
  *    （会话头卡 4–5 行时引导画在头卡之后——缺陷修复：原固定保留 3 行致引导覆穿头卡末行）；
  * 5. 光标三问：composer 声明 → 用之；转录交互态 → composer 让光标给 footer（期 1 隐）；
  *    栈顶 Inline 视图 → 视图声明；
@@ -131,7 +131,7 @@ function sessionHeader(permissionWord?: string): TranscriptBlock {
     kind: 'session-header',
     version: '0.1.1',
     model: 'openai/gpt-4o',
-    directory: '~/code/berry-scratch/optimize/work',
+    directory: '~/workspace/demo/project',
     theme: THEME,
     ...(permissionWord !== undefined ? { permissionWord } : {}),
   };
@@ -333,7 +333,7 @@ describe('OwnedRoot 空态引导（§6.1：画转录区中央）', () => {
     expect(readAll(renderFrame(root)).join('\n')).not.toContain('输入消息开始对话');
   });
 
-  it('【修前红】头卡占 4 行、转录区缩到 12 行时引导不覆穿头卡：起笔位取转录区顶在埧行之后（原固定保留 3 行）', () => {
+  it('【修前红】头卡占 4 行、转录区缩到 12 行时引导不覆穿头卡：起笔位取转录区顶在场占行之后（原固定保留 3 行）', () => {
     const view = new TranscriptView();
     view.sync({ blocks: [sessionHeader()], offset: 0 });
     const root = new OwnedRoot({ transcriptView: () => view });
