@@ -10305,10 +10305,14 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           // 照每事件入账（上），呈现读数走「窗内覆写暂存、窗满由 tick 冲出」——领沿 / 直通产出
           // 即落缓存并触帧。固定区无可见变化不触帧（态迁移 / 活头领沿 / 隐藏位翻转已各自
           // onChange；逐 delta 无条件 touchFixed 退役——60 Hz 整行重画不再）
-          const countDue = this.countSampler.offer(
-            { turn: this.turnTokensTextNow(), context: this.contextSlotTextNow() },
-            this.now(),
-          );
+          // 本轮读数由缺席转在场 = 语义边界（速度槽相位键「语义边界不吞首帧」同律）：起跑空值
+          // （估值 0 的 thinking_start 形）已领沿起窗时，首枚非空读数若入暂存将迟到一个驻留窗
+          // ——此处先复位采样位令其重新领沿
+          const countsNow = { turn: this.turnTokensTextNow(), context: this.contextSlotTextNow() };
+          if (this.countDisplay !== null && this.countDisplay.turn === '' && countsNow.turn !== '') {
+            this.countSampler.reset();
+          }
+          const countDue = this.countSampler.offer(countsNow, this.now());
           if (countDue !== null && this.applyCountDisplay(countDue.value)) this.touchFixed();
           else if (hideForStreamTail && this.speedDisplayDue()) this.touchFixed(); // R80 隐藏期速度槽显示到期——事件驱动触帧节律维持
         }

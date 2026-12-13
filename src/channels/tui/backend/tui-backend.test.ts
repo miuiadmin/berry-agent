@@ -12011,32 +12011,25 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     };
 
     it('【修前红】折叠标签驻留窗：首个非空预览领沿上屏；窗内增长不入屏；窗满由 tick 冲出（推转录区帧、不触固定区）且标签行宽不回缩', () => {
-      const rig = labelRig();
-      // 先以非思考尾块的 update 领沿计数显示缓存（计数窗早于标签窗 150 ms 起——标签冲出拍计数窗
-      // 未满，固定区触帧可归因：仅任务行 shimmer 自身）
-      emit(rig.backend, {
-        type: 'message_update',
-        role: 'assistant',
-        partial: {
-          role: 'assistant',
-          content: [{ type: 'toolCall', id: 'tc', name: 'read', arguments: {} }],
-          usage,
-          stopReason: 'stop',
-          timestamp: 1,
-        } as unknown as AgentMessage,
-      });
-      rig.pump(); // → t=2
-      rig.clock.advance(150); // → t=152
-      rig.think('**分'); // t=152 领沿——窗 [152, 452)
+      const rig = labelRig(); // 起跑后 t=1
+      rig.think('**分'); // t=1 领沿——标签窗与计数窗同起 [1, 301)
       expect(labelSeq(rig.io.frames)).toEqual(['思考中 · 分（ctrl+x t 展开）']);
-      rig.think('**分析'); // t=153 入暂存
-      rig.think('**分析中**'); // t=154 入暂存（覆盖）
-      expect(labelSeq(rig.io.frames)).toEqual(['思考中 · 分（ctrl+x t 展开）']); // 修前红：逐 delta 右推
-      rig.clock.advance(296); // → t=451（领沿后 299 ms——其间 tick 定时器已过，标签未变；计数窗于 320 拍冲出）
-      expect(labelSeq(rig.io.frames).at(-1)).toBe('思考中 · 分（ctrl+x t 展开）');
-      rig.pump(); // → t=452（窗已满、tick 未到——冲出恒在 tick 位）
-      // 冲出：推转录区帧（driver.present +1）；不触固定区（touchFixed 仅任务行 shimmer 自身的
-      // onChange 一次——taskLine.tick → onChange；标签冲出路径零 touchFixed）
+      // 窗内：标签候选等值（首行不变）而计数在涨——320 拍计数冲出并重起窗 [320, 620)；标签窗到期无暂存即关
+      rig.think('**分\n正文继续');
+      rig.think('**分\n正文继续增长');
+      expect(labelSeq(rig.io.frames)).toEqual(['思考中 · 分（ctrl+x t 展开）']);
+      rig.clock.advance(317); // → t=321
+      // 第二窗：标签窗 [399, 699) 晚于计数窗 [320, 620)——标签冲出拍计数窗未满，固定区触帧可归因
+      rig.clock.advance(78); // → t=399
+      rig.think('**分析'); // t=399 领沿——标签窗 [399, 699)
+      expect(labelSeq(rig.io.frames).at(-1)).toBe('思考中 · 分析（ctrl+x t 展开）');
+      rig.think('**分析中**'); // t=400 入暂存（覆盖）
+      expect(labelSeq(rig.io.frames).at(-1)).toBe('思考中 · 分析（ctrl+x t 展开）'); // 修前红：逐 delta 右推
+      rig.clock.advance(240); // → t=641（tick 640：计数窗到期冲出并重起 [640, 940)；标签窗未满）
+      expect(labelSeq(rig.io.frames).at(-1)).toBe('思考中 · 分析（ctrl+x t 展开）');
+      rig.clock.advance(57); // → t=698（窗满前 1 ms——tick 672 已过）
+      rig.backend.tick(); // t=698——领沿后 299 ms：未到期不冲出
+      rig.clock.advance(1); // → t=699（窗满；探针只计本拍——冲出拍的固定区触帧可归因）
       const spy = spyDriver(rig.backend);
       const inner = rig.backend as unknown as { touchFixed: () => void };
       let touches = 0;
@@ -12047,7 +12040,7 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       };
       rig.backend.tick(); // 冲出——enqueuePresent + requestRender
       expect(spy.presents()).toBe(0); // 写回尚未落帧
-      expect(touches).toBe(1); // 仅 shimmer 推帧
+      expect(touches).toBe(1); // 仅任务行 shimmer 自身的 onChange（taskLine.tick）——标签冲出路径零 touchFixed
       rig.pump();
       expect(spy.presents()).toBe(1); // 恰一次转录区推帧
       expect(labelSeq(rig.io.frames).at(-1)).toBe('思考中 · 分析中（ctrl+x t 展开）');
@@ -12266,6 +12259,22 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       const spy = spyDriver(rig.backend);
       rig.clock.advance(330); // 跨窗满 + 一个 tick 周期
       expect(spy.setFixed()).toBe(1); // 非忙态仍冲出一次
+      rig.backend.stop();
+    });
+    it('【修前红】本轮读数由缺席转在场 = 语义边界：首枚非空读数当帧领沿（不被起跑空值〔估值 0 的 thinking_start 形〕的窗吞 ≤ 300 ms）', () => {
+      const rig = textRig();
+      // 起跑空值（faux 渠道 thinking_start 形——空内容快照：本轮读数缺席、上下文槽在场领沿）
+      const boot = rig.io.frames.length;
+      emit(rig.backend, { type: 'message_update', role: 'assistant', partial: mixedSnapshot([], []) });
+      rig.pump();
+      expect(rig.io.frames.length).toBe(boot); // 空值 update 零可见变化零写出（上下文槽已在屏、本轮读数缺席）
+      const from = rig.io.frames.length;
+      rig.delta('字'); // 窗内（2 ms 后）——首枚非空本轮读数
+      expect(stripAnsi(rig.io.frames.slice(from).join(''))).toContain('本轮   1'); // 修前红：入暂存、窗满才冲出
+      // 其后读数仍走驻留窗（至多每窗一换）
+      const steady = rig.io.frames.length;
+      rig.delta('字'.repeat(9_000));
+      expect(stripAnsi(rig.io.frames.slice(steady).join(''))).not.toContain('9.0K');
       rig.backend.stop();
     });
   });
