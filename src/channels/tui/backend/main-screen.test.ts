@@ -593,100 +593,50 @@ describe('MainScreen 超视口冻结提交', () => {
   });
 });
 
-/* ---------------- 溢出释放节律（挖掘 43 轮件 B——releasedSlotLines 账 + Smooth/CatchUp 两档） ---------------- */
+/* ---------------- 下游直冻与分离双渲染（流式节拍律批②退役 Smooth/CatchUp 第二套释放账） ---------------- */
 
 /**
- * 节律锁语料族：稳定标题前缀 + 长不稳段落尾（无尾随换行 → 尾块恒不稳）。
- * 不稳段落 ≥ 尾窗帽 → 尾窗全被段落行占据——**未冻稳定行不在尾窗可见域**，
- * 冻结升格时点可由帧词面精确观测（冻则在冻结位恰写一次、未冻则零次）——
- * 纯标题语料下未冻稳定行在尾窗可见，升格时点词面不可分。
+ * 直冻锁语料族：稳定标题前缀 + 长不稳段落尾（无尾随换行 → 尾块恒不稳）。
+ * 不稳段落 ≥ 尾窗帽 → 尾窗全被段落行占据——未冻稳定行不在尾窗可见域，
+ * 冻结升格时点可由帧词面精确观测（冻则在冻结位恰写一次、未冻则零次）。
  */
 const paraText = (headCount: number): string => headingText(headCount) + 'A' + 'a'.repeat(80 * 20);
 
-describe('MainScreen 溢出释放节律（43 轮件 B）', () => {
-  /** 节律屏：pacing on（80×10 固定区 2 同基础 rig——now 全经 present 参数注入） */
-  const makePacingScreen = (): { io: MemoryTerminalIO; screen: MainScreen } => {
-    const io = new MemoryTerminalIO(COLS, ROWS);
-    return { io, screen: new MainScreen(io, { fixedHeight: FIXED, streamReleasePacing: true }) };
-  };
-
-  it('①Smooth 节奏：溢出期稳定行 +2/帧匀速冻结（开账即全量后接管）', () => {
-    const { io, screen } = makePacingScreen();
+describe('MainScreen 溢出直冻与让位守恒（Smooth / CatchUp 第二套释放账已随上游 StreamPacer 退役）', () => {
+  it('①直冻节奏：任意稳定行增量溢出期当帧全量冻结（无 Smooth +2 截留、无第二套释放账）', () => {
+    const { io, screen } = makeScreen();
+    expect('releaseBacklogActive' in screen).toBe(false);
     screen.start();
     const doc = new StreamingMarkdown();
-    doc.update(paraText(6)); // 6 标题 + 3 空行 = 11 行稳定——首帧开账即全量（零重放）
+    doc.update(paraText(6)); // 6 标题 + 3 空行 = 11 行稳定
     screen.present([docSlot(paraText(6), doc)], 0, { now: 0 });
-    // 帧2：+2 标题（+4 稳定行）→ 积压 4 → Smooth +2：恰冻 '七'，'八' 留账未升格
+    // 帧2：+2 标题（+4 稳定行）→ 当帧直接全量冻结 '七' 与 '八'（不再按 +2/帧滞留）
     const text2 = paraText(8);
     doc.update(text2);
     io.bytes = '';
     screen.present([docSlot(text2, doc)], 0, { now: 100 });
-    expect(io.bytes).toContain('### 七'); // 冻结升格写出（尾窗被段落占——在场即升格）
-    expect(io.bytes).not.toContain('### 八'); // 未释放——零写出（非尾窗可见）
-    expect(screen.releaseBacklogActive).toBe(true); // 积压观测面在场（tick 排空腿驱动源）
-    // 帧3：同文重呈 → Smooth 再 +2 → '八' 升格、账追平
+    expect(io.bytes).toContain('### 七');
+    expect(io.bytes).toContain('### 八');
+    // 帧3：同文重呈零重复冻结
     io.bytes = '';
     screen.present([docSlot(text2, doc)], 0, { now: 116 });
-    expect(io.bytes).toContain('### 八');
-    expect(screen.releaseBacklogActive).toBe(false); // 追平即归零
+    expect(io.bytes).not.toContain('### 八');
   });
 
-  it('②CatchUp 深门：一帧注入 ≥8 行稳定 → 当帧一跳式全量追平', () => {
-    const { io, screen } = makePacingScreen();
+  it('②让位与回缩：stableNow 回缩帧零新冻结 + 冻结前缀回缩腿重冻恰一次（账卫生面）', () => {
+    const { io, screen } = makeScreen();
     screen.start();
     const doc = new StreamingMarkdown();
     doc.update(paraText(6));
-    screen.present([docSlot(paraText(6), doc)], 0, { now: 0 }); // 开账全冻 11 行
-    const text2 = paraText(11); // +5 标题（+10 稳定行）→ backlog 10 ≥ 8 深门
-    doc.update(text2);
-    io.bytes = '';
-    screen.present([docSlot(text2, doc)], 0, { now: 100 });
-    expect(io.bytes).toContain('### 十一'); // burst 跳到队尾——Smooth 形 '十一' 不可能当帧升格
-    expect(screen.releaseBacklogActive).toBe(false); // 一跳即追平
-  });
-
-  it('③CatchUp 龄门 + 时戳生命周期：积压 ≥120ms 追平；追平清戳 + null 门重戳（小积压再入仍 Smooth）', () => {
-    const { io, screen } = makePacingScreen();
-    screen.start();
-    const doc = new StreamingMarkdown();
-    doc.update(paraText(6));
-    screen.present([docSlot(paraText(6), doc)], 0, { now: 0 }); // 开账全冻；追平清戳 null
-    const text2 = paraText(8);
-    doc.update(text2);
-    screen.present([docSlot(text2, doc)], 0, { now: 100 }); // Smooth +2 → 积压 2、戳 = 100
-    // 帧3：同文停流 120ms → 龄门 CatchUp 一跳追平（深门 2 < 8 不触）
-    io.bytes = '';
-    screen.present([docSlot(text2, doc)], 0, { now: 220 }); // 220 − 100 = 120 ≥ 120
-    expect(io.bytes).toContain('### 八'); // 龄门追平升格
-    expect(screen.releaseBacklogActive).toBe(false);
-    // 帧4：追平后再注 4 行小积压——陈戳已清 + null 门重戳 → 仍 Smooth（+2 非
-    // CatchUp）：'九' 升格、'十' 留账。若陈戳残留（=100/220），400 − 戳 ≥ 120
-    // → 误 CatchUp → '十' 当帧在场 → 红（陈戳清 + null 门双锁锚）
-    const text4 = paraText(10);
-    doc.update(text4);
-    io.bytes = '';
-    screen.present([docSlot(text4, doc)], 0, { now: 400 }); // backlog 4 < 8 深门不触
-    expect(io.bytes).toContain('### 九');
-    expect(io.bytes).not.toContain('### 十');
-  });
-
-  it('④让位与回缩：stableNow 回缩帧零新冻结 + 冻结前缀回缩腿重冻恰一次（账卫生面）', () => {
-    const { io, screen } = makePacingScreen();
-    screen.start();
-    const doc = new StreamingMarkdown();
-    doc.update(paraText(6));
-    screen.present([docSlot(paraText(6), doc)], 0, { now: 0 }); // 开账全冻 11 行
+    screen.present([docSlot(paraText(6), doc)], 0, { now: 0 }); // 全冻 11 行
     doc.update(paraText(8));
-    screen.present([docSlot(paraText(8), doc)], 0, { now: 100 }); // Smooth +2：'七' 冻、积压 2
-    // 回缩帧：doc 回 6 标题（11 行稳定）→ stableNow 11 < released 13 → 让位；
-    // frozen 13 > stableNow 11 → 冻结前缀回缩腿（durableEndRow 回退——scrollback
-    // 旧行副本是 append-only 物理律接受代价）。帧面：零新冻结、无积压
+    screen.present([docSlot(paraText(8), doc)], 0, { now: 100 }); // 全冻至 '八'
+    // 回缩帧：doc 回 6 标题（11 行稳定）→ 冻结前缀回缩腿（durableEndRow 回退）
     const text3 = paraText(6);
     doc.update(text3);
     io.bytes = '';
     screen.present([docSlot(text3, doc)], 0, { now: 150 });
-    expect(io.bytes).not.toContain('### 八'); // 已裁块零冻结（从未升格——账不越 stableNow）
-    expect(screen.releaseBacklogActive).toBe(false); // 让位后无积压（账卫生观测面）
+    expect(io.bytes).not.toContain('### 八'); // 已裁块零冻结
     // 再增长：'七' 经回缩腿退账后重冻恰一次（让位账从 11 起算——无残留虚账）
     doc.update(paraText(7));
     io.bytes = '';
@@ -694,34 +644,29 @@ describe('MainScreen 溢出释放节律（43 轮件 B）', () => {
     expect(io.bytes.split('### 七').length - 1).toBe(1); // 重冻恰一次
   });
 
-  it('⑤新槽开账即全量：epoch 变更哨兵腿——旧槽回缩小账不跨槽（新槽首帧无积压）', () => {
-    const { io, screen } = makePacingScreen();
+  it('③新槽开账：epoch 变更冻结账归零，新槽首帧按自身稳定前缀直冻', () => {
+    const { io, screen } = makeScreen();
     screen.start();
     const docA = new StreamingMarkdown();
     docA.update(paraText(6));
-    screen.present([docSlot(paraText(6), docA, 1)], 0, { now: 0 }); // 槽 A 开账全冻
+    screen.present([docSlot(paraText(6), docA, 1)], 0, { now: 0 });
     docA.update(paraText(3));
-    screen.present([docSlot(paraText(3), docA, 1)], 0, { now: 50 }); // 槽 A 回缩 → released 让位至 5
-    // 槽 B（epoch 2）首帧：开账即全量（哨兵 −1 消费）——旧槽小账 5 不跨槽误判
-    // 积压；坏形（无开账）released 5 < stableNow 11 → releaseBacklogActive true → 红
+    screen.present([docSlot(paraText(3), docA, 1)], 0, { now: 50 });
     const docB = new StreamingMarkdown();
     docB.update(paraText(6));
     io.bytes = '';
     screen.present([docSlot(paraText(6), docB, 2)], 0, { now: 100 });
-    expect(io.bytes).toContain('### 六'); // 开账全量冻结（全稳定前缀当帧升格）
-    expect(screen.releaseBacklogActive).toBe(false); // 开账即全量零积压
+    expect(io.bytes).toContain('### 六'); // 新槽全稳定前缀当帧升格
   });
 
-  it('⑥混合形回归锁（42 轮洞修前红）：不稳尾 > 窗容——冻结写真稳定前缀、定稿零缺行', () => {
-    const { io, screen } = makeScreen(); // 缺省 pacing off——正确性修复不受节律门控
+  it('④混合形回归锁（42 轮洞修前红）：不稳尾 > 窗容——冻结写真稳定前缀、定稿零缺行', () => {
+    const { io, screen } = makeScreen();
     screen.start();
     const text = paraText(4); // 4 闭标题（7 稳定行）+ 21 行不稳段落——42 轮 PoC 几何
     const doc = new StreamingMarkdown();
     doc.update(text);
     io.bytes = '';
     screen.present([docSlot(text, doc)]);
-    // 修前（42 轮单调用帽耦合）：effectiveStart 回抬 → 冻结循环写窗底段落行、
-    // 标题 0 次写出（PoC 实证红锚）——修后冻结带帽无穷恒取 [frozen, total)
     for (const n of NUMS.slice(0, 4)) {
       expect(io.bytes.split(`### ${n}`).length - 1).toBe(1); // 标题恰写一次（冻结升格）
     }
@@ -730,12 +675,12 @@ describe('MainScreen 溢出释放节律（43 轮件 B）', () => {
     io.bytes = '';
     screen.present([{ kind: 'markdown', doc: MarkdownDoc.of(text) }]);
     for (const n of NUMS.slice(0, 4)) {
-      expect(io.bytes).not.toContain(`### ${n}`); // 已冻全量 skip（修前虚账 skip 过头定稿缺行）
+      expect(io.bytes).not.toContain(`### ${n}`); // 已冻全量 skip
     }
     expect(io.bytes).toContain('aaaa'); // 段落定稿直写（合法滚动）
   });
 
-  it('⑦窗头 = frozen 不变量：混合形帧冻结带首行 = 稳定前缀首行（非段落行）', () => {
+  it('⑤窗头 = frozen 不变量：混合形帧冻结带首行 = 稳定前缀首行（非段落行）', () => {
     const { io, screen } = makeScreen();
     screen.start();
     const text = paraText(4);
@@ -743,38 +688,22 @@ describe('MainScreen 溢出释放节律（43 轮件 B）', () => {
     doc.update(text);
     io.bytes = '';
     screen.present([docSlot(text, doc)]);
-    // 帧字节序：稳定前缀首行先于任何段落行——修前冻结带写窗底段落行（段落
-    // 词面先现或标题缺席）
     const stripped = stripAnsi(io.bytes);
-    expect(stripped.indexOf('### 一')).toBeGreaterThanOrEqual(0); // 在场前置（修前 −1）
-    expect(stripped.indexOf('### 一')).toBeLessThan(stripped.indexOf('aaaa')); // 前缀先行
+    expect(stripped.indexOf('### 一')).toBeGreaterThanOrEqual(0);
+    expect(stripped.indexOf('### 一')).toBeLessThan(stripped.indexOf('aaaa'));
   });
 
-  it('⑧pacing off（缺省）+ now 在场：恒全量冻结（42 轮行为零回退）', () => {
+  it('⑥now 在场或缺席恒直冻全量（与时基解耦——节拍单源归上游 StreamPacer）', () => {
     const { io, screen } = makeScreen();
     screen.start();
     const text = paraText(10); // 10 标题 19 稳定行 + 不稳段落尾
     const doc = new StreamingMarkdown();
     doc.update(text);
     io.bytes = '';
-    screen.present([docSlot(text, doc)], 0, { now: 500 }); // pacing off 门优先于节拍
+    screen.present([docSlot(text, doc)], 0, { now: 500 });
     for (const n of NUMS) {
-      expect(io.bytes.split(`### ${n}`).length - 1).toBe(1); // 全量冻结恰一次
+      expect(io.bytes.split(`### ${n}`).length - 1).toBe(1);
     }
-  });
-
-  it('⑨now 缺席（同步直出档）：时基失效恒全量追平（回退形）', () => {
-    const { io, screen } = makePacingScreen(); // pacing on 但 now 缺席——回退形
-    screen.start();
-    const text = paraText(10);
-    const doc = new StreamingMarkdown();
-    doc.update(text);
-    io.bytes = '';
-    screen.present([docSlot(text, doc)]); // 无 opts——+Infinity 时基
-    for (const n of NUMS) {
-      expect(io.bytes.split(`### ${n}`).length - 1).toBe(1); // 全量追平恰一次
-    }
-    expect(screen.releaseBacklogActive).toBe(false); // 全量形零积压
   });
 });
 
@@ -1900,40 +1829,29 @@ describe('Phase 0 P0-8：tailCap 对齐 capacity、尾窗与引导抵底免尾�
     expect(rowOf(term2, 6)).toBe(''); // 原 URL 续行被 D 段擦净
   });
 
-  it('Smooth 积压含多物理行 URL：按 frozenBand.heights 顺向累加物理高至 tailCap，零触滚且定稿每行恰 1 份（P0-8）', async () => {
-    // 20 列 × 10 行, fixed=2 → regionBottom=6（容量 7）。启用 streamReleasePacing。
+  it('上游分拍释放含多物理行 URL：下游直冻且定稿每条 URL 恰 1 份，零双份重影（P0-8 迁移锁）', async () => {
+    // 20 列 × 10 行, fixed=2 → regionBottom=6（容量 7）。模拟上游 StreamPacer 逐行放行多物理行 URL。
     const io = new MemoryTerminalIO(20, 10);
-    const screen = new MainScreen(io, { fixedHeight: 2, streamReleasePacing: true });
+    const screen = new MainScreen(io, { fixedHeight: 2 });
     screen.start();
     const doc = new StreamingMarkdown();
-    // 首帧建立基准（1 行稳定，released = 1）
-    const p1 = 'h1\n\n';
-    doc.update(p1);
-    screen.present([docSlot(p1, doc)], 0, { now: 0 });
-    // 帧 2：一次推进 4 条多物理行 URL 稳定行 + 未稳尾（backlog < 8 进 Smooth 匀速 +2 行）。
-    // 每条 URL 占 2 物理行（@20 列），若按渲染行 slice(freezeNow, freezeNow + tailCap) 会写出 > tailCap 物理行触滚造双份重影！
     const u1 = 'https://e.co/1111111111111';
     const u2 = 'https://e.co/2222222222222';
     const u3 = 'https://e.co/3333333333333';
     const u4 = 'https://e.co/4444444444444';
-    const text2 = `h1\n\n${u1}\n${u2}\n${u3}\n${u4}\nTAIL_UNSTABLE`;
-    doc.update(text2);
-    const f2Start = io.frames.length;
-    screen.present([docSlot(text2, doc)], 0, { now: 16 });
-    expect(screen.releaseBacklogActive).toBe(true); // 确进 Smooth 积压分支
-    const frame2Plain = stripAnsi(io.frames.slice(f2Start).join(''));
-    // 本帧冻结 h1+空行+u1（占行 0..3，tailCap=3），顺向按物理高仅容 u2（2 物理行），不得跳前写 TAIL_UNSTABLE 或越 tailCap 写 u3/u4
-    expect(frame2Plain).not.toContain('TAIL_UNSTABLE');
-    expect(frame2Plain).not.toContain('3333333');
-    expect(frame2Plain).not.toContain('4444444');
-    // 验证 frame2 时刻零越界触滚
-    const termMid = await renderXterm(20, 10, io.frames);
-    expect(termMid.buffer.active.baseY).toBe(0);
-
-    // 持续推进直到积压排空，再以定稿 markdown 收口；检查每条 URL 在 scrollback + 视口中恰出现 1 份
-    screen.present([docSlot(text2, doc)], 0, { now: 32 });
-    screen.present([docSlot(text2, doc)], 0, { now: 48 });
-    screen.present([{ kind: 'markdown', doc: MarkdownDoc.of(text2) }], 0, { now: 64 });
+    const steps = [
+      'h1\n\n',
+      `h1\n\n${u1}\n`,
+      `h1\n\n${u1}\n${u2}\n`,
+      `h1\n\n${u1}\n${u2}\n${u3}\n`,
+      `h1\n\n${u1}\n${u2}\n${u3}\n${u4}\nTAIL_UNSTABLE`,
+    ];
+    for (let i = 0; i < steps.length; i++) {
+      doc.update(steps[i]!);
+      screen.present([docSlot(steps[i]!, doc)], 0, { now: i * 32 });
+    }
+    const finalText = steps[steps.length - 1]!;
+    screen.present([{ kind: 'markdown', doc: MarkdownDoc.of(finalText) }], 0, { now: steps.length * 32 });
 
     const term = await renderXterm(20, 10, io.frames);
     const fullBufferLines: string[] = [];

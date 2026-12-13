@@ -167,7 +167,7 @@ import {
   sanitizeNotifyText,
 } from './osc.js';
 import { allocateFixedBudget, EDITOR_MIN_HEIGHT, fixedBudgetRows, overlayCapRows } from './fixed-budget.js';
-import { OverlaySampler, STREAM_PACING_PARAMS } from './stream-pacer.js';
+import { OverlaySampler, STREAM_PACING_PARAMS, StreamPacer, type PacerSnapshot } from './stream-pacer.js';
 import { StatusLine } from '../status/status-line.js';
 import {
   COMPACTION_SECONDS_TICK_MS,
@@ -1573,22 +1573,6 @@ const ZERO_USAGE: UsageAccumulation = Object.freeze({
 const DIM_SGR = buildSgr({ dim: true });
 
 /**
- * 累计快照尾块分诊（V-4 注⑪⑦ 态② 细分驱动面）：message_update 载荷
- * partial 是累计快照（stream.ts 就地替换律）——尾块型即当前流相位：
- * thinking 尾块 = 思考相位 / text 尾块 = 生成相位（toolCall 等其他尾块与
- * 空 content 返 null——维持现词面，不误迁）。零新事件型（生产流 delta 已
- * 折叠为快照——路三冷读闸定谳）。
- */
-function tailBlockKind(partial: AgentMessage): 'thinking' | 'text' | null {
-  const content = partial.content;
-  if (!Array.isArray(content) || content.length === 0) return null;
-  const last = content[content.length - 1];
-  if (last.type === 'thinking') return 'thinking';
-  if (last.type === 'text') return 'text';
-  return null;
-}
-
-/**
  * 思考活状态头提取（流式节拍律批①——07 §4.1 L220 ① 活头判定；翻档 R29/spec-97
  * latest_summary_line 律〔2026-12-02 批，L352 翻档注〕的「该行以 `**` 起头则取
  * 粗体 + 闭合 `**` 之后的尾文」与「非粗体行整行当头（纯文本推理行亦出头）」两句）：
@@ -1625,23 +1609,6 @@ export function extractThinkingHead(text: string): string | null {
     }
     const header = singleLineHeader(inner); // 仅取首个闭合内文——闭合后尾文忽略
     if (header !== '') return header; // 空粗体 / 空粗斜体剥后为空——跳过续扫
-  }
-  return null;
-}
-
-/**
- * 末思考块活头取数口（partial 累计快照——倒扫 content 取末 thinking 块）：换块即
- * 清头从新块重提（块界清头重建律——与 tailBlockKind 同依赖 stream.ts 就地替换律；
- * 块身份判据 = 末块在 content 的下标，见 thinkingHeaderBlockIndex）；redacted/
- * 无 thinking 块形自然走 null。轨道 B 落码后本口改读节拍件镜像留存的最新原文
- * （不经匀速队列、换块边界与已放行面同步）——届时只换取数源、不改调用面。
- */
-function thinkingTailHeader(partial: AgentMessage): string | null {
-  const content = partial.content;
-  if (!Array.isArray(content)) return null;
-  for (let i = content.length - 1; i >= 0; i--) {
-    const block = content[i]!;
-    if (block.type === 'thinking') return extractThinkingHead(block.thinking);
   }
   return null;
 }
@@ -1916,11 +1883,17 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   /** 态⑤ 秒针拍定时器句柄（动效关下态⑤在场期周期 1000ms——回调只请帧） */
   private compactionSecondsHandle: unknown = null;
   /**
-   * 末枚 delta 的尾块类别（thinking / text / 空）——复原律重建态① 时重算 R80
-   * 隐藏位的留存输入（帧内局部量 `tailBlockKind` 出帧即弃，此位留存；新消息
-   * 起跑复位）。
+   * 已放行块序列末块类别（thinking / text / 空）——复原律重建态① 时重算 R80
+   * 隐藏位的留存输入（07 篇 L272 ②）；新消息起跑复位。
    */
   private lastTailKind: 'thinking' | 'text' | null = null;
+  /**
+   * R80 隐藏态槽内单调锁（07 §4.1 L220 ⑦ & L272 ②）：
+   * 同一流式消息槽内首次满足 `hasTextTail ∧ 已放行尾非思考` 触发隐藏后置 true，
+   * 至本消息 message_end 摘槽前交错重入思考不再将任务行恢复为量高 1；
+   * 硬例外（retry_wait_start / agent_end failed）与切焦 onRepaint 重置优先于本锁。
+   */
+  private slotStreamTailHiddenLocked = false;
   /**
    * 活动指示样式（R21／R77——settings activityIndicator 键装配铸值；任务状态行与
    * 回看器历史加载行同源消费：缺省 bullet〔微光〕/ braille〔可选转轮〕）
@@ -2325,11 +2298,31 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private thinkingHeaderBlockIndex: number | null = null;
   /**
-   * 轨道 A 直通旗（流式节拍律批①——07 §4.1 L220 ① 末段「全链路零延迟直通条件」）：
-   * 同步单测模式（无调度器）∨ 动效关 = 状态摘要不节流不缓存、全量即时直出。与驱动
-   * 节律门 streamReleasePacing 谓词同源取反（构造期一次定格——两旗皆 readonly）。
+   * 流式直通旗（07 §4.1 L220「全链路零延迟直通条件」）：
+   * 同步单测模式（无调度器）∨ 动效关 = 轨道 A 不节流不缓存、轨道 B 不缓冲不短收尾、
+   * 全链路零延迟直出（构造期一次定格——readonly）。
    */
   private readonly trackADirect: boolean;
+  /** 轨道 B 流式节拍件（07 §4.1 L220 ②③④：正文与展开思考体匀速放行 + 200 ms 短收尾） */
+  private readonly pacer: StreamPacer;
+  /**
+   * message_end ≤ 200 ms 短收尾挂起槽（07 §4.1 L220 ④）：
+   * 仅挂起转录槽定稿换装（transcript.applyEvent / R107 / taskLine.endStream /
+   * maybePromoteDelayedApprovals），用量与统计账已在到达当拍立即落账。
+   */
+  private pendingMessageEnd: {
+    readonly env: SessionEnvelope;
+    readonly hasToolCall: boolean;
+  } | null = null;
+  /**
+   * 短收尾窗内到达的 agent_end(completed) 终态可见呈现挂起槽（07 §4.1 L220 ④）：
+   * 静默先行突变与内部记账已在到达当拍立即落账；全部终态可见呈现连同 runSeedAt 清账
+   * 统一挂起至短收尾终拍与 pendingMessageEnd 同帧落位。
+   */
+  private pendingAgentEndCompleted: {
+    readonly env: SessionEnvelope;
+    readonly event: Extract<AgentEvent, { type: 'agent_end' }>;
+  } | null = null;
   /**
    * 任务行活头覆盖采样位（轨道 A——L220 ①「活头判定与最小驻留窗」）：合法粗体活头
    * 领沿生效并起窗，窗内新头入覆盖暂存、窗满由 tick 冲出（每窗至多换一次、右侧括号段
@@ -2851,6 +2844,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 轨道 A 直通旗 + 活头覆盖采样位装配（流式节拍律批①）：节拍数值取参数表单源
     // （设计初值——真终端标定后回填），窗长经采样位构造参注入
     this.trackADirect = this.scheduleFn === null || !this.animationsEnabled;
+    this.pacer = new StreamPacer({
+      passthrough: this.trackADirect,
+      params: STREAM_PACING_PARAMS,
+    });
     this.headSampler = new OverlaySampler<string>({
       windowMs: STREAM_PACING_PARAMS.headMinDwellMs,
       passthrough: this.trackADirect,
@@ -3133,7 +3130,6 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
             new InlineDriver(driverIo, {
               ...driverOptions,
               fixedHeight: 4,
-              streamReleasePacing: !this.trackADirect,
             }));
     this.driver = assembleDriver(io, {
       viewStack: this.stack,
@@ -3238,6 +3234,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (!this.running) return;
     // 先置停再收副屏（挖掘 27 轮 [8]）：驱动 closeFull → resume 守卫即 skip，避免终退发出探测
     this.running = false;
+    this.pacer.reset();
+    this.pendingMessageEnd = null;
+    this.pendingAgentEndCompleted = null;
+    this.slotStreamTailHiddenLocked = false;
     this.altHandle = null;
     this.closePicker();
     this.approvalAltOwner = null;
@@ -3283,6 +3283,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * `onDriverSuspended` 收口编排层瞬时行转账 / 帧与 tick 定时器 / 编辑器陈态。
    */
   suspendMain(reason: SuspendReason = 'handoff'): void {
+    this.flushPacerAndCompletePending(); // 通用排空（07 §4.1 L220 ④）：挂起前排空在途队列与挂起定稿
     this.driver.suspend(reason);
   }
 
@@ -4267,6 +4268,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   private openPicker(createView: (onExit: () => void) => SurfaceView): boolean {
     // 双向互斥判据单源 canOpenPicker
     if (!this.canOpenPicker()) return false;
+    this.flushPacerAndCompletePending(); // 通用排空（07 §4.1 L220 ④）：开面板前排空在途队列与挂起定稿
     if (this.driver.geometry.ownsScreen) {
       this.driver.discardPendingInput('escape+preedit');
       this.disarmBacktrack();
@@ -5117,14 +5119,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 重建态① 的 R80 隐藏位（三真：流式槽开 ∧ 文本尾窗行数 > 0 ∧ 末枚 delta 尾类
-   * 非思考——07 篇 L271 复原律）。尾类为帧内局部量，后端留存 `lastTailKind`；
-   * 槽未开（切焦 / repaint 后投影重建无流式块）恒不隐藏。
+   * 重建态① 的 R80 隐藏位（07 篇 L272 ② 压缩复原律统一判据）：
+   * 流式槽开 ∧ 文本尾窗行数 > 0 ∧（本槽已触发 R80 隐藏单调锁 ∨ 当前已放行尾非思考）。
+   * 有锁分支（压缩在场期文本尾落屏置锁后交错重入思考）复原隐藏（2→0）；无锁分支
+   * （onRepaint 重置单调锁后 R134 首条整包或单包 [text, thinking]）维持 ⑩(k) 思考尾子例（2→1）。
    */
   private compactionStreamTailHidden(): boolean {
     if (this.transcript.snapshot.at(-1)?.kind !== 'streaming') return false;
     if (this.transcript.streamingTextLineCount(this.io.size().columns) <= 0) return false;
-    return this.lastTailKind !== 'thinking';
+    return this.slotStreamTailHiddenLocked || this.lastTailKind !== 'thinking';
   }
 
   /** 记录 → 组件供数视图（只读快照） */
@@ -6038,40 +6041,154 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     return cleared;
   }
 
-  /** 活体信封呈现：渲染归约 + 聚焦态状态面消费（非聚焦摘要行瀑布已退役——07 §4.1 V-0 注①） */
+  /** 活体信封呈现：渲染归约 + 轨道 B 节拍分诊 + 聚焦态状态面消费（非聚焦摘要行瀑布已退役——07 §4.1 V-0 注①） */
   onEnvelope(env: SessionEnvelope, focused: boolean): void {
+    if (focused) {
+      const event = env.event;
+      // 前置强排空（07 §4.1 L220 ④ & 义务 #7）：新阶段事件、agent_end(aborted | failed)、
+      // 非助手 message_end（user / toolResult）与重试事件到达前，无论正常流式期还是短收尾挂起态，
+      // 一律先同步全排并完成挂起定稿换装，严格守住块序与事件因果序。
+      const isNonAssistantEnd =
+        event.type === 'message_end' && (!isStandardMessage(event.message) || event.message.role !== 'assistant');
+      const needsPreFlush =
+        event.type === 'agent_start' ||
+        event.type === 'message_start' ||
+        event.type === 'tool_execution_start' ||
+        event.type === 'retry_wait_start' ||
+        event.type === 'retry_wait_end' ||
+        (event.type === 'agent_end' && event.status !== 'completed') ||
+        isNonAssistantEnd;
+      if (needsPreFlush) this.flushPacerAndCompletePending();
+
+      if (event.type === 'message_start' && event.role === 'assistant') {
+        this.pacer.reset();
+        this.slotStreamTailHiddenLocked = false;
+      }
+
+      // 分支一：聚焦 assistant message_update —— 走 StreamPacer 轨道 B（供数层零降频，呈现面按拍放行）
+      if (event.type === 'message_update' && event.role === 'assistant') {
+        if (this.pendingMessageEnd !== null || this.pendingAgentEndCompleted !== null) {
+          this.flushPacerAndCompletePending();
+        }
+        const now = this.now();
+        if (!this.contextStreamLive) {
+          this.contextStreamLive = true;
+          if (this.turnStreamStartedAt === null) this.turnStreamStartedAt = now;
+        }
+        this.turnEstimator.onUpdate(event.partial);
+        const isR134Adopt = !this.transcript.isSlotOpen;
+        const expanded = this.effectiveThinkingExpanded();
+        const snap = isR134Adopt
+          ? this.pacer.ingestWhole(event.partial, expanded, now)
+          : this.pacer.ingest(event.partial, expanded, now);
+        if (isR134Adopt || snap.releasedChanged) {
+          this.syncReleasedStream(snap, now);
+        } else {
+          // 轨道 B 入队未放行帧：活头仍自已放行末思考块镜像实时提取（不经轨道 B FIFO），
+          // 计数显示缓存照常按驻留窗采样最新估值
+          if (
+            snap.tailKind === 'thinking' &&
+            snap.lastThinkingBlockIndex !== null &&
+            !this.slotStreamTailHiddenLocked &&
+            !this.compactionHoldsTaskLine
+          ) {
+            const mirror = this.pacer.mirroredThinkingOf(snap.lastThinkingBlockIndex);
+            const header = mirror !== null ? extractThinkingHead(mirror) : null;
+            if (header !== null) {
+              const emitted = this.headSampler.offer(header, now);
+              if (emitted !== null) this.applyThinkingHead(emitted.value);
+            }
+          }
+          this.offerCountDisplay(now, this.taskLine.isStreamTailHidden, null);
+        }
+        this.settleAwaitingEcho();
+        this.trackProgress(env);
+        this.trackDesktopNotice(env);
+        this.syncEmptyGuide();
+        return;
+      }
+
+      // 分支二：聚焦 assistant message_end —— 用量与统计账立即落账；队列非空则挂起定稿进入 ≤ 200 ms 短收尾
+      if (event.type === 'message_end' && isStandardMessage(event.message) && event.message.role === 'assistant') {
+        const now = this.now();
+        this.pendingUsage = event.message.usage;
+        this.turnEstimator.onSettled(event.message.usage);
+        this.contextStreamLive = false;
+        this.invalidateCountDisplay();
+        this.headSampler.reset();
+        this.labelSampler.reset();
+        this.runModelCallCount += 1;
+        if (this.modelCallStartedAt !== null) {
+          this.runModelDurationMs += Math.max(0, now - this.modelCallStartedAt);
+          this.modelCallStartedAt = null;
+        }
+        const hasToolCall = event.message.content.some((block) => block.type === 'toolCall');
+        this.trackProgress(env);
+        this.trackDesktopNotice(env);
+
+        // 纯非流式直达 message_end（无流式槽且无在途队列）：直接同步落定稿，不虚造思考钟戳
+        if (!this.transcript.isSlotOpen && !this.pacer.hasPendingWork) {
+          this.completeMessageEndNow(env, hasToolCall);
+          return;
+        }
+        const tailRes = this.pacer.beginTailDrain(event.message, this.effectiveThinkingExpanded(), now);
+        if (tailRes.drained) {
+          if (this.transcript.isSlotOpen && tailRes.snapshot.releasedChanged) {
+            this.transcript.applyPacedStreamingUpdate({
+              text: tailRes.snapshot.text,
+              thinking: tailRes.snapshot.thinking,
+              thinkingSettled: tailRes.snapshot.thinkingSettled,
+              thinkingStartAt: tailRes.snapshot.thinkingStartAt,
+              thinkingSettledAt: tailRes.snapshot.thinkingSettledAt,
+            });
+          }
+          this.completeMessageEndNow(env, hasToolCall);
+        } else {
+          this.pendingMessageEnd = { env, hasToolCall };
+          if (tailRes.snapshot.releasedChanged) {
+            this.syncReleasedStream(tailRes.snapshot, now, { skipCountOffer: true });
+          }
+          this.touchFixed(); // 刚落账的真值计数读数立即上屏（任务行维持流式态不提前 endStream）
+          this.syncEmptyGuide();
+        }
+        return;
+      }
+
+      // 分支三：聚焦 agent_end(completed) —— 短收尾窗内静默先行落账、可见终态统一挂起至终拍同帧落位
+      if (event.type === 'agent_end' && event.status === 'completed') {
+        this.trackProgress(env);
+        this.trackDesktopNotice(env);
+        this.applyAgentEndCompletedAccounting();
+        if (this.pendingMessageEnd !== null) {
+          this.pendingAgentEndCompleted = { env, event };
+          return;
+        }
+        if (this.pacer.hasPendingWork) this.flushPacerAndCompletePending();
+        this.completeAgentEndCompletedNow(env, event);
+        return;
+      }
+    }
+
     this.transcript.applyEvent(env, focused);
-    // 轨道 A 折叠思考标签覆盖采样（流式节拍律批①——L220 ①）：取样与写回须在 applyEvent 之后、
-    // enqueuePresent 之前——present op 取块对象引用（见 enqueuePresent），写回晚于入队即本帧
-    // 不生效（窗内值多滞一帧）
-    if (focused) this.sampleThinkingLabel(env.event);
-    // R107（07 篇 L196 R31 批注尾）：后到引用定义的定稿权威重建——message_end 摘槽
-    // 时流式期字面呈现的引用在终态定义表命中即请求（scrollback 早期字面行物理不可
-    // 回改），此处走既有 authoritativeRepaint（r-079 既有路；对标 codex
-    // streaming/controller.rs:698-713 needs_scrollback_reflow）。读清在闸前：挂起态
-    //（副屏 / 外编 / 挂壳）不重画、复起全帧重画自然吸收（onRepaint / handleResize
-    // 两路 suspendedMain 闸同律——停屏期零写出）
+    // R107（07 篇 L196 R31 批注尾）：后到引用定义的定稿权威重建
     let repainted = false;
     if (this.transcript.consumeAuthoritativeRepaintRequest() && !this.suspendedMain) {
       this.authoritativeRepaint();
       repainted = true;
     }
     this.settleAwaitingEcho(); // 等回声复位（用户块回声落地——空态引导闪现防线解锁）
-    // Phase 0 P0-C：R107 权威重建已将最新投影与终态块全量落盘，同轮跳过冗余 enqueuePresent()；
-    // 切勿提前 return，确保下方 trackProgress / trackDesktopNotice / applyFocusedEvent / syncEmptyGuide 照常收口
+    // Phase 0 P0-C：R107 权威重建已将最新投影与终态块全量落盘，同轮跳过冗余 enqueuePresent()
     if (!repainted) {
       this.enqueuePresent();
       this.requestRender();
     }
     this.trackProgress(env); // 件 7：按会话净计数（终端级注意力——任一会话在飞即忙）
     this.trackDesktopNotice(env); // 件 7 第三写点：桌面通知触发路由（notify-osc9——不问聚焦位，后台终态可达）
-    // 态⑤ 进度帧记录机：写入在聚焦过滤之前（非聚焦会话照常建档流转；任务行写入
-    // 由 focused 参数门控——07 篇 L271 2026-12-09 批注 ③）
+    // 态⑤ 进度帧记录机：写入在聚焦过滤之前（非聚焦会话照常建档流转；任务行写入由 focused 参数门控）
     if (env.event.type === 'compaction_progress') this.applyCompactionProgress(env.sessionId, env.event, focused);
     if (focused) {
       this.applyFocusedEvent(env.event);
-      // ④ 离场拍：agent_start 的态① 写入被守恒闸拦下（记录在场），此位重入态⑤
-      // 盖掉④（记录建立拍例外对称；无记录零动作）
+      // ④ 离场拍：agent_start 的态① 写入被守恒闸拦下（记录在场），此位重入态⑤ 盖掉④
       if (env.event.type === 'agent_start') this.reconcileCompaction(true);
     }
     this.syncEmptyGuide(); // 空态引导对账（块集/忙闲两翻转源之后——本帧驱动收敛）
@@ -6079,6 +6196,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
 
   /** 重画呈现：投影重建行集 + 清屏全量重写（widget 槽值不支撑——忽略） */
   onRepaint(sessionId: string, projection: readonly AgentMessage[], _widget: { node: unknown } | null): void {
+    // 投影是新真相：直接复位节拍件、短收尾挂起态与 R80 槽内单调锁（不跨焦点/重画残留）
+    this.pacer.reset();
+    this.pendingMessageEnd = null;
+    this.pendingAgentEndCompleted = null;
+    this.slotStreamTailHiddenLocked = false;
     // repaint 是焦点切换的权威信号（focus() 未注册视同注册——首次注册同路）：
     // 交互会话位跟随（提交/打断柄机器位锚新焦——/sessions 选定切焦路）。
     // 切焦判定须在位覆盖**前**比对（等回声分治支消费）
@@ -6194,38 +6316,234 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 折叠思考标签取样（轨道 A——L220 ①「折叠思考标签」；义务 #1 / #2 / #3）：assistant
-   * message_update 取当前槽在驱动列宽下的显示预览候选（与渲染同预算同算法）经采样位
-   * offer——领沿 / 直通产出即写回槽采样预览位（等值时 transcript 侧零变更）；窗内入暂存。
-   * settled 翻真帧（思考先于正文——此后标签行入稳定面可被冻结）先复位采样位再取最新：
-   * 强制冲出后才允许冻结 / 定稿（防 < 驻留窗的短思考把窗内陈旧标签永久冻进 inline
-   * scrollback）。message_start / message_end / agent_end 清暂存槽（不跨消息冲出）。
+   * 有效思考展开态唯一真源（07 §4.1 L220 ②）：
+   * 会话级展开位与 owned `detailed` 呈现的布尔并集（屏幕实际是否以展开体渲染思考块）。
    */
-  private sampleThinkingLabel(event: AgentEvent): void {
-    switch (event.type) {
-      case 'message_update': {
-        if (event.role !== 'assistant') return;
-        const columns = this.driver.geometry.columns;
-        const candidate = this.transcript.slotThinkingPreviewCandidate(columns);
-        if (candidate === undefined) return; // 无槽 / 槽无思考——无标签可采样
-        // 结算翻真先冲出最新（义务 #2）；起手帧（`*` / `**` 等剥空预览缺席形）转首个非空预览
-        // 同为语义边界——先复位采样位令首条非空预览当帧领沿并起窗，不被空值窗吞（义务 #3 / 自决 B.2）
-        if (
-          this.transcript.slotSettleFlipped ||
-          (candidate !== '' && this.transcript.slotThinkingPreviewText(columns) === '')
-        ) {
-          this.labelSampler.reset();
-        }
-        const emitted = this.labelSampler.offer({ text: candidate, columns }, this.now());
-        if (emitted !== null) this.transcript.setSlotThinkingPreview(emitted.value.text, emitted.value.columns);
-        return;
+  private effectiveThinkingExpanded(): boolean {
+    return this.transcript.isThinkingExpanded || this.isDetailedPresentation();
+  }
+
+  /**
+   * 折叠思考标签取样（轨道 A——L220 ①；义务 #1 / #2 / #3 / #12）：
+   * 仅当已进入已放行面的思考发生变动或 slotSettleFlipped 翻真时调用——未轮到显现的
+   * 后继折叠思考块绝不喂入 labelSampler。settled 翻真帧与起手缺席形转首条非空预览
+   * 先复位采样位令最新值当帧领沿。
+   */
+  private sampleThinkingLabelFromSlot(now: number): void {
+    const columns = this.driver.geometry.columns;
+    const candidate = this.transcript.slotThinkingPreviewCandidate(columns);
+    if (candidate === undefined) return;
+    if (
+      this.transcript.slotSettleFlipped ||
+      (candidate !== '' && this.transcript.slotThinkingPreviewText(columns) === '')
+    ) {
+      this.labelSampler.reset();
+    }
+    const emitted = this.labelSampler.offer({ text: candidate, columns }, now);
+    if (emitted !== null) this.transcript.setSlotThinkingPreview(emitted.value.text, emitted.value.columns);
+  }
+
+  /**
+   * 计数显示缓存采样单源（轨道 A——L220 ①）：
+   * 本轮读数由缺席转在场先复位采样位令首枚非空读数领沿；产出变更触固定区帧；
+   * R80 隐藏期速度槽到期维持事件驱动触帧节律。
+   */
+  private offerCountDisplay(now: number, hideForStreamTail: boolean, countBeforePhase: CountDisplayText | null): void {
+    const countsNow = { turn: this.turnTokensTextNow(), context: this.contextSlotTextNow() };
+    if (this.countDisplay !== null && this.countDisplay.turn === '' && countsNow.turn !== '') {
+      this.countSampler.reset();
+    }
+    const countDue = this.countSampler.offer(countsNow, now);
+    if (countDue !== null) {
+      const changed =
+        this.applyCountDisplay(countDue.value) &&
+        (countBeforePhase === null ||
+          countBeforePhase.turn !== countDue.value.turn ||
+          countBeforePhase.context !== countDue.value.context);
+      if (changed) this.touchFixed();
+    } else if (hideForStreamTail && this.speedDisplayDue()) {
+      this.touchFixed();
+    }
+  }
+
+  /**
+   * 轨道 B 已放行面同步到 LiveTranscript、折叠标签采样与任务行相位 / R80 槽内单调锁（L220 ①②⑦ & L272 ②）：
+   * 写口均带态⑤ 守恒闸（!holdsTaskLine）；tick() 放行正文且相位未切换时跳过计数 offer 守住 P0-3 零固定区触帧契约。
+   */
+  private syncReleasedStream(
+    snap: PacerSnapshot,
+    now: number,
+    opts?: { readonly skipCountOffer?: boolean; readonly fromTick?: boolean },
+  ): void {
+    this.transcript.applyPacedStreamingUpdate({
+      text: snap.text,
+      thinking: snap.thinking,
+      thinkingSettled: snap.thinkingSettled,
+      thinkingStartAt: snap.thinkingStartAt,
+      thinkingSettledAt: snap.thinkingSettledAt,
+    });
+    if (snap.enteredThinkingChanged || this.transcript.slotSettleFlipped) {
+      this.sampleThinkingLabelFromSlot(now);
+    }
+    this.enqueuePresent();
+    this.requestRender();
+
+    const hasTextTail = this.transcript.streamingTextLineCount(this.io.size().columns) > 0;
+    const prevTail = this.lastTailKind;
+    const tail = snap.tailKind;
+    this.lastTailKind = tail;
+
+    // R80 槽内单调锁（压缩守恒闸在场期亦照常更新内部位与 lastTailKind——L272 ②）
+    if (hasTextTail && tail !== 'thinking') {
+      this.slotStreamTailHiddenLocked = true;
+    }
+    const hideForStreamTail = hasTextTail && (this.slotStreamTailHiddenLocked || tail !== 'thinking');
+
+    const phaseSwitched = prevTail !== null && tail !== null && tail !== prevTail;
+    const countBeforePhase = phaseSwitched ? this.countDisplay : null;
+    if (phaseSwitched) this.invalidateCountDisplay();
+
+    const holdsTaskLine = this.compactionHoldsTaskLine;
+    // 短收尾期或并发压缩已把任务行置闲（idle）后，tick 排空不再将已离场的任务行重新拉回忙态
+    const taskState = this.taskLine.taskState;
+    const suppressTaskLineWake = opts?.fromTick === true && taskState === 'idle';
+    if (tail === 'thinking') {
+      if (!holdsTaskLine && !suppressTaskLineWake && taskState !== 'thinking') {
+        // 交错重入思考且 R80 单调锁已生效时原子承接隐藏位，同步直出模式亦零 0↔1 中间帧翻转
+        this.taskLine.enterThinking(hideForStreamTail);
       }
-      case 'message_start':
-      case 'message_end':
-      case 'agent_end':
-        this.labelSampler.reset(); // 消息 / run 边界——暂存槽、窗、在屏值账同清
-        return;
-      default:
+      const blockIndex = snap.lastThinkingBlockIndex;
+      if (blockIndex !== this.thinkingHeaderBlockIndex) {
+        this.thinkingHeaderBlockIndex = blockIndex;
+        if (!holdsTaskLine && !suppressTaskLineWake && !hideForStreamTail) this.taskLine.setThinkingHeader(null);
+        this.headSampler.reset();
+      }
+      if (!holdsTaskLine && !suppressTaskLineWake && !hideForStreamTail && blockIndex !== null) {
+        const mirror = this.pacer.mirroredThinkingOf(blockIndex);
+        const header = mirror !== null ? extractThinkingHead(mirror) : null;
+        if (header !== null) {
+          const emitted = this.headSampler.offer(header, now);
+          if (emitted !== null) this.applyThinkingHead(emitted.value);
+        }
+      }
+    } else if (tail === 'text') {
+      this.headSampler.reset();
+      if (!holdsTaskLine && !suppressTaskLineWake && taskState !== 'generating') {
+        this.taskLine.enterGenerating(hideForStreamTail);
+      }
+    } else if (prevTail === 'thinking') {
+      this.headSampler.reset();
+    }
+    if (!holdsTaskLine && !suppressTaskLineWake && this.taskLine.isStreamTailHidden !== hideForStreamTail) {
+      this.taskLine.setStreamTailHidden(hideForStreamTail);
+    }
+
+    if (!opts?.skipCountOffer && (!opts?.fromTick || phaseSwitched)) {
+      this.offerCountDisplay(now, hideForStreamTail, countBeforePhase);
+    }
+  }
+
+  /** 同步完成 assistant message_end 摘槽定稿换装（含 R107 权威重建、endStream 与延后审批释放） */
+  private completeMessageEndNow(env: SessionEnvelope, hasToolCall: boolean): void {
+    this.transcript.applyEvent(env, true);
+    let repainted = false;
+    if (this.transcript.consumeAuthoritativeRepaintRequest() && !this.suspendedMain) {
+      this.authoritativeRepaint();
+      repainted = true;
+    }
+    this.settleAwaitingEcho();
+    if (!repainted) {
+      this.enqueuePresent();
+      this.requestRender();
+    }
+    this.slotStreamTailHiddenLocked = false;
+    this.pacer.reset();
+    const liveGroups = this.readQueueGroups();
+    const hasQueued =
+      liveGroups !== null
+        ? liveGroups.steer.length > 0 || liveGroups.queued.length > 0
+        : (this.readLegacyQueuePreviews()?.length ?? 0) > 0;
+    if (!this.compactionHoldsTaskLine) this.taskLine.endStream(hasToolCall || hasQueued);
+    this.maybePromoteDelayedApprovals();
+    this.syncEmptyGuide();
+  }
+
+  /** agent_end(completed) 静默先行突变与内部记账（L220 ④：短收尾窗内立即落账、不自行触帧、保留 runSeedAt） */
+  private applyAgentEndCompletedAccounting(): void {
+    this.resubmitHintActive = false;
+    this.markRunEnded();
+    this.toolPanel.clear();
+    this.refreshTodo();
+    this.speedSuppressed = false;
+    this.headSampler.reset();
+    this.labelSampler.reset();
+    this.invalidateCountDisplay();
+    this.speedDisplayCache = null;
+  }
+
+  /** agent_end(completed) 全部终态可见呈现与 runSeedAt 清账（L220 ④：与短收尾终拍同帧落位） */
+  private completeAgentEndCompletedNow(env: SessionEnvelope, event: Extract<AgentEvent, { type: 'agent_end' }>): void {
+    this.transcript.applyEvent(env, true);
+    this.enqueuePresent();
+    this.requestRender();
+    this.slotStreamTailHiddenLocked = false;
+    if (!this.compactionHoldsTaskLine) this.taskLine.goIdle();
+    this.statusLine.setStatus(`✓ 用量 ${formatTokensCompact(this.usageTotal.totalTokens)}`);
+    this.appendClosingLine('completed', event.durationMs);
+    const finishGapLine = formatFinishGateGapSummary(event.finishGate);
+    if (finishGapLine !== null) {
+      const attentionSgr = buildSgr(statusStyle('attention', this.theme));
+      const wrapped = wrapText(finishGapLine, Math.max(20, this.io.size().columns));
+      this.appendTransientLines(
+        wrapped.map((line) => `${attentionSgr}${line}${SGR_RESET}`),
+        { persist: true },
+      );
+    }
+    this.runSeedAt = null;
+    this.refreshFooter();
+    this.maybePromoteDelayedApprovals();
+    this.touchFixed();
+    this.syncEmptyGuide();
+  }
+
+  /** 统一收口所有已挂起的终态定稿与 agent_end(completed)（栈上取出防 R107 重入竞态） */
+  private completeAllPendingEndings(): void {
+    const pendingEnd = this.pendingMessageEnd;
+    const pendingAgentEnd = this.pendingAgentEndCompleted;
+    this.pendingMessageEnd = null;
+    this.pendingAgentEndCompleted = null;
+    if (pendingEnd !== null) {
+      this.completeMessageEndNow(pendingEnd.env, pendingEnd.hasToolCall);
+    }
+    if (pendingAgentEnd !== null) {
+      this.completeAgentEndCompletedNow(pendingAgentEnd.env, pendingAgentEnd.event);
+    }
+  }
+
+  /**
+   * 通用即刻排空（07 §4.1 L220 ④）：
+   * 无论正常流式期还是短收尾挂起态，全量排空轨道 B 队列并同步完成所有挂起定稿换装与终态落位。
+   */
+  private flushPacerAndCompletePending(): void {
+    if (!this.pacer.hasPendingWork && this.pendingMessageEnd === null && this.pendingAgentEndCompleted === null) {
+      return;
+    }
+    const now = this.now();
+    const pendingEnd = this.pendingMessageEnd;
+    const pendingAgentEnd = this.pendingAgentEndCompleted;
+    this.pendingMessageEnd = null;
+    this.pendingAgentEndCompleted = null;
+    if (this.pacer.hasPendingWork) {
+      const snap = this.pacer.flushAll(this.effectiveThinkingExpanded());
+      if (snap.releasedChanged) {
+        this.syncReleasedStream(snap, now, { skipCountOffer: pendingEnd !== null });
+      }
+    }
+    if (pendingEnd !== null) {
+      this.completeMessageEndNow(pendingEnd.env, pendingEnd.hasToolCall);
+    }
+    if (pendingAgentEnd !== null) {
+      this.completeAgentEndCompletedNow(pendingAgentEnd.env, pendingAgentEnd.event);
     }
   }
 
@@ -6240,27 +6558,20 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 任务行动画推帧（自驱定时器内调；公开面留装配侧手动驱动——忙态外
-   * 零开销）。界面美化役批 4：忙态呈现（转轮/速度/耗时）迁移至任务行——
-   * 状态行专注 footer 常驻段 + 闲态尾注，忙态不再驱动故不推帧。
-   * Phase 0 P0-C：删除末尾无条件 touchFixed()，恢复 task-status-line.ts R80 隐藏守卫
-   * （streamTailHidden === false 时由 taskLine.tick() → onChange → touchFixed() 正常驱动）。
-   * 流式节拍律批①（轨道 A）：活头 / 折叠标签 / 计数显示缓存三路的窗满冲出在本位执行
-   * ——offer 永不自行冲出，冲出恒在 tick 位（帧序可预测；冲出值与在屏值全等时零触帧）。
-   * tick 门控解耦律（L220 ④）：`taskLine.isBusy` 仅门控任务行动画推帧这一句——轨道 A
-   * 待冲出项与下方排空腿照常推进（任务行离场后暂存槽在途仍须冲出；R80 隐藏期
-   * taskLine.tick 零重绘而计数 / 标签到期项仍分诊冲出）；三路皆空且无排空时零渲染早退
-   * （P0-3 零 renderFixed / setFixedLayout 调用与零写出契约维持）。
+   * 任务行动画推帧与双轨节拍驱动（07 §4.1 L220 ①②④）：
+   * - 硬门控：`if (!this.animationsEnabled) return`；
+   * - 门控解耦律：`this.taskLine.isBusy` 仅门控 `this.taskLine.tick()`，不拦断轨道 A 三路
+   *   窗满冲出与轨道 B 队列 / ≤ 200 ms 短收尾排空（彻底消除并发压缩置闲导致的短收尾死锁）；
+   * - 无在途任务且无待冲出时零渲染早退（P0-3 零固定区写出契约维持）。
    */
   tick(): void {
     if (!this.animationsEnabled) return; // 禁用形零推帧零重绘（挖掘 35 轮 B2+B4）
     const now = this.now();
     if (this.taskLine.isBusy) this.taskLine.tick(); // 忙态仅门控本句（门控解耦律）
-    // 轨道 A 活头窗满冲出（驻留窗未满 / 无暂存 / 等值——due 返 null 零开销）
+    // 轨道 A 活头窗满冲出（R80 隐藏单调锁生效期跳过写入保 P0-3 零固定区触帧）
     const headDue = this.headSampler.due(now);
-    if (headDue !== null) this.applyThinkingHead(headDue.value);
-    // 轨道 A 折叠标签窗满冲出：仅采样列宽与当前列宽一致时写回（resize 防抖窗内拒写旧宽截尾文本）
-    // 后推转录区帧（enqueuePresent / requestRender）——不触 touchFixed；候选等值零变更零推帧
+    if (headDue !== null && !this.slotStreamTailHiddenLocked) this.applyThinkingHead(headDue.value);
+    // 轨道 A 折叠标签窗满冲出（列宽一致时写回并仅推转录区帧）
     const labelDue = this.labelSampler.due(now);
     if (
       labelDue !== null &&
@@ -6270,19 +6581,25 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.enqueuePresent();
       this.requestRender();
     }
-    // 轨道 A 计数显示缓存窗满冲出：落缓存并触一次固定区帧（本轮 N 尾注与底栏上下文槽同帧
-    // 更新）——冲出值与在屏缓存全等时零变更零触帧
+    // 轨道 A 计数显示缓存窗满冲出
     const countDue = this.countSampler.due(now);
     if (countDue !== null && this.applyCountDisplay(countDue.value)) this.touchFixed();
-    // 溢出释放排空腿（挖掘 43 轮件 B——首例 tick 触转录面）：停流期
-    //（message_update 静默）积压仍在——tick 读主屏帧末快照推帧续释放（释放
-    // 步进按「目标−已释放」差值驱动非每 tick 定增；与 message_update 帧同窗
-    // 合并由 enqueuePresent 既有语义承载；停流积压最坏 120ms 龄门 + 80ms
-    // tick 周期 ≈200ms 追平）。scheduleFn null ⇒ 装配 pacing off ⇒ 快照恒
-    // false 恒惰性——公开手动驱动面语义不变
-    if (this.driver.releaseBacklogActive) {
-      this.enqueuePresent();
-      this.requestRender();
+    // 轨道 B 匀速放行与 ≤ 200 ms 短收尾排空（取代退役的下游 MainScreen 释放账）
+    if (this.pacer.hasPendingWork || this.pendingMessageEnd !== null || this.pendingAgentEndCompleted !== null) {
+      if (this.pacer.hasPendingWork) {
+        const snap = this.pacer.tick(this.effectiveThinkingExpanded(), now);
+        if (snap.releasedChanged) {
+          this.syncReleasedStream(snap, now, {
+            fromTick: true,
+            skipCountOffer: this.pendingMessageEnd !== null,
+          });
+        }
+        if (snap.tailDrainCompleted) {
+          this.completeAllPendingEndings();
+        }
+      } else {
+        this.completeAllPendingEndings();
+      }
     }
   }
 
@@ -6327,6 +6644,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 另排 TRANSCRIPT_REFLOW_DEBOUNCE 后一次后端复查）。
    */
   private handleResizeEvent(): void {
+    this.flushPacerAndCompletePending(); // 通用排空（07 §4.1 L220 ④）：resize 先排空队列与挂起定稿
     this.redrawFixedOnResize();
     this.scheduleResizeRepaint();
   }
@@ -6384,6 +6702,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   handleResize(): void {
     if (this.suspendedMain) return; // 挂起闸：停屏期零写出（此刻写出污染在场副屏）——几何真值由复起全帧重画重取吸收
+    this.flushPacerAndCompletePending(); // 通用排空：防抖窗内新到流式队列于权威重建前全排
     // 编辑器呈现帽随几何重设（批 10k 遗漏修——此前构造期一算永不随动：缩窗后
     // 帽仍按初始行数，固定区总高可超屏行）；R69 起 inline 无显式帽（Infinity——
     // 同值早退，实得高归 renderFixed 末位硬夹随几何收敛）；显式注入帽恒尊注入值
@@ -7320,6 +7639,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * `driver.openFull` 调用位经此（inline picker 分支在内；closeShortcuts 幂等——重复调用零副作用）。
    */
   private openFullView(view: OverlayContent): FullOverlayHandle | null {
+    this.flushPacerAndCompletePending(); // 通用排空（07 §4.1 L220 ④）：切换视图 / 开面板前排空
     this.closeShortcuts();
     return this.driver.openFull(view);
   }
@@ -7348,6 +7668,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 柄缺席的分支不入行集，与路由消费同源）；底行命令每次现取（装配柄——命令未注册不出）。
    */
   private openShortcuts(): void {
+    this.flushPacerAndCompletePending(); // 通用排空（07 §4.1 L220 ④）：开速查面板前排空
     this.shortcutsOverlay = this.buildShortcutsOverlay();
     this.shortcutsOpen = true;
     this.syncFooterHint(); // 教学槽换关闭提示
@@ -7548,7 +7869,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           } else if (this.clearJobsCursor()) {
             // 后台任务段光标态在场——escape 收光标即消费（清后态——丁 N-1 补 return 防止穿透）
             return;
-          } else if (!this.editor.isSearchingHistory() && this.taskLine.isBusy) {
+          } else if (!this.editor.isSearchingHistory() && (this.taskLine.isBusy || this.pendingMessageEnd !== null)) {
+            this.flushPacerAndCompletePending(); // 通用排空（07 §4.1 L220 ④）：Esc 忙态打断先全排
             this.disarmBacktrack(); // 忙态 Esc = 打断（或重提）——prime 态解除
             const liveGroups = this.readQueueGroups();
             const hasSteer = liveGroups !== null && liveGroups.steer.length > 0;
@@ -7582,7 +7904,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         if (this.stack.size > 0) {
           // ① 让路：浮层模态先消费（ctrl+d 归面板——不在此退）
         } else if (this.editor.model.isEmpty()) {
-          // ③ 空稿退出腿（R91 ①②：先过运行中任务退出确认，确认或零任务后出关闭期反馈再调 onQuit）
+          // ③ 空稿退出腿（R91 ①②：先排空再过运行中任务退出确认）
+          this.flushPacerAndCompletePending();
           this.requestQuit(physicalKeyOfEvent(ev) ?? undefined);
           return;
         }
@@ -7598,21 +7921,22 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       }
     }
     // 转录交互层（B6——设计稿 §5.1 插层之二，owned 全屏独有；横幅层〔B9〕之后、层②之前）：
-    // 门控 = `driver.geometry.ownsScreen && stack.size === 0`。离底态（`driver.transcriptInteraction`
-    // 非空，含全量可见——驱动侧按口径裁键）恒转驱动；底随态只在翻页键且编辑器翻页为空操作
-    // （稿件单视觉行）时转——交视图破随（§2.6「期 1 owned 转录滚动 = 键盘兜底」的唯一键盘入口；
-    // 多行稿翻页与 home / end 在底随态恒归编辑器，冷读接线对端 i）。消费即对账教学位
-    // （离底提示进 / 退 footer——协调者补充项 k）并补帧。inline 下 `ownsScreen` false 恒短路。
+    // 流式节拍律批②专属分诊（07 §4.1 L220 ④）：正常流式期翻页锁定锚位、不触发 flushAll()；
+    // 仅在 message_end 挂起短收尾态下先排空定稿再翻页。
     if (
       this.driver.geometry.ownsScreen &&
       this.stack.size === 0 &&
       this.driver.handleTranscriptKey !== undefined &&
-      this.transcriptLayerTakesKey(ev) &&
-      this.driver.handleTranscriptKey(ev)
+      this.transcriptLayerTakesKey(ev)
     ) {
-      this.syncFooterHint();
-      this.touchFixed();
-      return;
+      if (this.pacer.inTailDrain || this.pendingMessageEnd !== null) {
+        this.flushPacerAndCompletePending();
+      }
+      if (this.driver.handleTranscriptKey(ev)) {
+        this.syncFooterHint();
+        this.touchFixed();
+        return;
+      }
     }
     // 主屏 overlay 栈吃键即返——补帧对齐副屏路（mp-5 家族修同形）：SelectPanel
     // 光标/滚动窗随键变更，不补帧则闲态零帧源（tick 有 busy 闸）光标纹丝不动、
@@ -7813,7 +8137,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.touchFixed();
         return true;
       }
-      // 稿空：取消提问（激活态 abort 同路——保守值 '' + FIFO 接续）后发中断
+      // 稿空：取消提问（激活态 abort 同路——保守值 '' + FIFO 接续）后先排空再发中断
+      this.flushPacerAndCompletePending();
       this.cancelActiveInputAsk();
       this.onInterrupt?.(this.sessionId);
       this.touchFixed();
@@ -7845,11 +8170,15 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         // 仅当 question ask（select / confirm / questions）实际收场（非备注首击仅清稿仍留屏）时发中断；
         // 审批与非 ask 视图不中断（R26 ②：备注非空首击清备注不发中断、二次取消才发中断）
         const panelStillActive = this.stack.contents[this.stack.size - 1] === top && top.completion?.() === 'active';
-        if (isQuestionAsk && !panelStillActive) this.onInterrupt?.(this.sessionId);
+        if (isQuestionAsk && !panelStillActive) {
+          this.flushPacerAndCompletePending();
+          this.onInterrupt?.(this.sessionId);
+        }
         this.touchFixed();
         return true;
       }
       // 模态不处理——直通中断或统一退出路（不清稿不弹；R91 ①② 过运行中任务确认 + 关闭期反馈）
+      this.flushPacerAndCompletePending();
       if (this.taskLine.isBusy || this.compactionRecords.has(this.sessionId)) this.onInterrupt?.(this.sessionId);
       else this.requestQuit();
       return true;
@@ -7887,8 +8216,8 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       this.touchFixed();
       return true;
     }
-    // ⑥ 稿空：忙态打断 / 闲态走统一退出路（R91 ①②：运行中任务退出确认 + 关闭期反馈；
-    //    ctrl+c 永不受 R94 守卫影响，无需传 activationKey）
+    // ⑥ 稿空：忙态打断 / 闲态走统一退出路（先排空在途队列与挂起定稿）
+    this.flushPacerAndCompletePending();
     if (this.taskLine.isBusy || this.compactionRecords.has(this.sessionId)) this.onInterrupt?.(this.sessionId);
     else this.requestQuit();
     return true;
@@ -8023,13 +8352,35 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 思考块会话级开关（批 10i——Wave 8 R154 起缺省键 leader 和弦 ctrl+x t）：transcript
-   * 翻态改写已落账块 +
-   * screen.repaint 全量重渲（41 轮件 I 起 repaint 清屏走 REPAINT_PURGE_CLEAR
-   * 连 scrollback 一并清——重画 = 权威重建 ⇒ scrollback 镜像最新重建，屏幕
-   * 面与模型账立即一致；冻结账随 repaint 重置后按新态重建）。
+   * 思考块会话级开关（批 10i / 流式节拍律批②专属分诊——07 §4.1 L220 ②④ & 义务 #6）：
+   * - 短收尾挂起态：先完成定稿换装再切态重画；
+   * - 正常流式期编舞序：先算有效思考展开态翻转沿 → false→true 回灌 / true→false 先清弃缓冲并
+   *   把已进入块镜像归回 slot.thinking / true→true 零清弃 → 写回 LiveTranscript（不重置
+   *   labelSampler 与 slot.thinkingPreview 保窗内解耦）→ transcript.toggleThinking() →
+   *   authoritativeRepaint()（repaint 分支自然 flushAll 余队）→ 后续增量继续走轨道 B。
    */
   private toggleThinking(): void {
+    if (this.pacer.inTailDrain || this.pendingMessageEnd !== null) {
+      this.flushPacerAndCompletePending();
+      this.transcript.toggleThinking();
+      this.authoritativeRepaint();
+      return;
+    }
+    const wasEffective = this.effectiveThinkingExpanded();
+    const nextTranscriptExpanded = !this.transcript.isThinkingExpanded;
+    const nextEffective = nextTranscriptExpanded || this.isDetailedPresentation();
+    if (this.transcript.isSlotOpen && nextEffective !== wasEffective) {
+      const snap = this.pacer.onEffectiveThinkingExpandedChange(nextEffective, this.now());
+      if (snap.releasedChanged) {
+        this.transcript.applyPacedStreamingUpdate({
+          text: snap.text,
+          thinking: snap.thinking,
+          thinkingSettled: snap.thinkingSettled,
+          thinkingStartAt: snap.thinkingStartAt,
+          thinkingSettledAt: snap.thinkingSettledAt,
+        });
+      }
+    }
     this.transcript.toggleThinking();
     this.authoritativeRepaint();
   }
@@ -8074,7 +8425,27 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       case 'global.open-transcript':
         if (this.driver.geometry.ownsScreen && this.driver.toggleTranscriptPresentation !== undefined) {
           return () => {
+            // 流式节拍律批②专属分诊（07 §4.1 L220 ②④ & 义务 #11）：
+            // 短收尾态先完成定稿再切呈现；正常流式期仅走有效思考展开态翻转沿（绝不 flushAll / repaint，
+            // 在途正文维持节拍，后继思考按源序挂于正文之后不越队）
+            if (this.pacer.inTailDrain || this.pendingMessageEnd !== null) {
+              this.flushPacerAndCompletePending();
+              this.driver.toggleTranscriptPresentation?.();
+              this.syncFooterHint();
+              return;
+            }
+            const wasEffective = this.effectiveThinkingExpanded();
             this.driver.toggleTranscriptPresentation?.();
+            const nextEffective = this.effectiveThinkingExpanded();
+            if (this.transcript.isSlotOpen && nextEffective !== wasEffective) {
+              const snap = this.pacer.onEffectiveThinkingExpandedChange(nextEffective, this.now());
+              if (snap.releasedChanged) {
+                this.syncReleasedStream(snap, this.now());
+              } else {
+                this.enqueuePresent();
+                this.requestRender();
+              }
+            }
             // F2-R3：compact / detailed 各存独立阅读位，切呈现后同步对账 footer 离底提示（退场 / 复现）
             this.syncFooterHint();
           };
@@ -8159,20 +8530,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * （pendingOps/needFixed）→ repaint → 补吐。
    */
   private authoritativeRepaint(): void {
-    // 浮层挂起期不可达定谳（56 轮件 ③——本收口无 suspendedMain 闸非疏漏）：
-    // 触发路 = 路由层③.5 的 ctrl+t / ctrl+o 两键（toggleThinking /
-    // toggleToolCards 单源）+ onEnvelope 的 R107 后到引用定义定稿收口（2026-12-03
-    // ——该调用位自持 suspendedMain 闸，读清在闸前：挂起期请求不重画、复起全帧
-    // 重画吸收）。两键在两类浮层挂起期的命运——
-    // - suspendedMain 态（副屏 / 外编 / 挂壳）：suspendMain 已解订输入——stdin
-    //   事件零到达，键面整体不存在；
-    // - ask 浮层态（askApproval / SelectPanel 族）：面板不置 suspendedMain
-    //   （主屏固定区组成、editor 仍渲染），但路由层② overlay 栈模态独占先吃
-    //   （栈非空恒返 true）——ctrl+t/o 到不了层③.5。
-    // 故「repaint 位在浮层挂起期恒不达」，无须闸。对照 onRepaint / handleResize
-    // 两路保留 suspendedMain 闸：其触发源不全是键（present 流式重渲 / 终端
-    // resize 信号），浮层期外部可达、须闸。inputAsk 应答车期两键可达——但
-    // 应答车非挂起态（主屏全活：editor 渲染 + 提交键面照常），重画合法。
+    // 通用排空（07 §4.1 L220 ④ & 义务 #6）：repaint 分支排空余队再权威重建（若由
+    // completeMessageEndNow 的 R107 触发，pending 与队列均已先排空此处自然早退）
+    this.flushPacerAndCompletePending();
     const rescued = this.collectAllTransients();
     this.transientLanded = rescued.length > 0;
     this.syncEmptyGuide();
@@ -8291,6 +8651,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 提交静默丢弃（终退不可复用语义：退出即停一切续链）。
    */
   private handleSubmit(text: string, opts?: EditorSubmitOptions): void {
+    this.flushPacerAndCompletePending(); // 通用排空（07 §4.1 L220 ④）：提交交互前先全排
     const ask = this.inputAsk;
     if (ask !== null) {
       this.inputAsk = null;
@@ -10150,6 +10511,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           // 退避窗计时计入 run 时长）、任务行保持忙态转轮不停（不闪「✗」）、
           // footer 尾注不落（防翻档前一帧伪终态）
           this.pendingFailReason = event.errorMessage ?? null; // 失败直呈律（V-0 注②）：原因存账随揭示同句供位
+          this.slotStreamTailHiddenLocked = false; // R80 硬例外：failed 强制可见优先于槽内单调锁
           if (!this.compactionHoldsTaskLine) {
             this.taskLine.setStreamTailHidden(false); // R80：failed 持有档期强制可见（不因流式尾隐藏静默黑屏；守恒闸拦下）
           }
@@ -10159,61 +10521,27 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           this.touchFixed();
           break;
         }
-        // completed / aborted：真终态——账冻结 + 任务行离场 + footer 尾注 + 收尾行。
-        // 变更序（同步直出模式 flush 即时性——中间帧防）：toolPanel/refreshTodo
-        // 先行静默突变，goIdle() 的 onChange 才触发首帧——届时工具面板已空、
-        // todo 已新，中间帧不重绘陈旧行（任务行离场使行位上移、陈旧面板行会
-        // 以新行位重画——序倒即假残影）
-        this.markRunEnded(); // 批C：终点时戳冻结分母（终态后 speedView 保持终值不随墙钟漂移；挖掘 31 轮 [8] 起折入在途暂停段）
-        this.toolPanel.clear(); // 件 5：瞬时面清板（静默先行——见上变更序注）
+        // aborted 终态（completed 已在 onEnvelope 走单源 applyAgentEndCompletedAccounting + completeAgentEndCompletedNow）：
+        this.slotStreamTailHiddenLocked = false;
+        this.markRunEnded(); // 批C：终点时戳冻结分母
+        this.toolPanel.clear(); // 件 5：瞬时面清板
         this.refreshTodo(); // 件 4：刷新三时点之三
-        // 行1 速度段呈现抑制先置（注⑪②——aborted 终态同 failed 律〔批C 诚实缺席律
-        // 呈现面专属；speedView 观测面保持 raw〕）：须在 goIdle 首帧前落位，防
-        // 中途帧携带终态已废速度；completed 复位（成功形终值冻结进仪表）
-        this.speedSuppressed = event.status === 'aborted';
-        this.headSampler.reset(); // 终态失效——活头暂存槽清（任务行随下方 goIdle 离场）
-        this.invalidateCountDisplay(); // 终态失效——计数显示缓存清（R80 尾注随收尾归位读真值）
-        // 终态帧无条件失效显示缓存（sweep23-件2）：末轮 message_end 中间帧可
-        // 在 turn_end 落账前按旧 usageTotal 强刷缓存（相位翻转/空窗两路同险），
-        // 终帧若同相位且在 500ms 窗内持旧，陈值即冻结为 run 终读数（run 后
-        // tick 忙态门控零周期帧不自愈——与同排「✓ 用量」矛盾共处）；终帧
-        // 现算此刻全账已齐（accumulateUsage 已于各 turn_end 落账完毕）
+        this.speedSuppressed = true;
+        this.headSampler.reset(); // 终态失效——活头暂存槽清
+        this.labelSampler.reset(); // 终态失效——折叠标签暂存槽清
+        this.invalidateCountDisplay(); // 终态失效——计数显示缓存清
         this.speedDisplayCache = null;
-        // 延后栏（批注 ③）：记录在场期任务行不归闲——态⑤ 维持至收态（done /
-        // 挂起超时 / 复原律接手）；终态账与收尾行照常落
         if (!this.compactionHoldsTaskLine) this.taskLine.goIdle(); // 忙态离场（零高度缺席；onChange → 首帧）
-        // 件 6：落行（与 setStatus 同载体 last-writer-wins）——终态分档
-        // （2026-09-19 P0 静默链修复批：failed ✗ / aborted ⏹ 不显用量成功形——
-        // 与件 9 摘要行「失败与中止显式分档、不得伪装成功」同律；failed 腿的
-        // ✗ 揭示归 retry_wait_end 分支且仅件 12 态④ 承载〔V-3 注⑧：footer 尾注腿退役〕）
-        if (event.status === 'aborted') {
-          this.statusLine.setStatus('⏹ 已中止');
-          this.appendClosingLine('aborted', event.durationMs);
-        } else {
-          // V-4 注⑪⑦：尾注速段退役（速度面归行1 笔3——speedView 观测面保留）；
-          // 用量值取紧凑形（07 篇 L278 token 计数一律紧凑形——回执维持在场、头符不动）
-          this.statusLine.setStatus(`✓ 用量 ${formatTokensCompact(this.usageTotal.totalTokens)}`);
-          this.appendClosingLine('completed', event.durationMs);
-          // ①A finish gate 缺口摘要（04 §10 消费位）：仅在报告携带 error 或 warn 级缺口时
-          // 经 wrapText 按视口宽度折行并附 persist:true 落瞬态告警行（保逐元素一行契约与抗重绘丢失；
-          // 零 warn、禁用骨架及纯 info 提示均零渲染不扰动常规轮）
-          const finishGapLine = formatFinishGateGapSummary(event.finishGate);
-          if (finishGapLine !== null) {
-            const attentionSgr = buildSgr(statusStyle('attention', this.theme));
-            const wrapped = wrapText(finishGapLine, Math.max(20, this.io.size().columns));
-            this.appendTransientLines(
-              wrapped.map((line) => `${attentionSgr}${line}${SGR_RESET}`),
-              { persist: true },
-            );
-          }
-        }
+        this.statusLine.setStatus('⏹ 已中止');
+        this.appendClosingLine('aborted', event.durationMs);
         this.runSeedAt = null; // 种子消费即清（防无后继 fresh start 的残值复用）
-        this.refreshFooter(); // 低频锚：累计段随 run 落账拉现值（注⑪⑥a——尾注与仪表同帧收敛）
+        this.refreshFooter(); // 低频锚：累计段随 run 落账拉现值
         this.maybePromoteDelayedApprovals(); // R146：轮终态流停锚，尝试释放审批延后队列
         this.touchFixed();
         break;
       case 'retry_wait_start':
         this.disarmBacktrack(); // R10：入重试退避忙态解除 prime
+        this.slotStreamTailHiddenLocked = false; // R80 硬例外：retry_wait_start 强制可见优先于槽内单调锁
         // 态③ 重试中（E-1）：转轮不停 + 倒计时本地钟现算（nextAt 绝对时刻律）
         this.runRetryCount += 1; // 收尾行重试段计数（整 run 口径——resetUsage 才清）
         if (this.runStartedAt === null) this.runCountsPartial = true; // 部分观察旗：未见 agent_start 窗内累加即置位（计数=接入点起算的部分值）
@@ -10267,97 +10595,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           if (!this.compactionHoldsTaskLine) this.taskLine.enterThinking();
           this.thinkingHeaderBlockIndex = null; // 新消息——块身份账重开（R29/spec-97 块界判据）
           this.headSampler.reset(); // 新消息——活头采样位复位（暂存槽 / 窗 / 在屏值账同清）
+          this.labelSampler.reset(); // 新消息——折叠标签采样位复位
           this.modelCallStartedAt = this.now(); // R99 模型调用起点
         }
         break; // 正文流式归直播路——固定区零扰动（任务行 onChange 自触重画）
       case 'message_update':
-        // 态② 词面细分驱动（V-4 注⑪⑦）：尾块分诊 thinking/text → 思考中/
-        // 生成中（词面迁移才触任务行通知——同词零重复 onChange）；同帧喂估值器
-        // （本轮 N 差分累计——⑥c）。touchFixed 随帧收口本轮读数（渲染合并路
-        // fps 帽合帧——非逐 delta 全帧）。正文流式归直播路——固定区其余零扰动；
-        // 思考期任务行量高恒 1（2026-12-09 思考相位任务行稳定呈现律·通则：delta
-        // 驱动的供数位只许行内变文、不许改固定区行数）
-        if (event.role === 'assistant') {
-          // R134 切回在飞会话首条 update（未见 message_start）：同步开流中相位窗
-          if (!this.contextStreamLive) {
-            this.contextStreamLive = true;
-            if (this.turnStreamStartedAt === null) this.turnStreamStartedAt = this.now();
-          }
-          this.turnEstimator.onUpdate(event.partial);
-          const hasTextTail = this.transcript.streamingTextLineCount(this.io.size().columns) > 0;
-          const prevTail = this.lastTailKind;
-          const tail = tailBlockKind(event.partial);
-          this.lastTailKind = tail; // 留存（复原律重建态① 的 R80 隐藏位三真输入之一）
-          // 相位切换（思考 ↔ 正文）立即失效计数显示缓存（07 篇 L220 ①「相位切换与终态立即失效」）：
-          // 须早于 enterThinking / enterGenerating（同步直出模式立即重画即读新值）；保留切前缓存供
-          // 下方比对，避免计数未变时触发多余 touchFixed
-          const phaseSwitched = prevTail !== null && tail !== prevTail;
-          const countBeforePhase = phaseSwitched ? this.countDisplay : null;
-          if (phaseSwitched) this.invalidateCountDisplay();
-          // R80 流式尾在场隐藏律（07 §4.1 L219）：槽开 ∧ 本帧文本尾窗写出行数 > 0
-          // （思考标签行不计；interleaved 重入思考段时恢复显活头）→ 状态行量高 0，
-          // 本轮读数临时挪至 footer 行 1 尾注；纯思考期仍在场显活头，无时间阈值
-          const hideForStreamTail = tail !== 'thinking' && hasTextTail;
-          // 守恒闸（批注 ③）：记录在场期本事件块对任务行的全部改写拦下（态②③、
-          // R80 隐藏位、活头）；内部账（估值器 / 块身份 / 尾类留存）照常。
-          const holdsTaskLine = this.compactionHoldsTaskLine;
-          if (tail === 'thinking') {
-            if (!holdsTaskLine && this.taskLine.taskState !== 'thinking') this.taskLine.enterThinking();
-            // 活状态头（流式节拍律批①——07 篇 L220 ① 活头判定；翻档 R29/spec-97）：纯散文
-            // 不出头（兜底「思考中」恒定），仅末思考块末条同行闭合的粗体标题行进驻留窗；
-            // 块界判据 = 末块在 content 的下标——换块清头重建 + 采样位复位（新块暂无合法
-            // 标题行即兜底「思考中」；防旧块暂存活头在窗满时覆写新块兜底词——含同相位双
-            // 思考块直连）；同块无命中沿用上一活头（不闪回、不硬造）
-            const partialContent = event.partial.content; // tailBlockKind 已判数组非空（tail === 'thinking'）
-            const blockIndex = Array.isArray(partialContent) ? partialContent.length - 1 : null;
-            if (blockIndex !== this.thinkingHeaderBlockIndex) {
-              this.thinkingHeaderBlockIndex = blockIndex;
-              if (!holdsTaskLine) this.taskLine.setThinkingHeader(null);
-              this.headSampler.reset(); // 换块清头——暂存槽 / 窗 / 在屏值账同清
-            }
-            const header = thinkingTailHeader(event.partial);
-            if (header !== null && !holdsTaskLine) {
-              // 轨道 A 覆盖采样（L220 ①）：无窗即领沿生效并起窗（最小驻留窗长取参数表）；
-              // 窗内新头入覆盖暂存、窗满由 tick 冲出——至多每窗一换（活头宽不再逐 delta
-              // 伸缩：右侧括号段零横跳、扫光相位起点不再反复归零）。思考相位任务行稳定
-              // 呈现律（2026-12-09——07 篇 L271 批注）律一维持：只收活头、详情行不供数
-              // （原 R78「后续句入详情行」供数位退役——详情行逐 delta 翻转是 `思考中`
-              // 标签行闪烁的根因）；活头取法见 extractThinkingHead（消毒 + 空白折叠单行化
-              // 已在提取位收口，超宽由组件让位律收口）
-              const emitted = this.headSampler.offer(header, this.now());
-              if (emitted !== null) this.applyThinkingHead(emitted.value);
-            }
-          } else {
-            // 相位切换（尾块非思考）——活头采样位复位：窗内暂存活头作废，不跨相位冲出
-            this.headSampler.reset();
-            if (tail === 'text' && !holdsTaskLine && this.taskLine.taskState !== 'generating') {
-              this.taskLine.enterGenerating(hideForStreamTail);
-            }
-          }
-          if (!holdsTaskLine) this.taskLine.setStreamTailHidden(hideForStreamTail);
-          // 轨道 A 计数显示缓存（流式节拍律批①——L220 ①「计数显示缓存」；L279 对端注）：供数层
-          // 照每事件入账（上），呈现读数走「窗内覆写暂存、窗满由 tick 冲出」——领沿 / 直通产出
-          // 即落缓存并触帧。固定区无可见变化不触帧（态迁移 / 活头领沿 / 隐藏位翻转已各自
-          // onChange；逐 delta 无条件 touchFixed 退役——60 Hz 整行重画不再）
-          // 本轮读数由缺席转在场 = 语义边界（速度槽相位键「语义边界不吞首帧」同律）：起跑空值
-          // （估值 0 的 thinking_start 形）已领沿起窗时，首枚非空读数若入暂存将迟到一个驻留窗
-          // ——此处先复位采样位令其重新领沿
-          const countsNow = { turn: this.turnTokensTextNow(), context: this.contextSlotTextNow() };
-          if (this.countDisplay !== null && this.countDisplay.turn === '' && countsNow.turn !== '') {
-            this.countSampler.reset();
-          }
-          const countDue = this.countSampler.offer(countsNow, this.now());
-          if (countDue !== null) {
-            const changed =
-              this.applyCountDisplay(countDue.value) &&
-              (countBeforePhase === null ||
-                countBeforePhase.turn !== countDue.value.turn ||
-                countBeforePhase.context !== countDue.value.context);
-            if (changed) this.touchFixed();
-          } else if (hideForStreamTail && this.speedDisplayDue()) {
-            this.touchFixed(); // R80 隐藏期速度槽显示到期——事件驱动触帧节律维持
-          }
-        }
+        // 聚焦 assistant message_update 已在 onEnvelope 经 StreamPacer → syncReleasedStream 收口
         break;
       case 'tool_execution_start':
         this.runToolCount += 1; // 收尾行纯对话轮判据（重试续入不清——整 run 口径）
@@ -10391,40 +10634,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         this.touchFixed();
         break;
       case 'message_end':
-        // 件 6 数据源：assistant 消息终值暂存（累加时点 turn_end——一 turn 恰
-        // 一 assistant 消息，两时点等价；spec 条款按本仓轻载荷形取 message_end 面）
-        if (isStandardMessage(event.message) && event.message.role === 'assistant') {
-          this.pendingUsage = event.message.usage;
-          this.turnEstimator.onSettled(event.message.usage); // 真值收口（⑥c——本轮 N 收口读真值，误差吸收不回跳）
-          this.contextStreamLive = false; // 平滑窗关（注⑪②——context_usage 即将落账 settled，防估值器残值双计）
-          this.invalidateCountDisplay(); // 终态失效——本轮 N 当帧即真值（不吞窗；须早于下方 endStream 的同步直出帧）
-          // R80 恢复判据（07 §4.1 L219）：message_end 摘槽后「回合仍运行」（本消息
-          // content 携 toolCall 块 ∨ 排队非空）→ 立即恢复态①量高 1；否则保持隐藏
-          // 挂「待恢复」位由下一事件分诊（紧随 agent_end 时零态①中间帧）
-          const hasToolCall = event.message.content.some((block) => block.type === 'toolCall');
-          const liveGroups = this.readQueueGroups();
-          const hasQueued =
-            liveGroups !== null
-              ? liveGroups.steer.length > 0 || liveGroups.queued.length > 0
-              : (this.readLegacyQueuePreviews()?.length ?? 0) > 0;
-          // 守恒闸：记录在场期态① 回场与 R80 恢复位拦下（收态复原律按事件账重算）
-          if (!this.compactionHoldsTaskLine) this.taskLine.endStream(hasToolCall || hasQueued);
-          this.headSampler.reset(); // 终态失效——活头暂存槽 / 窗同清（不跨消息冲出）
-          // R99 模型调用计一次 + 累计时长结差（起点缺席〔中途附着〕只计数不计时）
-          this.runModelCallCount += 1;
-          if (this.modelCallStartedAt !== null) {
-            this.runModelDurationMs += Math.max(0, this.now() - this.modelCallStartedAt);
-            this.modelCallStartedAt = null;
-          }
-        } else if (isStandardMessage(event.message) && event.message.role === 'user' && event.channel === undefined) {
-          // run 种子用户消息时戳入**暂存位**（收尾行时刻源）：channel 缺席 =
-          // 用户直发种子（steer/followUp/inject 通道投递不覆盖）；暂存位由
-          // fresh agent_start 晋升（种子先于 agent_start 到达——发射序见字段注）
+        // 聚焦 assistant message_end 已在 onEnvelope 经短收尾与 completeMessageEndNow 单源收口；
+        // 本位承接非助手消息（种子 user 消息时戳入暂存位 + 审批延后队列流停锚检查）
+        if (isStandardMessage(event.message) && event.message.role === 'user' && event.channel === undefined) {
           this.pendingSeedAt = event.message.timestamp;
         }
-        // R146 流停锚：流式槽已关闭，尝试释放审批延后队列（流停 ∧ 打字空闲 ≥ 1s）
         this.maybePromoteDelayedApprovals();
-        break; // 正文换装已走直播路——固定区零扰动
+        break;
       case 'turn_end':
         this.invalidateCountDisplay(); // turn 收口——计数显示缓存失效（紧随的 context_usage 落账同帧读真值）
         this.accumulateUsage(); // 件 6：累加时点（非呈现时点）

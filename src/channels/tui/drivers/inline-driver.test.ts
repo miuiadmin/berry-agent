@@ -123,7 +123,7 @@ describe('InlineDriver B1 接缝字节等同锁', () => {
     screen.setFixed(makeDirectGrid(COLS, ['› hello world', 'status: idle'], { row: 0, col: 13 }));
     expect(ioDriver.bytes).toBe(ioDirect.bytes);
 
-    // 2. 常规流式（开槽 → 续流 → 定稿）+ lastFrameBytes / releaseBacklogActive 观测一致
+    // 2. 常规流式（开槽 → 续流 → 定稿）+ lastFrameBytes 观测一致
     transcript.applyEvent(
       { sessionId: 's1', event: { type: 'message_end', message: { role: 'user', content: 'hi', timestamp: 1 } } },
       true,
@@ -148,7 +148,6 @@ describe('InlineDriver B1 接缝字节等同锁', () => {
     expect(ioDriver.bytes).toBe(ioDirect.bytes);
     expect(driver.lastFrameBytes).toBeGreaterThan(0);
     expect(driver.lastFrameBytes).toBe(screen.lastSlotFrameBytes);
-    expect(driver.releaseBacklogActive).toBe(screen.releaseBacklogActive);
 
     transcript.applyEvent(
       {

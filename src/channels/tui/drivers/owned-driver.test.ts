@@ -188,7 +188,7 @@ describe('OwnedDriver 常驻 Engine 编舞（1049 进出 / 主屏态零鼠标字
     driver.stop();
   });
 
-  it('lastFrameBytes = 上帧 diff 字节；releaseBacklogActive 恒 false；requestFrame 合并请帧', () => {
+  it('lastFrameBytes = 上帧 diff 字节；requestFrame 合并请帧（无第二套释放账）', () => {
     const io = new MemoryTerminalIO(80, 24);
     const driver = new OwnedDriver(io, {});
     driver.setFixedLayout(basicLayout());
@@ -206,7 +206,7 @@ describe('OwnedDriver 常驻 Engine 编舞（1049 进出 / 主屏态零鼠标字
     expect(io.bytes).toContain('ed2-0');
     expect(driver.lastFrameBytes).toBeGreaterThan(0);
     expect(io.bytes.length).toBeGreaterThanOrEqual(driver.lastFrameBytes);
-    expect(driver.releaseBacklogActive).toBe(false);
+    expect('releaseBacklogActive' in driver).toBe(false);
     driver.stop();
   });
 });

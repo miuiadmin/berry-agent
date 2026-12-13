@@ -927,7 +927,9 @@ describe('TuiBackend notify / repaint / resize', () => {
       role: 'assistant',
       partial: assistantMsg(`${text}\n${'y'.repeat(60)}`),
     });
-    rig.clock.advance(1); // < 75ms：合并帧落屏，防抖未到点
+    // 轨道 B 未闭合尾行游标下首拍为 32 ms（仍 < 75 ms 防抖窗——权威重建尚未触发），
+    // 推进至 64 ms 让首段 'y' 按新宽 40 列落屏折行
+    rig.clock.advance(64); // < 75ms：合并帧落屏，防抖未到点
     expect(rig.io.bytes).not.toContain('\x1b[2J\x1b[H'); // 权威重建未发生（仍在防抖窗）
     // 槽行恒以 CR 起笔 + LF 推进；固定区行走 cup + EL（无换行）——按 \n 分段后取
     // 末个 \r 之后的内容才是纯槽行（否则固定区文案粘在段首混入量宽）
@@ -11688,31 +11690,17 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     // 空粗体 + 尾文形：**   ** 仅尾文——内文剥后为空，跳过续扫（尾文不当头——修前红：显「• 仅尾文」）
     frame = update(mixedSnapshot(['需要核对配置\n**   ** 仅尾文'], []));
     expect(headSegmentOf(taskRowOf(io.bytes))).toBe('核对配置');
-    // text 尾块到达 → R80 任务行隐藏（量高 0）+ 活头退场，「本轮 N」落尾注；随后 interleaved thinking 重入再显新活头
-    frame = update(mixedSnapshot(['**解析用户意图**'], ['你好']));
-    expect(stripAnsi(frame)).not.toContain('按 ESC 取消对话'); // 任务行已隐藏
-    expect(stripAnsi(frame)).toContain('本轮'); // 本轮读数挪尾注
-    // 件 C 后 settled 折叠思考标签行合法携内容预览（「解析用户意图」在
-    // transcript 区在场——用户可知所思）；状态行本身已退场无残留活头
-    expect(
-      stripAnsi(frame)
-        .split(/\r?\n/)
-        .some((l) => l.includes('生成中') && l.includes('解析用户意图')),
-    ).toBe(false);
-    // thinking 重入新段（interleaved 形——text 后再 thinking，mixedSnapshot 序表达不了须内联）→ 块界清头重建（旧头不残留；新块粗体标题行出头）
+    // 同相位多思考块直连换块清头重建（旧头不残留；新块粗体标题行出头）
     frame = update({
       role: 'assistant',
       content: [
         { type: 'thinking', thinking: '**解析用户意图**' },
-        { type: 'text', text: '你好' },
         { type: 'thinking', thinking: '**再想想别的**' },
       ],
       usage,
       stopReason: 'stop',
       timestamp: 1,
     });
-    // Phase 0 P0-D：tailCap 对齐 capacity 后同帧尾窗可见首思考块头行「思考中 · 解析用户意图」——
-    // 「旧头不残留」断言收窄为任务行面：任务行活头已是新块「• 再想想别的」，不再显旧块头
     expect(headSegmentOf(taskRowOf(io.bytes))).toBe('再想想别的');
     expect(taskRowOf(io.bytes)).not.toContain('解析用户意图');
     // 块内无命中沿用上一活头（同块后续增量全空 / 仅注释——不闪回「思考中」）
@@ -11720,24 +11708,19 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       role: 'assistant',
       content: [
         { type: 'thinking', thinking: '**解析用户意图**' },
-        { type: 'text', text: '你好' },
         { type: 'thinking', thinking: '**再想想别的**\n<!-- x -->' },
       ],
       usage,
       stopReason: 'stop',
       timestamp: 1,
     });
-    // Phase 0 P0-D/P0-G：滚动区增高后同帧尾窗含折叠思考头行「思考中 · 解析用户意图」——
-    // 断言收窄为任务行面：任务行活头仍沿用「• 再想想别的」、不闪回「• 思考中」
     expect(headSegmentOf(taskRowOf(io.bytes))).toBe('再想想别的');
     // 换块清头：新块是纯散文 → 清头后回兜底「思考中」（旧块活头不跨块残留）
     frame = update({
       role: 'assistant',
       content: [
         { type: 'thinking', thinking: '**解析用户意图**' },
-        { type: 'text', text: '你好' },
         { type: 'thinking', thinking: '**再想想别的**' },
-        { type: 'text', text: '你好，继续' },
         { type: 'thinking', thinking: '纯散文新块不出头' },
       ],
       usage,
@@ -11748,9 +11731,58 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     expect(taskRowOf(frame)).not.toContain('再想想别的');
     // 行内多空白折叠单空格（任务行单行几何律——消毒单源 sanitizeDisplayText + 空白折叠）；
     // 标题记号 # 与前导空白剥除后以粗体起头即标题行
-    frame = update(mixedSnapshot(['需要核对配置\n##  **标题   行**  '], []));
+    frame = update({
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: '**解析用户意图**' },
+        { type: 'thinking', thinking: '**再想想别的**' },
+        { type: 'thinking', thinking: '纯散文新块不出头' },
+        { type: 'thinking', thinking: '需要核对配置\n##  **标题   行**  ' },
+      ],
+      usage,
+      stopReason: 'stop',
+      timestamp: 1,
+    });
     expect(headSegmentOf(taskRowOf(io.bytes))).toBe('标题 行');
     expect(taskRowOf(frame)).not.toContain('标题   行');
+    // text 尾块到达 → R80 任务行隐藏（量高 0）并置槽内单调锁（L220 ⑦）：
+    // 活头退场，「本轮 N」落尾注；随后交错重入思考保持隐藏量高 0（不再翻回显活头）
+    frame = update({
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: '**解析用户意图**' },
+        { type: 'thinking', thinking: '**再想想别的**' },
+        { type: 'thinking', thinking: '纯散文新块不出头' },
+        { type: 'thinking', thinking: '需要核对配置\n##  **标题   行**  ' },
+        { type: 'text', text: '你好' },
+      ],
+      usage,
+      stopReason: 'stop',
+      timestamp: 1,
+    });
+    expect(stripAnsi(frame)).not.toContain('按 ESC 取消对话'); // 任务行已隐藏
+    expect(stripAnsi(frame)).toContain('本轮'); // 本轮读数挪尾注
+    expect(
+      stripAnsi(frame)
+        .split(/\r?\n/)
+        .some((l) => l.includes('生成中') && l.includes('解析用户意图')),
+    ).toBe(false);
+    frame = update({
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: '**解析用户意图**' },
+        { type: 'thinking', thinking: '**再想想别的**' },
+        { type: 'thinking', thinking: '纯散文新块不出头' },
+        { type: 'thinking', thinking: '需要核对配置\n##  **标题   行**  ' },
+        { type: 'text', text: '你好' },
+        { type: 'thinking', thinking: '**交错新标题**' },
+      ],
+      usage,
+      stopReason: 'stop',
+      timestamp: 1,
+    });
+    expect(taskLineOf(backend).measure(80)).toBe(0); // R80 槽内单调锁：交错重入思考任务行恒隐藏
+    expect(taskRowOf(frame)).not.toContain('交错新标题');
   });
 
   describe('extractThinkingHead 纯函数（活头判定单源——L220 ① 剥行首 # 与空白 / 首个闭合内文 / 不回落防残 *）', () => {
@@ -11897,7 +11929,7 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       rig.backend.stop();
     });
 
-    it('【修前红】切正文即清：尾块转 text 后暂存活头作废（窗满不冲出、重入思考不承接旧暂存）', () => {
+    it('【修前红】切正文即清：尾块转 text 后暂存活头作废（窗满不冲出、同槽交错保持隐藏且新槽不承接旧暂存）', () => {
       const rig = headRig();
       rig.think('**甲标题**');
       const k1Full = '**甲标题**\n**乙标题**';
@@ -11906,17 +11938,24 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       rig.snapshot([
         { type: 'thinking', thinking: k1Full },
         { type: 'text', text: '你好' },
-      ]); // 尾块转 text——R80 隐藏（量高 0）
+      ]); // 尾块转 text——R80 隐藏单调锁生效（量高 0）
       rig.clock.advance(320);
       expect(taskLineOf(rig.backend).measure(80)).toBe(0); // 任务行隐藏
       const taskRowsWhileHidden = rig.io.frames.slice(hiddenFrom).map((frame) => taskRowOf(frame));
       expect(taskRowsWhileHidden.every((row) => row === '')).toBe(true); // 隐藏期零任务行写出（暂存乙未冲出）
-      // 重入新思考块（纯散文）：清头回兜底，旧暂存乙不冲出
+      // 同槽交错重入新思考块（R80 单调锁翻档 L220 ⑦）：任务行保持隐藏量高 0，旧暂存乙不冲出
       rig.snapshot([
         { type: 'thinking', thinking: k1Full },
         { type: 'text', text: '你好' },
         { type: 'thinking', thinking: '重入的纯散文' },
       ]);
+      expect(taskLineOf(rig.backend).measure(80)).toBe(0);
+      rig.clock.advance(320);
+      expect(taskLineOf(rig.backend).measure(80)).toBe(0);
+      expect(rig.transitions()).not.toContain('乙标题');
+      // 另开新消息槽（纯散文思考）：兜底「思考中」，旧暂存乙亦不跨槽冲出
+      emit(rig.backend, { type: 'message_start', role: 'assistant' });
+      rig.think('新消息纯散文');
       expect(rig.head()).toBe('思考中');
       rig.clock.advance(320);
       expect(rig.head()).toBe('思考中');
@@ -12332,25 +12371,26 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
       rig.clock.advance(2);
       expect(stripAnsi(rig.io.bytes)).toContain('本轮   5');
       expect(stripAnsi(rig.io.bytes)).not.toContain('本轮  50');
-      // 窗内（距领沿 4 ms < 300 ms）相位切正文：计数显示缓存立即失效，当帧读最新估值（50 + 30 = 80）
+      // 窗内（距领沿 4 ms < 300 ms）相位切正文（单拍预算 ≤ 10 列慢流直出）：计数显示缓存立即失效，当帧读最新估值（50 + 4 = 54）
       const fromText = rig.io.frames.length;
       emit(rig.backend, {
         type: 'message_update',
         role: 'assistant',
-        partial: mixedSnapshot(['思'.repeat(50)], ['文'.repeat(30)]),
+        partial: mixedSnapshot(['思'.repeat(50)], ['文'.repeat(4)]),
       });
       rig.clock.advance(2);
-      expect(stripAnsi(rig.io.frames.slice(fromText).join(''))).toContain('本轮  80');
-      // 新窗已重起——正文窗内后续增长入暂存
+      expect(stripAnsi(rig.io.frames.slice(fromText).join(''))).toContain('本轮  54');
+      // 新窗已重起——正文窗内后续增长入暂存（仍保持短尾确保已放行完、不阻塞后继交错思考）
       const steadyText = rig.io.frames.length;
       emit(rig.backend, {
         type: 'message_update',
         role: 'assistant',
-        partial: mixedSnapshot(['思'.repeat(50)], ['文'.repeat(100)]),
+        partial: mixedSnapshot(['思'.repeat(50)], ['文'.repeat(10)]),
       });
       rig.clock.advance(2);
-      expect(stripAnsi(rig.io.frames.slice(steadyText).join(''))).not.toContain('本轮 150');
-      // 窗内交错切回思考相位（正文 → 思考）：再次立即失效，当帧读最新估值（50 + 100 + 20 = 170）
+      expect(stripAnsi(rig.io.frames.slice(steadyText).join(''))).not.toContain('本轮  60');
+      // 推进 2 拍（68 ms < 300 ms 窗内）放完 12 列正文增量，确保交错切回思考相位时正文无在途阻塞
+      rig.clock.advance(68);
       const fromBack = rig.io.frames.length;
       emit(rig.backend, {
         type: 'message_update',
@@ -12359,14 +12399,14 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
           role: 'assistant',
           content: [
             { type: 'thinking', thinking: '思'.repeat(50) },
-            { type: 'text', text: '文'.repeat(100) },
+            { type: 'text', text: '文'.repeat(10) },
             { type: 'thinking', thinking: '再'.repeat(20) },
           ],
           timestamp: 1,
         } as unknown as AgentMessage,
       });
       rig.clock.advance(2);
-      expect(stripAnsi(rig.io.frames.slice(fromBack).join(''))).toContain('本轮 170');
+      expect(stripAnsi(rig.io.frames.slice(fromBack).join(''))).toContain('本轮  80');
       rig.backend.stop();
     });
   });
@@ -13817,36 +13857,33 @@ const paraHead = (count: number): string => {
   );
 };
 
-describe('TuiBackend 溢出释放节律（挖掘 43 轮件 B——装配级：tick 排空腿 + 动画门控）', () => {
-  it('⑩tick 排空腿：停流期积压经 tick 推帧续释放（首例 tick 触转录面；修前红 = 停流无驱动永积压）', () => {
+describe('TuiBackend 轨道 B 释放排空腿（流式节拍律批②迁移：单源 StreamPacer tick 排空 + 动画门控）', () => {
+  it('⑩tick 排空腿：停流期轨道 B 队列经 tick 按 32 ms 拍续释放直至全显', () => {
     const { io, backend, clock, pump } = makeInteractive();
-    emit(backend, { type: 'message_start', role: 'assistant' }); // enterWorking——tick 体忙态门开
-    emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(paraHead(6)) });
-    pump(); // 帧1：开账即全量（11 稳定行全冻）
-    emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(paraHead(8)) });
-    pump(); // 帧2：Smooth +2——'七' 升格、'八' 留账（尾窗被段落占故零写出）
+    emit(backend, { type: 'message_start', role: 'assistant' });
+    const text = '### 一\n### 二\n### 三\n### 四\n### 五\n### 六\n';
+    emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(text) });
+    pump(); // 6 行突发入轨道 B 队列，首帧尚未放行至 '### 六'
     const afterStream = io.bytes;
-    expect(stripAnsi(afterStream)).not.toContain('### 八'); // 停流时点：'八' 未升格（积压在场）
-    // 停 message_update——唯一驱动 = tick 排空腿（releaseBacklogActive 快照 →
-    // enqueuePresent + requestRender）；advance 窗内 t=80 tick 到期 → 帧3
-    //（now = clock.t）Smooth 再 +2 → '八' 升格写出
-    clock.advance(100);
+    expect(stripAnsi(afterStream)).not.toContain('### 六');
+    // 停 message_update——唯一驱动 = tick 排空腿（每 32 ms 拍推进 1 行）
+    clock.advance(32 * 7);
     const drained = io.bytes.slice(afterStream.length);
-    expect(stripAnsi(drained)).toContain('### 八'); // 排空驱动升格（修前：tick 不触转录面 → 永积压零新帧）
+    expect(stripAnsi(drained)).toContain('### 六');
   });
 
-  it('⑪animations=false：tick 零触转录面（B2+B4 禁用形装配级先例同构——pacing 随动画门关）', () => {
+  it('⑪animations=false：全链路直通零缓冲，tick 零触转录面', () => {
     const { io, backend, clock, pump } = makeInteractive({ animations: false });
     emit(backend, { type: 'message_start', role: 'assistant' });
     emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(paraHead(6)) });
-    pump(); // pacing off 全量形——帧1 全冻（'七' 前 11 行）
+    pump();
     emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(paraHead(8)) });
-    pump(); // 帧2：全量追平——'七' '八' 当帧全升格（42 轮行为零回退）
+    pump();
     const afterStream = io.bytes;
-    expect(stripAnsi(afterStream)).toContain('### 八'); // 全量形前提（对照 ⑩ 节律形）
-    clock.advance(200); // tick 周期 ×2.5——禁用形 tick 体首行短路
+    expect(stripAnsi(afterStream)).toContain('### 八'); // 直通全显
+    clock.advance(200);
     const drained = io.bytes.slice(afterStream.length);
-    expect(stripAnsi(drained)).not.toContain('### 八'); // 已冻行零重写（tick 不触转录面）
+    expect(stripAnsi(drained)).not.toContain('### 八');
     expect(stripAnsi(drained)).not.toContain('### 七');
   });
 });
@@ -19266,7 +19303,8 @@ describe('B6 冷读清偿 F1 端到端：尾随瞬时行先于活槽落地——
       // 累计快照语义（message_update 载荷 = 全量快照——段间空行串接）
       emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(text(i)) });
     }
-    rig.pump();
+    // 轨道 B 下推进假时钟放行全部 40 段（超一屏可翻），随后 pageup 离底锁定锚位
+    rig.clock.advance(1200);
     rig.io.emitInput('\x1b[5~'); // pageup——锚落活槽正文腿（逻辑位在尾随 2 行之后）
     rig.pump();
     expect(driver.transcriptInteraction?.kind).toBe('scrolled');
@@ -19274,7 +19312,7 @@ describe('B6 冷读清偿 F1 端到端：尾随瞬时行先于活槽落地——
     expect(beforeTranscript.length).toBeGreaterThan(0);
     // 闭槽：尾随单元移到 durable 末——修前回退位（逻辑下标）落到尾随单元上 → 越界钳末尾 → 复随
     emit(backend, { type: 'message_end', message: assistantMsg(text(40)) });
-    rig.pump();
+    rig.clock.advance(256); // 确保短收尾（若仍有余尾）全部收口闭槽
     // message_end 闭槽当拍（底部区高度不变）：屏面转录可见行逐行原位（乙 N4 补强）
     expect(driver.transcriptInteraction?.kind).toBe('scrolled'); // 修前红：null（follow 翻 true、阅读位丢失）
     const afterEndTranscript = readFrontRows(backend).filter((line) => line.includes('流式段-'));
@@ -22168,16 +22206,16 @@ describe('Phase 0 P0-3 / P0-4 / P0-5 / P0-10：去空转、flush 几何先行合
     const { io, backend, clock, pump } = makeInteractive({}, 16);
     emit(backend, { type: 'agent_start' });
     emit(backend, { type: 'message_start', role: 'assistant' });
-    emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('流式正文开始输出') });
+    // ≤ 10 列短正文走慢流直出，队列即空无游标积压
+    emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('流式正文') });
     pump();
 
     const probe = backend as unknown as {
       taskLine: { readonly isBusy: boolean; readonly isStreamTailHidden: boolean };
-      driver: { setFixedLayout: (...args: unknown[]) => void; readonly releaseBacklogActive: boolean };
+      driver: { setFixedLayout: (...args: unknown[]) => void };
     };
     expect(probe.taskLine.isBusy).toBe(true);
     expect(probe.taskLine.isStreamTailHidden).toBe(true);
-    expect(probe.driver.releaseBacklogActive).toBe(false);
 
     let setFixedCalls = 0;
     const origSetFixed = probe.driver.setFixedLayout.bind(probe.driver);
@@ -22194,7 +22232,10 @@ describe('Phase 0 P0-3 / P0-4 / P0-5 / P0-10：去空转、flush 几何先行合
     expect(setFixedCalls).toBe(0);
     expect(io.frames).toHaveLength(0);
 
-    // 对照：进入 thinking 段后 streamTailHidden 翻 false，tick 经 taskLine.onChange 照常驱动固定区更新
+    // 对照（随 R80 槽内单调锁 L220 ⑦ 迁移）：新消息槽纯思考期 streamTailHidden 为 false，
+    // tick 经 taskLine.onChange 照常驱动固定区更新
+    emit(backend, { type: 'message_end', message: assistantMsg('流式正文') });
+    emit(backend, { type: 'message_start', role: 'assistant' });
     emit(backend, {
       type: 'message_update',
       role: 'assistant',
@@ -22253,7 +22294,7 @@ describe('Phase 0 P0-3 / P0-4 / P0-5 / P0-10：去空转、flush 几何先行合
   });
 
   it('P0-5：R107 authoritativeRepaint 后跳过同轮冗余 enqueuePresent，且 message_end 后续收口（usage / 忙闲态）照常执行', () => {
-    const { io, backend, pump } = makeInteractive({}, 14);
+    const { io, backend, clock, pump } = makeInteractive({}, 14);
     emit(backend, { type: 'agent_start' });
     emit(backend, { type: 'message_start', role: 'assistant' });
     emit(backend, { type: 'message_update', role: 'assistant', partial: assistantMsg('见 [foo][1] 说明\n') });
@@ -22263,7 +22304,7 @@ describe('Phase 0 P0-3 / P0-4 / P0-5 / P0-10：去空转、flush 几何先行合
       role: 'assistant',
       partial: assistantMsg('见 [foo][1] 说明\n\n[1]: https://e.com/one\n'),
     });
-    pump();
+    clock.advance(96); // 轨道 B 放完第二条新增两行，队列排空后再测 message_end 同轮 R107 去冗余 present
 
     const probe = backend as unknown as {
       driver: {
@@ -22783,5 +22824,479 @@ describe('token 计数一律紧凑形（07 篇 L278 批注 2026-12-09——回�
     expect(slot.contextSlotText()).toContain('40K');
     expect(slot.contextSlotText()).toContain('/ 200K');
     expect(slot.contextSlotText()).toContain('剩 85%');
+  });
+});
+
+/* ---------------- 流式节拍律批②（③S2：轨道 B / R80 槽内单调锁 / 短收尾 / 交互分诊 / owned 跟底） ---------------- */
+
+describe('流式节拍律批②（③S2：轨道 B 匀速放行 / R80 槽内单调锁 / 200 ms 短收尾 / 交互分诊 / owned 平滑跟底）', () => {
+  const usage10 = {
+    input: 10,
+    output: 20,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 30,
+    cost: { input: 0, output: 0, total: 0 },
+  };
+
+  it('【修前红】轨道 B 匀速放行与慢流直出：高速 6 行逐拍按 1 行步进，慢流单行 0 ms 直出', () => {
+    const rig = makeInteractive({}, 24);
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+
+    // 高速突发 6 行：首帧不整块直出，须按 32 ms 拍匀速放行
+    const sixLines = '行1\n行2\n行3\n行4\n行5\n行6\n';
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(sixLines) });
+    rig.pump();
+    const afterBurst = stripAnsi(rig.io.bytes);
+    expect(afterBurst).not.toContain('行6'); // 不整块瞬跳
+
+    // 推进 6 拍（6 * 32 ms）逐拍放完
+    for (let i = 1; i <= 6; i++) {
+      rig.clock.advance(32);
+    }
+    expect(stripAnsi(rig.io.bytes)).toContain('行6');
+
+    // 慢流：间隔 ≥ 32 ms 发单行，当拍即直出
+    rig.clock.advance(200);
+    const beforeSlow = rig.io.bytes.length;
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(`${sixLines}慢行\n`) });
+    rig.pump(); // 仅 1 ms 合并帧，未跨 32 ms tick
+    expect(stripAnsi(rig.io.bytes.slice(beforeSlow))).toContain('慢行');
+    rig.backend.stop();
+  });
+
+  it('【修前红】义务 #5 R134：切回在飞会话首条 message_update 百行快照整包直出、随后高速新增再入轨道 B', () => {
+    const rig = makeInteractive({}, 24);
+    rig.backend.onRepaint('s1', [], null); // 无槽重建
+    const big = Array.from({ length: 80 }, (_, i) => `旧${i + 1}\n`).join('');
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(big) });
+    rig.pump();
+    // 首条无槽 update 整包直出，不把 80 行重放
+    expect(stripAnsi(rig.io.bytes)).toContain('旧80');
+
+    // 2 ms 后高速新增 4 行 → 进入轨道 B 队列，不立即全显
+    const beforeNew = rig.io.bytes.length;
+    emit(rig.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: assistantMsg(`${big}新1\n新2\n新3\n新4\n`),
+    });
+    rig.pump();
+    expect(stripAnsi(rig.io.bytes.slice(beforeNew))).not.toContain('新4');
+    rig.clock.advance(160);
+    expect(stripAnsi(rig.io.bytes.slice(beforeNew))).toContain('新4');
+    rig.backend.stop();
+  });
+
+  it('【修前红】义务 #2 & #4：展开思考积压期上游切正文不提前翻相不提前 settled；轮到正文时定稿时长取上游钟戳', () => {
+    const rig = makeInteractive({}, 24);
+    // 切到会话级思考展开态（ctrl+x t 等价）
+    (rig.backend as unknown as { toggleThinking(): void }).toggleThinking();
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+
+    // t=0 展开思考 5 行入队
+    const tLines = '思1\n思2\n思3\n思4\n思5\n';
+    emit(rig.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: { role: 'assistant', content: [{ type: 'thinking', thinking: tLines }], timestamp: 1 } as AgentMessage,
+    });
+    rig.clock.advance(32); // 放行 思1
+
+    // t=32 上游已切入正文（上游 settled 时刻 ≈ 32），但展开思考还有 4 行未放完
+    const upstreamSettleAt = rig.clock.t;
+    emit(rig.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: tLines },
+          { type: 'text', text: '正文1\n正文2\n' },
+        ],
+        timestamp: 1,
+      } as AgentMessage,
+    });
+    rig.pump();
+    const probe = rig.backend as unknown as {
+      taskLine: { readonly taskState: string };
+      transcript: {
+        readonly snapshot: readonly { kind: string; thinkingSettled?: boolean; thinkingSettledAt?: number | null }[];
+      };
+    };
+    // 仍在放行展开思考，任务行不得提前翻为 generating，槽 thinkingSettled 仍 false
+    expect(probe.taskLine.taskState).toBe('thinking');
+    const slotMid = probe.transcript.snapshot.at(-1);
+    expect(slotMid?.kind === 'streaming' ? slotMid.thinkingSettled : null).toBe(false);
+
+    // 推进拍放完剩余 4 行思考 + 正文1
+    rig.clock.advance(32 * 5);
+    const slotSettled = probe.transcript.snapshot.at(-1);
+    expect(slotSettled?.kind === 'streaming' ? slotSettled.thinkingSettled : null).toBe(true);
+    // 义务 #4：settledAt 须记录上游切换时刻，不吞入 160 ms 放行延迟
+    expect(slotSettled?.kind === 'streaming' ? slotSettled.thinkingSettledAt : null).toBe(upstreamSettleAt);
+    rig.backend.stop();
+  });
+
+  it('【修前红】R80 隐藏态槽内单调锁：同步直出与调度双模式下交错重入思考量高恒 0（零 0↔1 翻转）；retry/failed/repaint 复位', () => {
+    // 1. 同步直出模式（零延迟）观测每次 fixedHeight 变化——交错重入思考零 0↔1 中间帧
+    const sync = makeBackend();
+    const syncTask = (
+      sync.backend as unknown as { taskLine: { readonly isStreamTailHidden: boolean; measure(w: number): number } }
+    ).taskLine;
+    const heights: number[] = [];
+    const origSetFixed = (
+      sync.backend as unknown as { driver: { setFixedLayout: (...a: unknown[]) => void } }
+    ).driver.setFixedLayout.bind(
+      (sync.backend as unknown as { driver: { setFixedLayout: (...a: unknown[]) => void } }).driver,
+    );
+    (sync.backend as unknown as { driver: { setFixedLayout: (...a: unknown[]) => void } }).driver.setFixedLayout = (
+      ...a: unknown[]
+    ) => {
+      heights.push(syncTask.measure(80));
+      origSetFixed(...a);
+    };
+    emit(sync.backend, { type: 'agent_start' });
+    emit(sync.backend, { type: 'message_start', role: 'assistant' });
+    emit(sync.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: { role: 'assistant', content: [{ type: 'thinking', thinking: '**一**' }], timestamp: 1 } as AgentMessage,
+    });
+    expect(syncTask.measure(80)).toBe(1);
+    // 切正文触发 R80 隐藏单调锁
+    emit(sync.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: '**一**' },
+          { type: 'text', text: '正文' },
+        ],
+        timestamp: 1,
+      } as AgentMessage,
+    });
+    expect(syncTask.measure(80)).toBe(0);
+    heights.length = 0;
+    // 交错重入思考：任务行量高恒 0（绝不翻回 1 再变 0）
+    emit(sync.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: '**一**' },
+          { type: 'text', text: '正文' },
+          { type: 'thinking', thinking: '**二**' },
+        ],
+        timestamp: 1,
+      } as AgentMessage,
+    });
+    expect(syncTask.isStreamTailHidden).toBe(true);
+    expect(syncTask.measure(80)).toBe(0);
+    expect(heights.every((h) => h === 0)).toBe(true);
+
+    // 硬例外 retry_wait_start 优先复位单调锁恢复可见
+    emit(sync.backend, { type: 'agent_end', status: 'failed', errorMessage: 'boom' });
+    expect(syncTask.isStreamTailHidden).toBe(false);
+    expect(syncTask.measure(80)).toBe(1);
+    sync.backend.stop();
+  });
+
+  it('【修前红】200 ms 短收尾挂起态：用量即时落账、agent_end(completed) 终态与摘槽同帧落位零撕裂、零丢行', () => {
+    const rig = makeInteractive({}, 24);
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+    const tenLines = Array.from({ length: 10 }, (_, i) => `尾行${i + 1}\n`).join('');
+    const finalMsg = {
+      role: 'assistant',
+      content: [{ type: 'text', text: tenLines }],
+      usage: usage10,
+      stopReason: 'stop',
+      timestamp: 2,
+    } as unknown as AgentMessage;
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: finalMsg });
+    rig.pump(); // 10 行尚在轨道 B 队列
+
+    // message_end + turn_end + agent_end(completed) 在队列未空时到达
+    emit(rig.backend, { type: 'message_end', message: finalMsg });
+    emit(rig.backend, { type: 'turn_end', turn: 1, stopReason: 'stop' });
+    // 用量按到达序立即落账（严禁挂起记账）
+    expect(rig.backend.usageView.totalTokens).toBe(30);
+
+    emit(rig.backend, { type: 'agent_end', status: 'completed', durationMs: 500 });
+    rig.pump();
+    // 短收尾未结束前：任务行仍未提前 goIdle，状态行尚未提前写出「✓ 用量」（防撕裂）
+    const taskLine = (rig.backend as unknown as { taskLine: { readonly taskState: string } }).taskLine;
+    expect(taskLine.taskState).not.toBe('idle');
+    expect(stripAnsi(rig.io.bytes)).not.toContain('✓ 用量');
+
+    // 推进至短收尾终拍（≤ 200 ms + 1 拍）：10 行全落、同帧摘槽 + goIdle + ✓ 用量
+    rig.clock.advance(256);
+    expect(taskLine.taskState).toBe('idle');
+    const all = stripAnsi(rig.io.bytes);
+    expect(all).toContain('尾行10');
+    expect(all).toContain('✓ 用量');
+    rig.backend.stop();
+  });
+
+  it('【修前红】义务 #7 & 短收尾事件因果序：短收尾窗内非助手 user message_end 与 agent_end(aborted) 先全排定稿再落新事件', () => {
+    const rig = makeInteractive({}, 24);
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+    const body = Array.from({ length: 8 }, (_, i) => `甲${i + 1}\n`).join('');
+    const finalMsg = {
+      role: 'assistant',
+      content: [{ type: 'text', text: body }],
+      usage: usage10,
+      stopReason: 'stop',
+      timestamp: 2,
+    } as unknown as AgentMessage;
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: finalMsg });
+    emit(rig.backend, { type: 'message_end', message: finalMsg }); // 进短收尾挂起态
+
+    // 义务 #7：短收尾窗内收到非助手 user message_end → 先完成挂起助手定稿，再落 user 块（块序恒 [assistant, user]）
+    emit(rig.backend, {
+      type: 'message_end',
+      message: { role: 'user', content: '插队消息', timestamp: 3 } as AgentMessage,
+    });
+    rig.pump();
+    const blocks = (rig.backend as unknown as { transcript: { readonly snapshot: readonly { kind: string }[] } })
+      .transcript.snapshot;
+    const kinds = blocks.map((b) => b.kind);
+    expect(kinds.indexOf('markdown')).toBeGreaterThanOrEqual(0);
+    expect(kinds.indexOf('user')).toBeGreaterThan(kinds.indexOf('markdown'));
+    expect(stripAnsi(rig.io.bytes)).toContain('甲8');
+
+    // 场景 B：短收尾窗内收到 agent_end(aborted) 立即全排结束短收尾并呈「⏹ 已中止」
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: finalMsg });
+    emit(rig.backend, { type: 'message_end', message: finalMsg });
+    emit(rig.backend, { type: 'agent_end', status: 'aborted', durationMs: 120 });
+    rig.pump();
+    const taskLine = (rig.backend as unknown as { taskLine: { readonly taskState: string } }).taskLine;
+    expect(taskLine.taskState).toBe('idle');
+    expect(stripAnsi(rig.io.bytes)).toContain('⏹ 已中止');
+    rig.backend.stop();
+  });
+
+  it('【修前红】通用排空 vs 普通草稿打字不排空：打字不击穿轨道 B 节拍，Esc 打断立即全排', () => {
+    let interrupted = 0;
+    const rig = makeInteractive({ onInterrupt: () => (interrupted += 1) }, 24);
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+    const lines = Array.from({ length: 10 }, (_, i) => `打字行${i + 1}\n`).join('');
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(lines) });
+    rig.pump();
+
+    // 普通草稿键入不触发 flushAll()
+    rig.io.emitInput('a');
+    rig.io.emitInput('b');
+    rig.pump();
+    expect(stripAnsi(rig.io.bytes)).not.toContain('打字行10');
+
+    // 清草稿并按 Esc 忙态打断（清稿不排空；Esc 触发打断立即排空全显）
+    rig.io.emitInput('\x03'); // ctrl+c 清稿
+    rig.pump();
+    expect(stripAnsi(rig.io.bytes)).not.toContain('打字行10');
+    rig.io.emitInput('\x1b');
+    rig.clock.advance(40); // lone-ESC 窗到点触发打断
+    expect(interrupted).toBe(1);
+    expect(stripAnsi(rig.io.bytes)).toContain('打字行10');
+    rig.backend.stop();
+  });
+
+  it('【修前红】义务 #6 & #11 & #12：owned 下 global.open-transcript（compact↔detailed）不击穿正文节拍、挂起思考二次折叠保留占位、thinking.toggle(true→true) 零丢段', () => {
+    const rig = makeModeRig('owned', {}, 24);
+    const probe = rig.backend as unknown as {
+      transcript: { readonly snapshot: readonly { kind: string; thinking?: string; text?: string }[] };
+      driver: { readonly presentation?: 'compact' | 'detailed' };
+      toggleThinking(): void;
+    };
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+
+    // T1 4 行入队，先放 1 行（余 3 行在途）
+    const t1 = '正1\n正2\n正3\n正4\n';
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(t1) });
+    rig.clock.advance(32);
+
+    // 追加后继折叠思考 K2（T1 在途 → K2 挂起，义务 #12 不入 slot.thinking）
+    emit(rig.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: t1 },
+          { type: 'thinking', thinking: '后思A\n后思B\n' },
+        ],
+        timestamp: 1,
+      } as AgentMessage,
+    });
+    rig.pump();
+    const slot1 = probe.transcript.snapshot.at(-1);
+    expect(slot1?.kind === 'streaming' ? slot1.thinking : null).toBe('');
+
+    // ctrl+t（owned global.open-transcript：compact → detailed，false → true）不击穿在途正文节拍、K2 不越队
+    rig.io.emitInput('\x14'); // ctrl+t
+    rig.pump();
+    expect(probe.driver.presentation).toBe('detailed');
+    const slotDetailed = probe.transcript.snapshot.at(-1);
+    expect(slotDetailed?.kind === 'streaming' ? slotDetailed.text : '').not.toContain('正4');
+    expect(slotDetailed?.kind === 'streaming' ? slotDetailed.thinking : null).toBe('');
+
+    // 义务 #11：再按 ctrl+t 切回 compact（detailed → compact，true → false）：K2 仍在挂起期保留占位
+    rig.io.emitInput('\x14');
+    rig.pump();
+    expect(probe.driver.presentation).toBe('compact');
+    expect(probe.transcript.snapshot.at(-1)?.thinking).toBe('');
+
+    // 放完 T1 剩余 3 行后 K2 按源序轮到显现（完整镜像入 slot.thinking）
+    rig.clock.advance(32 * 4);
+    expect(probe.transcript.snapshot.at(-1)?.text).toBe(t1);
+    expect(probe.transcript.snapshot.at(-1)?.thinking).toBe('后思A\n后思B\n');
+
+    // 义务 #6：owned + detailed 下 thinking.toggle（true → true 组合态）零丢段，后续增量照常入轨道 B
+    rig.io.emitInput('\x14'); // compact → detailed (effective = true)
+    rig.pump();
+    emit(rig.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: t1 },
+          { type: 'thinking', thinking: '后思A\n后思B\n后思C\n后思D\n后思E\n' },
+        ],
+        timestamp: 1,
+      } as AgentMessage,
+    });
+    rig.pump();
+    probe.toggleThinking(); // effective: true → true（编舞序：零清弃 → toggleThinking → authoritativeRepaint 排空）
+    expect(probe.transcript.snapshot.at(-1)?.thinking).toContain('后思E');
+    // 后续新增继续走轨道 B 节拍
+    emit(rig.backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: t1 },
+          { type: 'thinking', thinking: '后思A\n后思B\n后思C\n后思D\n后思E\n续1\n续2\n续3\n' },
+        ],
+        timestamp: 1,
+      } as AgentMessage,
+    });
+    rig.pump();
+    expect(probe.transcript.snapshot.at(-1)?.thinking).not.toContain('续3');
+    rig.clock.advance(32 * 4);
+    expect(probe.transcript.snapshot.at(-1)?.thinking).toContain('续3');
+    rig.backend.stop();
+  });
+
+  it('【修前红】owned 平滑跟底与离底翻页专属分诊：高速流逐拍增长不瞬跳、正常流式期 PageUp 锁锚不触发 flushAll、短收尾期 PageUp 先定稿再翻页', () => {
+    const rig = makeModeRig('owned', {}, 16);
+    const driver = driverOf(rig.backend);
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+
+    const lines = Array.from({ length: 60 }, (_, i) => `全屏行-${String(i + 1).padStart(2, '0')}`).join('\n') + '\n';
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(lines) });
+    rig.pump();
+    // 高速流不瞬跳到末行
+    const probe = rig.backend as unknown as {
+      transcript: { readonly snapshot: readonly { kind: string; text?: string }[] };
+    };
+    const initialCount = (probe.transcript.snapshot.at(-1)?.text ?? '').split('\n').filter(Boolean).length;
+    expect(initialCount).toBeLessThan(5);
+
+    // 逐拍平滑增长至超屏（~20 行），同时保持大段队列在途
+    let prevCount = initialCount;
+    for (let step = 0; step < 3; step++) {
+      rig.clock.advance(32);
+      const cur = (probe.transcript.snapshot.at(-1)?.text ?? '').split('\n').filter(Boolean).length;
+      expect(cur).toBeGreaterThan(prevCount);
+      prevCount = cur;
+    }
+    expect(prevCount).toBeGreaterThanOrEqual(16);
+    expect(prevCount).toBeLessThan(60); // 仍有队列在途
+
+    // 正常流式期按 PageUp 离底：不触发 flushAll()（队列仍在途）且锁锚为 scrolled
+    rig.io.emitInput('\x1b[5~');
+    rig.pump();
+    expect(driver.transcriptInteraction?.kind).toBe('scrolled');
+    const afterPageUpCount = (probe.transcript.snapshot.at(-1)?.text ?? '').split('\n').filter(Boolean).length;
+    expect(afterPageUpCount).toBeLessThan(60); // 未被 flushAll 击穿节拍
+
+    // 继续推拍：离底锚仍稳锁定，不被强拉回底
+    rig.clock.advance(32 * 4);
+    expect(driver.transcriptInteraction?.kind).toBe('scrolled');
+
+    // 进入 message_end 短收尾态后再按 PageUp（专属分诊：短收尾态先排空定稿再翻页）
+    const extra = lines + Array.from({ length: 10 }, (_, i) => `末段-${i + 1}\n`).join('');
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: assistantMsg(extra) });
+    emit(rig.backend, { type: 'message_end', message: assistantMsg(extra) });
+    rig.io.emitInput('\x1b[5~');
+    rig.pump();
+    expect(probe.transcript.snapshot.at(-1)?.kind).toBe('markdown'); // 短收尾先排空闭槽定稿
+    expect(driver.transcriptInteraction?.kind).toBe('scrolled');
+    rig.backend.stop();
+  });
+
+  it('【修前红】短收尾期延后审批保持延后至终拍闭槽才释放，finishGate 告警行与 ✓ 用量同帧落位', () => {
+    const rig = makeInteractive({}, 24);
+    emit(rig.backend, { type: 'agent_start' });
+    emit(rig.backend, { type: 'message_start', role: 'assistant' });
+    const body = Array.from({ length: 10 }, (_, i) => `审批行${i + 1}\n`).join('');
+    const finalMsg = {
+      role: 'assistant',
+      content: [{ type: 'text', text: body }],
+      usage: usage10,
+      stopReason: 'stop',
+      timestamp: 2,
+    } as unknown as AgentMessage;
+    emit(rig.backend, { type: 'message_update', role: 'assistant', partial: finalMsg });
+    emit(rig.backend, { type: 'message_end', message: finalMsg }); // 进入短收尾
+    emit(rig.backend, { type: 'turn_end', turn: 1, stopReason: 'stop' });
+
+    // 短收尾窗内收到审批请求 → 槽仍开故延后不抢屏
+    const ac = new AbortController();
+    const approvalPromise = rig.backend.askApproval(
+      's1',
+      { summary: '写文件', toolName: 'write', suggestedEntry: '/tmp/x' },
+      { signal: ac.signal },
+    );
+    rig.pump();
+    const stackSizeMid = (rig.backend as unknown as { stack: { readonly size: number } }).stack.size;
+    expect(stackSizeMid).toBe(0); // 槽未闭，延后审批暂不上屏
+
+    // 短收尾窗内收到带 finishGate warn 的 agent_end(completed)
+    emit(rig.backend, {
+      type: 'agent_end',
+      status: 'completed',
+      durationMs: 400,
+      finishGate: {
+        enabled: true,
+        gaps: [{ id: 't1', severity: 'warn', message: '未跑全量测试' }],
+      },
+    } as never);
+    rig.pump();
+    expect(stripAnsi(rig.io.bytes)).not.toContain('未跑全量测试'); // 未提前落瞬时告警行
+
+    // 推过短收尾终拍（+1s 打字空闲已满足）→ 同帧定稿 + finishGate 告警 + ✓ 用量 + 延后审批晋升上屏
+    rig.clock.advance(256);
+    const all = stripAnsi(rig.io.bytes);
+    expect(all).toContain('审批行10');
+    expect(all).toContain('✓ 用量');
+    expect(all).toContain('未跑全量测试');
+    const stackSizeAfter = (rig.backend as unknown as { stack: { readonly size: number } }).stack.size;
+    expect(stackSizeAfter).toBe(1);
+    ac.abort();
+    void approvalPromise;
+    rig.backend.stop();
   });
 });
