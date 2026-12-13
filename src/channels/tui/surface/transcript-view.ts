@@ -662,6 +662,20 @@ export class TranscriptView {
     return null;
   }
 
+  /**
+   * 顶部在埧行数（供 owned 帧根定空态引导起笔位——引导不得覆穿会话头卡等非对话块）：
+   * 自内容顶起逐条累加物理行（含条目前导空行；活槽走零渲染计数、durable 块走布局缓存），
+   * 累计达 `limit` 即止并返回 `limit`——调用方只须判「至少占这么多」，不整史物化。
+   * 空内容返 0；`limit` 非正返 0。
+   */
+  topOccupiedRows(width: number, limit: number): number {
+    if (limit <= 0) return 0;
+    const count = this.entryCount();
+    let total = 0;
+    for (let i = 0; i < count && total < limit; i++) total += this.entryLineCount(i, width);
+    return Math.min(total, limit);
+  }
+
   /* ---------------- 渲染 ---------------- */
 
   /**

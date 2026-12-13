@@ -43,7 +43,12 @@ import type { TranscriptView } from '../surface/transcript-view.js';
 /** 首帧前无布局占位（零段——`BottomArea` 零渲染） */
 const EMPTY_LAYOUT: FixedLayout = createFixedLayout(0, []);
 
-/** 空态引导顶侧保留行（头卡钉顶：去框平面形 2 行 + danger 档权限行 1 行——转录区不足 n + 3 行诚实缺席） */
+/**
+ * 空态引导顶侧保留行下限（去框平面形头卡 2 行 + danger 档权限行 1 行）。
+ * 实际保留取「本下限」与「转录区顶在埧行数」的较大者——头卡等非对话块占行超过 3 行
+ * （如带分支行与工作区路径行的 4 行形）时按实际占行让位，引导不得覆穿（缺陷修复：
+ * 原固定 3 行致底部面板增高、转录区缩到十余行时空态标志画穿头卡末行）。
+ */
 const EMPTY_GUIDE_TOP_RESERVE_ROWS = 3;
 
 /** `OwnedRoot` 构造依赖（全为读面——本件无跨帧可变态之外的外部引用） */
@@ -229,15 +234,22 @@ export class OwnedRoot implements Renderable {
     if (plan.bottom !== null) new BottomArea(plan.bottomInput).render(buffer, plan.bottom);
   }
 
-  /** 空态引导：转录区行居中 + 列居中；容不下（< 行数 + 顶侧保留）诚实缺席 */
+  /**
+   * 空态引导：转录区行居中 + 列居中；容不下（顶侧保留行 + 引导行数 > 转录区高）诚实缺席。
+   * 顶侧保留行 = max(固定下限 3 行, 转录区顶在埧行数)——头卡在场零对话时引导画在头卡实际占行之后
+   * （与主屏 inline 形「引导自 durable 末起笔」同义：让位对象是在场块本身，不是估出来的行数）。
+   */
   private drawEmptyGuide(buffer: CellBuffer, transcript: Region): void {
     const lines = this.emptyGuide;
     if (lines === null || lines.length === 0) return;
-    if (transcript.height < lines.length + EMPTY_GUIDE_TOP_RESERVE_ROWS) return;
+    const view = this.deps.transcriptView();
+    // 无视图（首帧前 / 会话记录未建立）时转录区无内容可让——只按固定下限保留
+    const occupied = view === null ? 0 : view.topOccupiedRows(transcript.width, transcript.height);
+    const topReserve = Math.max(EMPTY_GUIDE_TOP_RESERVE_ROWS, occupied);
+    if (transcript.height < lines.length + topReserve) return;
     let width = 0;
     for (const line of lines) width = Math.max(width, stringWidth(line));
-    const startRow =
-      transcript.row + Math.max(EMPTY_GUIDE_TOP_RESERVE_ROWS, Math.floor((transcript.height - lines.length) / 2));
+    const startRow = transcript.row + Math.max(topReserve, Math.floor((transcript.height - lines.length) / 2));
     const startCol = transcript.col + Math.max(0, Math.floor((transcript.width - width) / 2));
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]!;

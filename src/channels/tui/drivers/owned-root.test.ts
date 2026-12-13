@@ -10,7 +10,8 @@
  *    转录区仅 1 行时不画；
  * 3. 瞬时行尾随单元（`TranscriptView.sync(source, { trailingCells })`——B6 对 B5 的最小加法）：
  *    落在 durable 末块之后、末位活槽之前（与 inline「归 durable 末」同序）；
- * 4. 空态引导画转录区中央（行居中 + 列居中）；转录区容不下全组行诚实缺席；
+ * 4. 空态引导画转录区中央（行居中 + 列居中）；转录区容不下全组行诚实缺席；顶侧让位按转录区顶在埧行
+ *    （会话头卡 4–5 行时引导画在头卡之后——缺陷修复：原固定保留 3 行致引导覆穿头卡末行）；
  * 5. 光标三问：composer 声明 → 用之；转录交互态 → composer 让光标给 footer（期 1 隐）；
  *    栈顶 Inline 视图 → 视图声明；
  * 6. 弹层 `overlay` 开合前后转录区几何零变（覆画在 `composer.row − height` 起、清底）；
@@ -119,6 +120,31 @@ function streamingBlock(text: string): TranscriptBlock {
 
 function transientCell(id: string, text: string): RenderedBlockCell {
   return new RenderedBlockCell({ id, lines: [{ plain: text, runs: [] }] });
+}
+
+/**
+ * 会话头卡夹具（真实块型：前导空行 + 标题行 + 模型行 + 工作区路径行 = 4 行；
+ * 带权限词行时 5 行）——owned 空态引导让位锁的数据源。
+ */
+function sessionHeader(permissionWord?: string): TranscriptBlock {
+  return {
+    kind: 'session-header',
+    version: '0.1.1',
+    model: 'openai/gpt-4o',
+    directory: '~/code/berry-scratch/optimize/work',
+    theme: THEME,
+    ...(permissionWord !== undefined ? { permissionWord } : {}),
+  };
+}
+
+/** 空态引导五行星标夹具 */
+const LOGO_GUIDE: readonly string[] = [' _', '(_)', ' berry-agent', '', ' 输入消息开始对话'];
+
+/** 头卡占行数 = 无引导帧里「前导空行之后的首个空行」下标（头卡行 0 自带前导空行、其后各行非空） */
+function headerRowsOf(bare: readonly string[]): number {
+  const at = bare.findIndex((line, i) => i > 0 && line === '');
+  expect(at).toBeGreaterThan(0);
+  return at;
 }
 
 /** 构造 Inline 视图（声明 presentation，可选光标） */
@@ -305,6 +331,56 @@ describe('OwnedRoot 空态引导（§6.1：画转录区中央）', () => {
     );
     root.setEmptyGuide(null);
     expect(readAll(renderFrame(root)).join('\n')).not.toContain('输入消息开始对话');
+  });
+
+  it('【修前红】头卡占 4 行、转录区缩到 12 行时引导不覆穿头卡：起笔位取转录区顶在埧行之后（原固定保留 3 行）', () => {
+    const view = new TranscriptView();
+    view.sync({ blocks: [sessionHeader()], offset: 0 });
+    const root = new OwnedRoot({ transcriptView: () => view });
+    root.setFixedLayout(layoutOf(textSeg('task', 7, 'task'))); // 流高 11 → 转录区 12 行（底部面板增高后的实拍几何）
+    const bare = readAll(renderFrame(root));
+    const headerRows = headerRowsOf(bare);
+    expect(headerRows).toBe(4);
+    root.setEmptyGuide([...LOGO_GUIDE]);
+    const rows = readAll(renderFrame(root));
+    // 头卡各行零改写（修前：居中位落在第 4 行，引导顶行覆穿工作区路径行）
+    expect(rows.slice(0, headerRows)).toEqual(bare.slice(0, headerRows));
+    expect(rows[headerRows]!.trim()).toBe('_'); // 引导紧随头卡之后起笔
+    expect(rows[headerRows + 2]!.trimStart()).toBe('berry-agent');
+    expect(rows[headerRows + 4]!.indexOf('输入消息开始对话')).toBe(12);
+  });
+
+  it('头卡带权限词行占 5 行、转录区 13 行（居中位会落进头卡）：仍画在头卡之后', () => {
+    const view = new TranscriptView();
+    view.sync({ blocks: [sessionHeader('无沙箱')], offset: 0 });
+    const root = new OwnedRoot({ transcriptView: () => view });
+    root.setFixedLayout(layoutOf(textSeg('task', 6, 'task'))); // 流高 10 → 转录区 13 行
+    const bare = readAll(renderFrame(root));
+    const headerRows = headerRowsOf(bare);
+    expect(headerRows).toBe(5);
+    root.setEmptyGuide([...LOGO_GUIDE]);
+    const rows = readAll(renderFrame(root));
+    expect(rows.slice(0, headerRows)).toEqual(bare.slice(0, headerRows));
+    expect(rows[headerRows]!.trim()).toBe('_');
+    expect(rows[headerRows + 4]!.indexOf('输入消息开始对话')).toBe(12);
+  });
+
+  it('头卡 4 行 + 引导 5 行恰好占满 9 行转录区：紧随头卡画出；转录区再少 1 行诚实缺席', () => {
+    const view = new TranscriptView();
+    view.sync({ blocks: [sessionHeader()], offset: 0 });
+    const root = new OwnedRoot({ transcriptView: () => view });
+    root.setFixedLayout(BASIC); // 流高 4
+    const regionOf = (rows: number): Region => ({ row: 0, col: 0, width: COLS, height: rows });
+    const bareNine = readAll(renderFrame(root, 14, regionOf(14))); // rowsAbove 10 → 转录区 9 行
+    expect(headerRowsOf(bareNine)).toBe(4);
+    root.setEmptyGuide([...LOGO_GUIDE]);
+    const nine = readAll(renderFrame(root, 14, regionOf(14)));
+    expect(nine.slice(0, 4)).toEqual(bareNine.slice(0, 4));
+    expect(nine[4]!.trim()).toBe('_');
+    expect(nine[8]!.indexOf('输入消息开始对话')).toBe(12);
+    const eight = readAll(renderFrame(root, 13, regionOf(13))); // 转录区 8 行
+    expect(eight.slice(0, 4)).toEqual(bareNine.slice(0, 4));
+    expect(eight.join('\n')).not.toContain('输入消息开始对话'); // 引导专属文案（头卡标题行自带产品名，不能拿它判缺席）
   });
 });
 

@@ -1110,3 +1110,35 @@ describe('TranscriptView 首轮冷读乙路清偿回归锁', () => {
     expect(dumpRows(grid, regionShort)).toEqual(shortRows);
   });
 });
+
+describe('TranscriptView.topOccupiedRows（owned 空态引导让位读面）', () => {
+  it('空内容返 0；非正上限返 0', () => {
+    const view = new TranscriptView();
+    expect(view.topOccupiedRows(40, 100)).toBe(0);
+    view.sync({ blocks: [headerBlock(), userBlock('甲')], offset: 0 });
+    expect(view.topOccupiedRows(40, 0)).toBe(0);
+    expect(view.topOccupiedRows(40, -3)).toBe(0);
+  });
+
+  it('自内容顶起累加物理行（含块间前导空行），累计达上限即止并返回上限', () => {
+    const view = new TranscriptView();
+    view.sync(
+      { blocks: [headerBlock(), userBlock('甲')], offset: 0 },
+      { trailingCells: [new RenderedBlockCell({ id: 't', lines: [{ plain: '提示', runs: [] }] })] },
+    );
+    const full = view.topOccupiedRows(40, 1000);
+    // 头卡 4 行（前导空行 + 标题 + 模型 + 目录）+ 用户块 4 行（含前导空行——块渲染器的块间留白计入）+ 尾随单元 1 行
+    expect(full).toBe(9);
+    expect(view.topOccupiedRows(40, full)).toBe(full);
+    expect(view.topOccupiedRows(40, 5)).toBe(5);
+    expect(view.topOccupiedRows(40, 1)).toBe(1);
+  });
+
+  it('活槽走零渲染计数（不物化行集）：内容远超上限时返回恰为上限', () => {
+    const view = new TranscriptView();
+    const longText = Array.from({ length: 3600 }, (_, i) => `行 ${i}`).join('\n');
+    view.sync({ blocks: [headerBlock(), streamingBlock(null, longText)], offset: 0 });
+    expect(view.topOccupiedRows(40, 12)).toBe(12);
+    expect(view.topOccupiedRows(40, 4)).toBe(4);
+  });
+});
