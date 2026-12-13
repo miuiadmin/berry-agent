@@ -475,11 +475,13 @@ type Node =
   | { readonly kind: 'link'; readonly label: string; readonly dest: string; readonly image: boolean }
   /** 配对成的强调节点（strong = 粗体 / strike = 删除线；否则斜体） */
   | { readonly kind: 'em'; readonly strong: boolean; readonly strike: boolean; readonly children: Node[] }
-  /** 未消费的定界符跑（n = 剩余可配对数——部分消费后递减；规则三按剩余长判） */
+  /** 未消费的定界符跑（n = 剩余可配对数——部分消费后递减；规则三按剩余长判；run = 原始游程长） */
   | {
       readonly kind: 'delim';
       readonly ch: string;
       n: number;
+      /** 原始游程长（流式预览孤立开定界符剥隐的「整段跑」判据——n === run 即全未配对） */
+      readonly run: number;
       readonly canOpen: boolean;
       readonly canClose: boolean;
     };
@@ -854,21 +856,30 @@ function annotateBareUrls(spans: readonly InlineSpan[]): InlineSpan[] {
 }
 
 /**
- * 行内解析入口：文本 → 样式段序列（件头四步）。参数：引用式链接定义表与未命中账
- * （R107）、链接呈现上下文（R105——档位 + cwd；缺省 LabelOnly 零 cwd，生产三路经
- * doc 构造注入进程级槽值）。
+ * 行内扫描（件头第 1 步——项化扫描产节点序列；未闭合标记落字面）。`linkTruncate` 为真时
+ * 启用流式预览的**未闭合行内链接截停**（仅 parseInlinePreview 消费——见其头注）：`[文](址…`
+ * 形（`](` 在场而 `(` 后至行尾无 `)`）截停于 `(` 前、保留 `[文]` 并丢弃其后全文（目的串
+ * 暂隐直至 `)` 闭合）；图片 `![alt](址…` 同形保留 `![alt]`；行内代码 span 内不扫。
  */
-export function parseInline(
+function scanInlineNodes(
   text: string,
-  definitions?: LinkDefinitions,
-  unresolved?: Set<string>,
-  context: LinkRenderContext = LABEL_ONLY_CONTEXT,
-): InlineSpan[] {
+  definitions: LinkDefinitions | undefined,
+  unresolved: Set<string> | undefined,
+  linkTruncate: boolean,
+): Node[] {
   const nodes: Node[] = [];
   let buffer = ''; // 已解码的普通文本累积（相邻原子合并）
   const flush = (): void => {
     if (buffer !== '') nodes.push({ kind: 'text', text: buffer });
     buffer = '';
+  };
+  /** 未闭合行内链接截停：自 `[` 位判 `](` 在场而目的串未闭合 → 落 `[label]` 字面并返回 true（调用位终止扫描） */
+  const truncateUnclosedLink = (open: number): boolean => {
+    const close = matchBracket(text, open);
+    if (close < 0 || text[close + 1] !== '(' || matchParen(text, close + 1) >= 0) return false;
+    flush();
+    nodes.push({ kind: 'text', text: text.slice(open, close + 1) }); // 保留 [label]（壳——闭合后由正常解析去壳）
+    return true;
   };
   let i = 0;
   while (i < text.length) {
@@ -911,7 +922,7 @@ export function parseInline(
         continue;
       }
       flush();
-      nodes.push({ kind: 'delim', ch, n: run, ...delimiterFlanking(text, i, i + run, ch) });
+      nodes.push({ kind: 'delim', ch, n: run, run, ...delimiterFlanking(text, i, i + run, ch) });
       i += run;
       continue;
     }
@@ -934,6 +945,13 @@ export function parseInline(
         i = image.end;
         continue;
       }
+      if (linkTruncate && truncateUnclosedLink(i + 1)) {
+        if (nodes.length > 0) {
+          const last = nodes[nodes.length - 1]!;
+          if (last.kind === 'text') nodes[nodes.length - 1] = { kind: 'text', text: `!${last.text}` }; // 保留 ![alt]
+        }
+        break;
+      }
     }
     // 链接 / 引用式三形（R104 ③／R105／R107）；不中则 `[` 落字面续扫
     if (ch === '[') {
@@ -944,13 +962,90 @@ export function parseInline(
         i = link.end;
         continue;
       }
+      if (linkTruncate && truncateUnclosedLink(i)) break; // 截停——目的串及其后全文暂隐
     }
     buffer += ch;
     i++;
   }
   flush();
+  return nodes;
+}
+
+/**
+ * 行内解析入口：文本 → 样式段序列（件头四步）。参数：引用式链接定义表与未命中账
+ * （R107）、链接呈现上下文（R105——档位 + cwd；缺省 LabelOnly 零 cwd，生产三路经
+ * doc 构造注入进程级槽值）。
+ */
+export function parseInline(
+  text: string,
+  definitions?: LinkDefinitions,
+  unresolved?: Set<string>,
+  context: LinkRenderContext = LABEL_ONLY_CONTEXT,
+): InlineSpan[] {
+  const nodes = scanInlineNodes(text, definitions, unresolved, false);
   resolveEmphasis(nodes);
   const out: InlineSpan[] = [];
   flatten(nodes, {}, context, definitions, unresolved, out);
   return annotateBareUrls(out); // 出口单点后注
+}
+
+/**
+ * 节点起笔是否正文（其后首个字符非空白——文本节点取首字符；码 / 链接 / 自动链接 / 强调节点
+ * 体即正文；定界符跑不计）。
+ */
+function startsWithBody(node: Node): boolean {
+  switch (node.kind) {
+    case 'text':
+      return node.text.length > 0 && !WHITESPACE_RE.test(node.text[0]!);
+    case 'code':
+    case 'autolink':
+    case 'link':
+      return true;
+    case 'em':
+      return node.children.some(startsWithBody);
+    default:
+      return false;
+  }
+}
+
+/**
+ * 孤立强调开定界符剥隐（流式节拍律批①——07 篇 L220 ⑥；自决项 B.5）：对配对后**整段未配对**
+ * 的 `*` 定界符跑（原始游程 2 或 3——仅 `**` 与未闭合 `***`，不碰单 `*` 与四枚及以上）、
+ * 且为左翼开定界符（canOpen = leftFlanking——与配对同一判据：`a**b` 两翼皆字母的未闭合
+ * 中间态剥成 `ab`，闭合后宽度只增不缩；行尾 `**` 后无正文非左翼不剥）、且其后已有非空正文
+ * 字符时剥隐（防止 `*` → `**` → `***` 剥空返 0 行形成 1→0→1 回缩——起手帧字面呈现，首枚
+ * 正文字符到达才转剥隐）。行内代码 span 与反斜杠转义已在扫描位排除。就地删节点。
+ */
+function stripLoneOpenDelimiters(nodes: Node[]): void {
+  for (let k = 0; k < nodes.length; k++) {
+    const node = nodes[k]!;
+    if (node.kind !== 'delim' || node.ch !== '*') continue;
+    if (node.run < 2 || node.run > 3 || node.n !== node.run || !node.canOpen) continue;
+    if (k + 1 >= nodes.length || !startsWithBody(nodes[k + 1]!)) continue;
+    nodes.splice(k, 1);
+    k--;
+  }
+}
+
+/**
+ * 流式预览行内解析（流式节拍律批①——07 篇 L220 ⑥「行内未闭合预览防折行回缩」）：在
+ * parseInline 同一扫描 / 配对 / 展平管线上叠加两步——①未闭合行内链接截停（扫描位：`[文](址…`
+ * 截停于 `(` 前保留 `[文]`，图片 `![alt](址…` 同形；真对齐 Codex streaming/prose_preview.rs
+ * 的 LinkPreview 只持 `[label](` 目的串）；②孤立强调开定界符剥隐（配对后——见
+ * stripLoneOpenDelimiters）。**仅作用于构造单行 paragraph 时的 parseInline 输入**——不得
+ * 前置到静默门控或 previewGapRows（LIST_RE / startsNewBlock）判定之前（防 `**~~~` 等先行
+ * 剥隐成 `~~~` 后误触围栏抑制或扭曲空距判定）。引用式三形与自动链接不在截停范围。
+ */
+export function parseInlinePreview(
+  text: string,
+  definitions?: LinkDefinitions,
+  unresolved?: Set<string>,
+  context: LinkRenderContext = LABEL_ONLY_CONTEXT,
+): InlineSpan[] {
+  const nodes = scanInlineNodes(text, definitions, unresolved, true);
+  resolveEmphasis(nodes);
+  stripLoneOpenDelimiters(nodes);
+  const out: InlineSpan[] = [];
+  flatten(nodes, {}, context, definitions, unresolved, out);
+  return annotateBareUrls(out);
 }

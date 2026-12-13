@@ -1698,3 +1698,38 @@ describe('活读数位定宽律（07 篇 L278 批注 2026-12-09 token 计数一�
     }
   });
 });
+
+describe('enterThinking(streamTailHidden?) 原子隐藏位（07 篇 L220 ⑦ & L272 ②）', () => {
+  it('【修前红】交错重入思考传 true：onChange 瞬间 isStreamTailHidden 恒 true 且 measure 恒 0（零 0↔1 中间帧）；无参仍清隐藏位', () => {
+    const observed: Array<{ hidden: boolean; height: number; state: string }> = [];
+    const line = new TaskStatusLine({
+      now: () => 0,
+      elapsedMs: () => 1000,
+      turnTokensText: () => '',
+      interruptHint: () => 'esc 取消',
+    });
+    line.onChange = () => {
+      observed.push({
+        hidden: line.isStreamTailHidden,
+        height: line.measure(80),
+        state: line.taskState,
+      });
+    };
+    line.enterGenerating(true);
+    observed.length = 0;
+
+    // 交错重入思考且 R80 槽内单调锁已生效 → 原子承接隐藏位，绝不可先清 false 再改回 true
+    line.enterThinking(true);
+    expect(line.taskState).toBe('thinking');
+    expect(line.isStreamTailHidden).toBe(true);
+    expect(line.measure(80)).toBe(0);
+    expect(observed).toEqual([{ hidden: true, height: 0, state: 'thinking' }]);
+
+    // 无参调用维持旧语义：清隐藏位恢复可见
+    observed.length = 0;
+    line.enterThinking();
+    expect(line.isStreamTailHidden).toBe(false);
+    expect(line.measure(80)).toBe(1);
+    expect(observed).toEqual([{ hidden: false, height: 1, state: 'thinking' }]);
+  });
+});

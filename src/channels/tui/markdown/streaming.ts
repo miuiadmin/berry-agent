@@ -7,9 +7,13 @@
  *   冻结升格；开栏非可变代码围栏走追加式快路（对标 OpenCodeFence），已换行
  *   代码行流式期即逐行升格，闭栏帧承接 codeFoldCarry 零重排已冻前缀；
  * - **待定尾行（pendingLine）**：未换行尾行绝不进稳定面也不进主解析——表格内 /
- *   表头待定 / 围栏内 / 疑似结构行（裸列表标记行、含竖线、空白/引用/围栏起手等）
- *   完全抑制预览，换行到达才纳入；表外围栏外的普通散文走独立有界预览（截尾帽
- *   MAX_PREVIEW_CHARS = 8192），不与前序已提交段落合并重折，不推进稳定边界。
+ *   表头待定 / 围栏内 / 疑似结构行（纯空白、空白/引用/围栏起手、R107 定义行与
+ *   `[label]:` 前缀、紧跟开放段落的 setext 下划线候选）完全抑制预览，换行到达才
+ *   纳入；其余（含表外竖线、裸列表符、非 setext 水平分隔线与强调前缀——2026-12-13
+ *   流式节拍律批翻档）在预览期统一直接构造单行 paragraph 块渲染（不调 parseMarkdown
+ *   做块级分类；行内预处理 = 行尾硬换行标记剥除 + 未闭合链接截停 + 孤立强调剥隐），
+ *   走独立有界预览（截尾帽 MAX_PREVIEW_CHARS = 8192），不与前序已提交段落合并重折，
+ *   不推进稳定边界。
  *
  * **行级稳定与四形回持集**（R33）：
  * 无回持时全部已提交源行入稳定面（段落按 R32 逐源行独立折行、引用块同律，开栏
@@ -35,10 +39,11 @@ import {
   closesFence,
   parseMarkdown,
   parseMarkdownWithReport,
+  stripHardBreakMarker,
   type LinkReferenceLedger,
   type MarkdownBlock,
 } from './blocks.js';
-import type { LinkDefinitions } from './inline.js';
+import { parseInlinePreview, type LinkDefinitions } from './inline.js';
 import {
   blockRows,
   getCodeLineLayoutCounter,
@@ -141,6 +146,7 @@ export class StreamingMarkdown implements Renderable {
   private countedWidth = -1;
   private countedBlocks: readonly MarkdownBlock[] = [];
   private countedCounts: number[] = [];
+  private countedTotal = 0;
 
   /**
    * 引用式链接账（2026-12-03 R107——07 篇 L196 ⑨ R31 批注尾「流式定义晚于引用到达
@@ -505,7 +511,7 @@ export class StreamingMarkdown implements Renderable {
 
   /* ---------------- 内部：已提交源行数 / 行集与独立预览 ---------------- */
 
-  /** 已提交源总行数（快路 O(1) / 常规路径走 D2 逐块行数算术缓存） */
+  /** 已提交源总行数（快路 O(1) / 常规路径走 D2 逐块行数算术缓存 O(1) 命中） */
   private committedLineCount(width: number): number {
     if (this.committedSource === '') return 0;
     const fast = this.openFence;
@@ -513,14 +519,8 @@ export class StreamingMarkdown implements Renderable {
       this.ensureFastLaid(fast, width);
       return fast.prefixRows.length + fast.gapBeforeCode + fast.flatCodeRows.length;
     }
-    const counts = this.ensureBlockCounts(width);
-    const blocks = this.committedDoc.blocks;
-    let total = 0;
-    for (let i = 0; i < counts.length; i++) {
-      if (total > 0 && blockGap(blocks[i - 1]!, blocks[i]!, counts[i - 1]!) === 1) total += 1;
-      total += counts[i]!;
-    }
-    return total;
+    this.ensureBlockCounts(width);
+    return this.countedTotal;
   }
 
   /** 已提交源渲染行集（快路增量拼接 / 常规路径走 committedDoc 块级缓存） */
@@ -536,7 +536,7 @@ export class StreamingMarkdown implements Renderable {
       return out;
     }
     const before = getCodeLineLayoutCounter();
-    const rows = this.committedDoc.prefixRows(width, this.committedDoc.blockCount);
+    const rows = this.committedDoc.rowsFor(width);
     this.codeLayouts += getCodeLineLayoutCounter() - before;
     return rows;
   }
@@ -544,21 +544,38 @@ export class StreamingMarkdown implements Renderable {
   /**
    * 独立有界散文预览（R33 尾行门控与预览抑制）：
    * - 上下文门控（!inTable && !prevIsHeader && fenceContext === 'outside'）不通过 → null；
-   * - 待定尾行命中疑似结构行（shouldSuppressPendingPreview）→ null；
-   * - 通过时对单行 pendingLine 独立截尾（MAX_PREVIEW_CHARS）+ parseMarkdown + 布局，
-   *   绝不与前序已提交段落合并重折；与前序块之间的空距由 previewGapRows 单源定值。
+   * - 待定尾行命中疑似结构行（shouldSuppressPendingPreview——含紧跟开放段落时的 setext 下划线
+   *   候选完整抑制）→ null；
+   * - 通过时对单行 pendingLine **直接构造单行 paragraph 块**渲染（流式节拍律批①——07 篇 L220 ⑥：
+   *   预览期不调用 parseMarkdown 做块级分类——从结构上根除列表项起粗体／负数／小数递归成嵌套空
+   *   子列表项的 2→1、含竖线标题／列表项中途翻块的 3→2→3、水平线候选与 HR_RE 失配的 3→2、
+   *   `**~~~` 误翻围栏；行内预处理 = 行尾硬换行标记剥除（定稿段落收行位同式 stripHardBreakMarker
+   *   + trim）+ 未闭合链接截停 + 孤立强调剥隐，仅作用于 parseInline 输入）；绝不与前序已提交
+   *   段落合并重折；与前序块之间的空距由 previewGapRows 单源定值（原始尾行判定）。
    */
   private ensurePreview(width: number): PreviewCache | null {
-    if (this.pendingLine === '' || !this.scan.allowsProsePreview || shouldSuppressPendingPreview(this.pendingLine)) {
-      return null;
-    }
+    if (this.pendingLine === '' || !this.scan.allowsProsePreview) return null;
+    // 末已提交块是否开放段落（未隔空行 ∧ paragraph）——setext 下划线候选的抑制上下文
+    const committedBlocks = this.committedDoc.blocks;
+    const openParagraph =
+      committedBlocks.length > 0 &&
+      !this.scan.endsWithBlankLine &&
+      committedBlocks[committedBlocks.length - 1]!.type === 'paragraph';
+    if (shouldSuppressPendingPreview(this.pendingLine, openParagraph)) return null;
     if (this.previewCache !== null && this.previewCache.width === width) return this.previewCache;
 
     const { text, cropped } = boundPendingPreview(this.pendingLine);
     // R107：待定尾行预览注入已提交源定义表（引用在定义到达帧即成链——与换行后
-    // 纳入已提交源的解析同律，换行到达零翻转）；未命中账走一次性账不入累计
-    const previewBlocks = parseMarkdown(text, { refs: this.readOnlyLedger(), linkContext: this._linkContext });
-    if (previewBlocks.length === 0) return null;
+    // 纳入已提交源的解析同律，换行到达零翻转）；未命中账走一次性账不入累计。
+    // 行内预处理同定稿段落收行位（blocks.ts 段落收行同式——行尾硬换行标记预览期同剥、
+    // 定稿零收缩）；未闭合链接截停与孤立强调剥隐仅在此 parseInline 输入位生效
+    const previewSpans = parseInlinePreview(
+      stripHardBreakMarker(text).trim(),
+      this.readOnlyLedger().definitions,
+      undefined,
+      this._linkContext,
+    );
+    const previewBlocks: MarkdownBlock[] = [{ type: 'paragraph', lines: [previewSpans] }];
 
     const clampedWidth = Math.max(1, width);
     const rows: StyledGrapheme[][] = [];
@@ -574,16 +591,16 @@ export class StreamingMarkdown implements Renderable {
     }
     if (rows.length === 0) return null;
 
-    // 计算与已提交源末块之间的空距（无已提交源或已提交源零行时为 0）
+    // 计算与已提交源末块之间的空距（无已提交源或已提交源零行时为 0）——按原始待定尾行
+    // 判定（截停 / 剥隐不前置），单帧 O(1) 不切分历史 committedSource
     let gap: 0 | 1 = 0;
-    const committedBlocks = this.committedDoc.blocks;
     if (committedBlocks.length > 0 && this.committedLineCount(width) > 0) {
       const counts = this.ensureBlockCounts(width);
       const lastIdx = committedBlocks.length - 1;
       gap = previewGapRows(
-        committedBlocks[lastIdx],
+        committedBlocks[lastIdx]!,
         counts[lastIdx] ?? 0,
-        previewBlocks[0]!,
+        this.pendingLine,
         this.scan.endsWithBlankLine,
       );
     }
@@ -594,15 +611,19 @@ export class StreamingMarkdown implements Renderable {
 
   /**
    * 逐块行数缓存保位（D2）：换宽清账（防错位命中——与 MarkdownDoc.openWidth
-   * 同律）；块序前缀 blockEquals 承接（append-only 前提下前缀结构恒同），
-   * 分歧行起 blockRows 重算。
+   * 同律）；同宽同块数组引用 O(1) 直接命中，否则按块序前缀 blockEquals 承接
+   * （append-only 前提下前缀结构恒同），分歧行起 blockRows 重算并同步总行数。
    */
   private ensureBlockCounts(width: number): number[] {
     const blocks = this.committedDoc.blocks;
+    if (this.countedWidth === width && this.countedBlocks === blocks && this.countedCounts.length === blocks.length) {
+      return this.countedCounts;
+    }
     if (this.countedWidth !== width) {
       this.countedWidth = width;
       this.countedBlocks = [];
       this.countedCounts = [];
+      this.countedTotal = 0;
     }
     let carry = 0;
     const maxCarry = Math.min(this.countedBlocks.length, blocks.length);
@@ -613,15 +634,24 @@ export class StreamingMarkdown implements Renderable {
     ) {
       carry++;
     }
-    if (carry === blocks.length && this.countedCounts.length === blocks.length) return this.countedCounts;
+    if (carry === blocks.length && this.countedCounts.length === blocks.length) {
+      this.countedBlocks = blocks;
+      return this.countedCounts;
+    }
     const counts = this.countedCounts.slice(0, carry);
     const before = getCodeLineLayoutCounter();
     for (let i = carry; i < blocks.length; i++) {
       counts.push(blockRows(blocks[i]!, Math.max(1, width), this.theme, 0, this._startColumn).length);
     }
     this.codeLayouts += getCodeLineLayoutCounter() - before;
+    let total = 0;
+    for (let i = 0; i < counts.length; i++) {
+      if (total > 0 && blockGap(blocks[i - 1]!, blocks[i]!, counts[i - 1]!) === 1) total += 1;
+      total += counts[i]!;
+    }
     this.countedBlocks = blocks;
     this.countedCounts = counts;
+    this.countedTotal = total;
     return counts;
   }
 }

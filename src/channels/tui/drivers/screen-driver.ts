@@ -9,9 +9,9 @@
  * 两驱动共用本面，owned 专属能力以可选成员表达（接口尾段——inline 缺席即零行为）。
  *
  * 接口成员按 TuiBackend 已消费面归纳（设计稿 §14 六族触点）：
- * - 屏幕触点族（`this.screen.*` 14 处）→ `start` / `present` / `appendTransient` /
+ * - 屏幕触点族（`this.screen.*`）→ `start` / `present` / `appendTransient` /
  *   `setFixedLayout` / `setEmptyGuide` / `repaint` / `handleResize` /
- *   `retakeGeometry` / `lastFrameBytes` / `releaseBacklogActive` 十成员；
+ *   `retakeGeometry` / `lastFrameBytes` 九成员；
  * - 自持输入管线族（`io.onInput` / `setRawMode` / `pause` / `resume`、
  *   `cancelTimer('escape')`、`this.decoder.*`）→ `suspend` / `resume` /
  *   `drainInput` / `discardPendingInput(scope)`——解码后经构造回调 `onEvent`
@@ -75,8 +75,6 @@ export interface InlineDriverOptions {
   readonly escapeWindowMs?: number;
   /** 主屏初始固定区高度（行；缺席 4） */
   readonly fixedHeight?: number;
-  /** 溢出释放节律门（MainScreen 选项透传；缺席 false） */
-  readonly streamReleasePacing?: boolean;
   /**
    * N4 崩溃诊断注入位（R75，07 篇 L210 / L247 / L349）：两档硬退复原钩尾在
    * `LEAVE_MAIN → ED 0` 之后读取；返回非空串时折叠为一行经 `writeDiagnostic`
@@ -196,8 +194,6 @@ export interface ScreenDriver {
   readonly transcriptInteraction: TranscriptInteraction | null;
   /** 上帧槽写出字节数（inline = `MainScreen.lastSlotFrameBytes`） */
   readonly lastFrameBytes: number;
-  /** 溢出释放积压在场观测位（inline = `MainScreen.releaseBacklogActive`） */
-  readonly releaseBacklogActive: boolean;
   /** 释放资源（停机清扫——同 `stop()` 幂等） */
   dispose(): void;
   /**

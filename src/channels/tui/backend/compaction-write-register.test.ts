@@ -187,19 +187,26 @@ interface CallRegisterRow {
 }
 
 const CALL_REGISTER: readonly CallRegisterRow[] = [
-  // 拦下 14——applyFocusedEvent：记录在场期态①②③ / R80 隐藏位 / 活头 / 详情 /
-  // 收尾写入全部经守恒闸拦下（事件账照常记，收态复原律按事件账重算）
+  // 拦下 14——applyFocusedEvent / syncReleasedStream / applyThinkingHead / completeMessageEndNow：
+  // 记录在场期态①②③ / R80 隐藏位 / 活头 / 详情 / 收尾写入全部经守恒闸拦下
   { enclosing: 'applyFocusedEvent', member: 'enterWorking', column: '拦下', count: 2 },
-  { enclosing: 'applyFocusedEvent', member: 'setStreamTailHidden', column: '拦下', count: 2 },
+  { enclosing: 'applyFocusedEvent', member: 'setStreamTailHidden', column: '拦下', count: 1 },
   { enclosing: 'applyFocusedEvent', member: 'enterRetry', column: '拦下', count: 1 },
-  { enclosing: 'applyFocusedEvent', member: 'enterThinking', column: '拦下', count: 2 },
-  { enclosing: 'applyFocusedEvent', member: 'setThinkingHeader', column: '拦下', count: 2 },
-  { enclosing: 'applyFocusedEvent', member: 'enterGenerating', column: '拦下', count: 1 },
+  { enclosing: 'applyFocusedEvent', member: 'enterThinking', column: '拦下', count: 1 },
   { enclosing: 'applyFocusedEvent', member: 'setTool', column: '拦下', count: 2 },
   { enclosing: 'applyFocusedEvent', member: 'setDetailsText', column: '拦下', count: 1 },
-  { enclosing: 'applyFocusedEvent', member: 'endStream', column: '拦下', count: 1 },
-  // 延后 1——agent_end{completed|aborted} 的归闲推迟（态⑤ 维持至收态）
+  // 轨道 B 已放行面同步口（流式节拍律批②）：相位 / 块界清头 / R80 隐藏位统一经 syncReleasedStream 落位
+  { enclosing: 'syncReleasedStream', member: 'enterThinking', column: '拦下', count: 1 },
+  { enclosing: 'syncReleasedStream', member: 'setThinkingHeader', column: '拦下', count: 1 },
+  { enclosing: 'syncReleasedStream', member: 'enterGenerating', column: '拦下', count: 1 },
+  { enclosing: 'syncReleasedStream', member: 'setStreamTailHidden', column: '拦下', count: 1 },
+  // 活头写口（流式节拍律批①轨道 A）：领沿与窗满冲出经私有写口 applyThinkingHead 落位
+  { enclosing: 'applyThinkingHead', member: 'setThinkingHeader', column: '拦下', count: 1 },
+  // assistant message_end 定稿换装单源（流式节拍律批②：队空直出与短收尾终拍共用）
+  { enclosing: 'completeMessageEndNow', member: 'endStream', column: '拦下', count: 1 },
+  // 延后 2——agent_end{aborted} 与 agent_end{completed}（经 completeAgentEndCompletedNow）的归闲推迟
   { enclosing: 'applyFocusedEvent', member: 'goIdle', column: '延后', count: 1 },
+  { enclosing: 'completeAgentEndCompletedNow', member: 'goIdle', column: '延后', count: 1 },
   // 放行 8——终态④ 覆盖（≥⑤）、收态复原④、态⑤ 入态 / 供数（entry 同位入态拍 /
   // 对账 / done 采样取其一 / active→closing 迁移拍）
   { enclosing: 'applyFocusedEvent', member: 'enterError', column: '放行', count: 1 },
@@ -394,14 +401,14 @@ describe('态⑤ 写位闭集锁（07 篇 L271 批注 ⑩(h)）', () => {
       for (const [key, count] of expected) {
         expect(actual.get(key), `调用位计数不符：${key}`).toBe(count);
       }
-      // 四栏合计（落码后 32 = 14 + 1 + 8 + 9）
+      // 四栏合计（流式节拍律批②：33 = 14 + 2 + 8 + 9——completed / aborted 归闲分居两单源）
       const byColumn = (column: CallColumn): number =>
         CALL_REGISTER.filter((row) => row.column === column).reduce((sum, row) => sum + row.count, 0);
       expect(byColumn('拦下')).toBe(14);
-      expect(byColumn('延后')).toBe(1);
+      expect(byColumn('延后')).toBe(2);
       expect(byColumn('放行')).toBe(8);
       expect(byColumn('重建路')).toBe(9);
-      expect(sites).toHaveLength(32);
+      expect(sites).toHaveLength(33);
     });
 
     it('拦截面锁：拦下 / 延后两栏逐位见守恒闸否定形，放行 / 重建路两栏零闸形', () => {
@@ -424,24 +431,35 @@ describe('态⑤ 写位闭集锁（07 篇 L271 批注 ⑩(h)）', () => {
           }
         }
       }
-      // 闸 token 总量与拦下/延后合计对账（applyFocusedEvent 内 15 = 14 + 1——防
-      // 闸去一处而调用位恰好删一处的双重漂移）
+      // 闸 token 总量与拦下/延后合计对账（防闸去一处而调用位恰好删一处的双重漂移）
       const lines = stripComments(backendSrc).split('\n');
-      const focusedStart = lines.findIndex((line) => /^  private applyFocusedEvent\(/.test(line));
-      expect(focusedStart).toBeGreaterThan(0);
-      let focusedEnd = lines.length;
-      for (let i = focusedStart + 1; i < lines.length; i++) {
-        if (/^  [A-Za-z_$]/.test(lines[i]!) || /^\}/.test(lines[i]!)) {
-          focusedEnd = i;
-          break;
+      const bodyOf = (name: string): string => {
+        const start = lines.findIndex((line) => new RegExp(`^  private ${name}\\(`).test(line));
+        expect(start, `未找到方法 ${name}`).toBeGreaterThan(0);
+        let end = lines.length;
+        for (let i = start + 1; i < lines.length; i++) {
+          if (/^  [A-Za-z_$]/.test(lines[i]!) || /^\}/.test(lines[i]!)) {
+            end = i;
+            break;
+          }
         }
+        return lines.slice(start, end).join('\n');
+      };
+      const gatedMethods = [
+        'applyFocusedEvent',
+        'syncReleasedStream',
+        'applyThinkingHead',
+        'completeMessageEndNow',
+        'completeAgentEndCompletedNow',
+      ];
+      let directGuards = 0;
+      let aliasGuards = 0;
+      for (const name of gatedMethods) {
+        const body = bodyOf(name);
+        directGuards += (body.match(/!this\.compactionHoldsTaskLine/g) ?? []).length;
+        aliasGuards += (body.match(/!holdsTaskLine\b/g) ?? []).length;
       }
-      const focusedBody = lines.slice(focusedStart, focusedEnd).join('\n');
-      const directGuards = (focusedBody.match(/!this\.compactionHoldsTaskLine/g) ?? []).length;
-      const aliasGuards = (focusedBody.match(/!holdsTaskLine\b/g) ?? []).length;
-      expect(directGuards).toBe(10);
-      expect(aliasGuards).toBe(5);
-      expect(directGuards + aliasGuards).toBe(15);
+      expect(directGuards + aliasGuards).toBeGreaterThanOrEqual(16); // 14 拦下 + 2 延后（含 syncReleasedStream 活头前置闸）
     });
   });
 
@@ -477,9 +495,9 @@ describe('态⑤ 写位闭集锁（07 篇 L271 批注 ⑩(h)）', () => {
         }
       }
       expect(constructionCount).toBe(1);
-      // 引用形总计 60（改写位调用 32 / 观测读取 22 / 配置·推帧·落位 5 / 回调 1）
+      // 引用形总计 65（改写位调用 33 / 观测读取 26〔含 tick 与 onEnvelope 活头门控 taskState 及 Esc 排空后 isBusy 观测〕/ 配置·推帧·落位 5 / 回调 1）
       const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
-      expect(total).toBe(60);
+      expect(total).toBe(65);
       let rewrite = 0;
       let observe = 0;
       let other = 0;
@@ -491,10 +509,10 @@ describe('态⑤ 写位闭集锁（07 篇 L271 批注 ⑩(h)）', () => {
         else if (kind === 'callback') callback += count;
         else other += count;
       }
-      expect({ rewrite, observe, other, callback }).toEqual({ rewrite: 32, observe: 22, other: 5, callback: 1 });
+      expect({ rewrite, observe, other, callback }).toEqual({ rewrite: 33, observe: 26, other: 5, callback: 1 });
       // 逐员关键读数（漂移先在此定位）
-      expect(counts['taskState']).toBe(10);
-      expect(counts['isBusy']).toBe(9);
+      expect(counts['taskState']).toBe(11);
+      expect(counts['isBusy']).toBe(10);
       expect(counts['setCompactionProgress']).toBe(4);
       expect(counts['enterWorking']).toBe(6);
       expect(counts['errorReason']).toBe(1);

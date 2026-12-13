@@ -77,7 +77,7 @@ export type OwnedDriverStackFace = Pick<ViewStack, 'contents' | 'push'>;
  * `OwnedDriver` 构造选项——编排层接线回调面与 `InlineDriverOptions` 同形（`onEvent` →
  * `routeEvent`、`onOsc` / `onFocus` 透传、生命周期联动钩、N4 诊断注入位），叠加 owned 专属位。
  */
-export type OwnedDriverOptions = Omit<InlineDriverOptions, 'fixedHeight' | 'streamReleasePacing'> & {
+export type OwnedDriverOptions = Omit<InlineDriverOptions, 'fixedHeight'> & {
   /** 视图栈面（编排层注入 `this.stack`；缺省空栈） */
   readonly viewStack?: OwnedDriverStackFace;
   /** 每会话视图记录 LRU 帽（缺省 8） */
@@ -280,9 +280,6 @@ export class OwnedDriver implements ScreenDriver {
   get lastFrameBytes(): number {
     return this.engine.lastFrameBytes;
   }
-
-  /** 溢出释放积压观测位（owned 每帧懒排版、无释放账——恒 false） */
-  readonly releaseBacklogActive = false;
 
   /**
    * 转录交互态（§5.1 接线输入）：底随 `null`；离底态非空——全量内容已可见时仍报 `scrolled`

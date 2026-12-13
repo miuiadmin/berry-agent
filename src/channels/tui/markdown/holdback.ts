@@ -23,7 +23,11 @@
  *   任意缩进 `>` 引用判定——2026-12-03 R100 落码注②）亦全量与 `blocks.ts` 同源同律。
  * - 尾行门控与预览抑制：仅在表外、非表头后、围栏外且待定尾行非疑似结构行时，
  *   待定尾行单独走有界散文预览（MAX_PREVIEW_CHARS = 8192），绝不推进稳定边界，
- *   绝不与前序已提交段落合并重折。
+ *   绝不与前序已提交段落合并重折。疑似结构行集随流式节拍律批收窄为纯空白 / 围栏
+ *   起手 / 缩进与引用起首 / R107 定义行与 `[label]:` 前缀 / 紧跟开放段落的 setext
+ *   下划线候选（含无空白单 `-`）——表外表格竖线、裸列表符与非 setext 水平分隔线与
+ *   强调前缀三类撤回预览（07 篇 L212 ① / L220 ⑥）；预览空距按定稿同判取诸可能未来
+ *   下界（previewGapRows 头注）。
  */
 import {
   blockGap,
@@ -32,9 +36,11 @@ import {
   hasUnescapedPipe,
   isTableSeparator,
   leadingIndentColumns,
+  LIST_RE,
   matchLinkDefinitionLine,
   matchListItemFence,
   MD_FENCE_LANGS,
+  SETEXT_RE,
   startsNewBlock,
   type MarkdownBlock,
 } from './blocks.js';
@@ -108,7 +114,7 @@ const EMPTY_SCAN: HoldbackScanResult = {
  */
 export function splitCommittedAndPending(text: string): { readonly committed: string; readonly pending: string } {
   if (text === '') return { committed: '', pending: '' };
-  const normalized = text.replace(/\r\n?/g, '\n');
+  const normalized = text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text;
   const lastNl = normalized.lastIndexOf('\n');
   if (lastNl < 0) return { committed: '', pending: normalized };
   return {
@@ -142,21 +148,32 @@ export function isBareListMarkerLine(line: string): boolean {
 }
 
 /**
- * 未换行尾行疑似结构行抑制判据（R33 尾行门控——对标来源 codex prose_preview.rs:48-53 + 规范 L211）：
- * 命中任一疑似结构形态即抑制预览，待换行到达后纳入已提交源统一解析。
+ * 未换行尾行疑似结构行抑制判据（R33 尾行门控——对标来源 codex prose_preview.rs:48-53 + 规范 L211；
+ * 流式节拍律批①翻档——07 篇 L212 ① / L220 ⑥）：命中即抑制预览，待换行到达后纳入已提交源统一解析。
+ * - **解除抑制**（R33 三类撤回预览翻档——改按单行 paragraph 预览）：表外表格竖线 `|`、裸列表符
+ *   （`-` / `+` / `*` / `N.` / `N)` 及带尾随空白形）、非 setext 水平分隔线与强调前缀（`***` / `___` /
+ *   `**` / `__` 无论是否在开放段落之后，及非开放段落之后的 `---` / `--` / `=+` 等；`*` / `_` 重复串
+ *   恒非 setext 下划线）；
+ * - **维持静默**：纯空白、围栏起手行 `` ` `` / `~`、缩进／引用起首 `^[ \t>]`、R107 引用式链接定义行
+ *   与 `[label]:` 前缀（`[^...]:` 不抑制——本仓不做脚注）；
+ * - `openParagraph`（末已提交块为 paragraph 且未隔空行——上下文入参；缺省 false 保直呼面旧语义）为真时
+ *   **完整抑制所有 `=+` / `-+` setext 下划线候选**（含无尾随空白的单 `-` 及带尾随空白的 `=+[ \t]*$` /
+ *   `-{2,}[ \t]*$`，不得排除无空白单 `-`**——`blocks.ts` 对 `line.trim()` 匹配 SETEXT_RE 且单 `-`
+ *   追加 `-` 即成 `--`，放开会在 `-` → `--` 时回缩）；仅单 `-` 已带尾随空白形成 `^-[ \t]+$`
+ *   （isEmptyListMarkerLine 守卫成立且此后任意后续字符均不可能再成 setext 下划线，换行即成空列表项）
+ *   或追加非 `-` 字符脱离候选后，才按单行 paragraph 预览。
  */
-export function shouldSuppressPendingPreview(pendingLine: string): boolean {
+export function shouldSuppressPendingPreview(pendingLine: string, openParagraph = false): boolean {
   if (pendingLine.trim() === '') return true;
-  // 含竖线：半截表头 / 半截定界 / 半截数据行绝不预览
-  if (pendingLine.includes('|')) return true;
   // 空白或引用起首：缩进续行 / 嵌套代码块 / 引用半截行不猜测上下文，等待换行
   if (/^[ \t>]/.test(pendingLine)) return true;
   // 围栏标记起手（` / `` / ```... / ~ / ~~ / ~~~...）
   if (/^(?:`{1,2}$|`{3,}|~{1,2}$|~{3,})/.test(pendingLine)) return true;
-  // 裸列表标记行（- / + / * / N. / N)，含带尾随空格如 '- ' / '1. '）
-  if (isBareListMarkerLine(pendingLine)) return true;
-  // setext 下划线 / 水平线纯符号起手（= / - / * / _ 重复串），防后续翻块闪烁
-  if (/^(?:=+|-+|\*+|_+)[ \t]*$/.test(pendingLine)) return true;
+  // 紧跟开放段落：setext 下划线候选完整抑制（解析侧 SETEXT_RE 同源）——单 - 带尾随空白形例外放行
+  if (openParagraph) {
+    const trimmed = pendingLine.trim();
+    if (SETEXT_RE.test(trimmed) && !/^-[ \t]+$/.test(pendingLine)) return true;
+  }
   // 引用式链接定义行（R107——R33「定义行换行终结才纳入」同律）：半截定义行不
   // 预览（换行到达即剔除为定义、零正文行——预览会闪一帧字面再消失）；含目的串
   // 未到的 `[label]:` 前缀形（防「[1]:」→「[1]: h」两帧字面闪现；排除 `[^` 脚注
@@ -492,18 +509,70 @@ export function boundPendingPreview(pendingLine: string): { readonly text: strin
   return { text: pendingLine.slice(start), cropped: true };
 }
 
+/** 预览块型常量（通过静默门控的待定尾行预览期恒为单行 paragraph——空距判定只取块型） */
+const PREVIEW_PARAGRAPH: MarkdownBlock = { type: 'paragraph', lines: [[]] };
+
+/**
+ * 末子块链叶（沿 list-item / quote 末子块递归至叶——对齐 blocks.ts advanceContainerBodyState
+ * 对容器末块是否段落的追踪）；空容器（无子块的空列表项）返 null。
+ */
+function lastLeafOf(block: MarkdownBlock): MarkdownBlock | null {
+  let current = block;
+  for (;;) {
+    if (current.type !== 'list-item' && current.type !== 'quote') return current;
+    const children = current.children;
+    if (children.length === 0) return null;
+    current = children[children.length - 1]!;
+  }
+}
+
 /**
  * 独立预览与前序已提交块之间的块间空距（预览不与稳定面互相重排——空距按终态
- * blockGap 定值，换行到达后行序零跳动）：
- * 前块为段落、预览首块为段落且已提交源非空行收尾 → 续源行零空距；其余循 blockGap。
+ * blockGap 定值，换行到达后行序零跳动）。流式节拍律批①（07 篇 L220 ⑥）起**按定稿
+ * 同判取诸可能未来下界**（对齐 blocks.ts LIST_RE / startsNewBlock 与 CommonMark 列表项／
+ * 引用块惰性续行律）——预览恒为单行 paragraph：
+ * (a) 紧跟开放段落（未隔空行 ∧ 末已提交块为 paragraph）→ 0（预览恒 paragraph，天然同行距）；
+ * (b) 紧跟单视觉行 list-item（prevRows ≤ 1）→ 不论是否隔空行，原始 `pendingLine` 命中
+ *     LIST_RE.test(trimEnd())（统一覆盖全部裸列表符、含竖线完整列表项与任务项）或可能演变为
+ *     `N. ` 的纯数字前缀 `/^\d+$/` 时取 0（避免预览 gap = 1 而换行定稿成相邻单视觉行列表项
+ *     blockGap = 0 造成回缩；隔空行时演变为普通段落则 0 → 1 单调）；
+ * (c) 末已提交块为 list-item / quote、末子块链末端为 paragraph 且未隔空行 → 仅当未命中 (b)
+ *     且原始待定尾行**当下与追加一个正文延展字符后**经 startsNewBlock 皆判新块起手（无论立刻
+ *     换行还是续写正文皆断出容器，如 `# 标题` / 围栏 / `>` 引用 / 带内容列表项；`# ` 立刻换行
+ *     因 trimEnd 后非标题仍惰性并入，取 0）才按 blockGap 取空距，否则（含 `1`、`1.5`、`-`、
+ *     `-x`、`*** x`、`--- x`、`| b |`、普通续行）取 0；空 list-item（无子块）视同下界 0；
+ * 其余循 blockGap。
+ *
+ * 门控与空距判定一律用**原始**待定尾行（行内未闭合链接截停 / 孤立强调剥隐不得前置——防
+ * `**~~~` 先剥成 `~~~` 误触围栏抑制或扭曲空距判定）。待定尾行恒居末位无后续行，故
+ * `startsNewBlock` 单元素数组即严格等价且单帧 O(1)。
  */
 export function previewGapRows(
   prevBlock: MarkdownBlock | undefined,
   prevRows: number,
-  previewFirstBlock: MarkdownBlock,
+  pendingLine: string,
   endsWithBlank: boolean,
 ): 0 | 1 {
   if (prevBlock === undefined || prevRows <= 0) return 0;
-  if (!endsWithBlank && prevBlock.type === 'paragraph' && previewFirstBlock.type === 'paragraph') return 0;
-  return blockGap(prevBlock, previewFirstBlock, prevRows);
+  // (b) 紧跟单视觉行列表项——不论是否隔空行：裸列表符 / 含竖线完整列表项 / 任务项 / 纯数字前缀零空距
+  if (
+    prevBlock.type === 'list-item' &&
+    prevRows <= 1 &&
+    (LIST_RE.test(pendingLine.trimEnd()) || /^\d+$/.test(pendingLine))
+  ) {
+    return 0;
+  }
+  // (a) 紧跟开放段落：预览恒 paragraph → gap = 0
+  if (!endsWithBlank && prevBlock.type === 'paragraph') return 0;
+  if (!endsWithBlank && (prevBlock.type === 'list-item' || prevBlock.type === 'quote')) {
+    // (c) 容器段落尾惰性续行下界：空容器 0；末端段落——当下与追加一个延展字符后皆断出容器才取 blockGap
+    const leaf = lastLeafOf(prevBlock);
+    if (leaf === null) return 0;
+    if (leaf.type === 'paragraph') {
+      const breaksOut =
+        startsNewBlock(pendingLine, [pendingLine], 0) && startsNewBlock(`${pendingLine}x`, [`${pendingLine}x`], 0);
+      return breaksOut ? blockGap(prevBlock, PREVIEW_PARAGRAPH, prevRows) : 0;
+    }
+  }
+  return blockGap(prevBlock, PREVIEW_PARAGRAPH, prevRows);
 }

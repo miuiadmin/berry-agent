@@ -505,6 +505,62 @@ describe('TranscriptView 独立转录视图（不继承 ScrollView）', () => {
     expect(midRows.some((r) => r.includes('token-20'))).toBe(false);
   });
 
+  it('【冷读 r1 回归锁】3600 行散文/列表活槽待定尾行逐字增量帧耗时锁（ensurePreview / previewGapRows O(1) 不随历史长度线性增长）', () => {
+    const ciScale = process.env.CI ? 4 : 1;
+    // 1. 列表活槽（≥ 3600 行，末块 list-item 且 allowsProsePreview === true，覆及 previewGapRows 容器续行支）
+    const listRaw = `${Array.from({ length: 3600 }, (_, i) => `- 列表条目 ${i + 1} payload-${i + 1}`).join('\n')}\n`;
+    const listDoc = new StreamingMarkdown(DEFAULT_THEME, 2);
+    listDoc.update(listRaw);
+    expect(listDoc.measure(78)).toBeGreaterThanOrEqual(3600);
+
+    const view = new TranscriptView();
+    const region: Region = { row: 0, col: 0, width: 80, height: 24 };
+    const grid = new CellGrid(80, 24);
+    view.sync({ blocks: [headerBlock(), streamingBlock(listDoc, listRaw)], offset: 0 });
+    // 预热一次（完成已提交源布局与缓存初始化）
+    view.render(grid, region);
+
+    // 连续 100 次待定尾行单字符增量（模拟轨道 B 游标 / 逐字 delta，无换行、不触发 committedSource 重建）
+    let cur = listRaw;
+    let previewTotalMs = 0;
+    const renderTimes: number[] = [];
+    for (let i = 1; i <= 100; i++) {
+      cur += String.fromCharCode(97 + (i % 26));
+      const tDoc0 = performance.now();
+      listDoc.update(cur);
+      listDoc.measure(78);
+      listDoc.rowsFor(78);
+      previewTotalMs += performance.now() - tDoc0;
+      view.sync({ blocks: [headerBlock(), streamingBlock(listDoc, cur)], offset: 0 });
+      const tRender0 = performance.now();
+      view.render(grid, region);
+      renderTimes.push(performance.now() - tRender0);
+    }
+    // 修复前 rawBody.split('\n') + 两份 [...committedLines, pending] + prefixRows 重装使 100 次
+    // doc 预览路径耗时 ~100ms+；修复后 O(1) 仅 ~5ms，留足 CI 抖动余量仍远低于 25ms
+    expect(previewTotalMs).toBeLessThan(25 * ciScale);
+    const avgRenderMs = renderTimes.reduce((s, v) => s + v, 0) / renderTimes.length;
+    expect(avgRenderMs).toBeLessThan(16 * ciScale);
+    expect(dumpRows(grid).some((r) => r.includes('bcdefghij'))).toBe(true);
+
+    // 2. 散文段落活槽（≥ 3600 行，末块 paragraph 且 allowsProsePreview === true）同样 O(1)
+    const proseRaw = `${Array.from({ length: 1805 }, (_, i) => `散文第 ${i + 1} 段内容 line-${i + 1}`).join('\n\n')}\n\n`;
+    const proseDoc = new StreamingMarkdown(DEFAULT_THEME, 2);
+    proseDoc.update(proseRaw);
+    expect(proseDoc.measure(78)).toBeGreaterThanOrEqual(3600);
+    // 预热已提交源布局缓存
+    proseDoc.rowsFor(78);
+    let proseCur = proseRaw;
+    const tProse0 = performance.now();
+    for (let i = 1; i <= 100; i++) {
+      proseCur += String.fromCharCode(97 + (i % 26));
+      proseDoc.update(proseCur);
+      proseDoc.measure(78);
+      proseDoc.rowsFor(78);
+    }
+    expect(performance.now() - tProse0).toBeLessThan(25 * ciScale);
+  });
+
   it('detailed 态活槽思考腿按 epoch 增量重建思考体（折叠期 thinkingDoc 旧快照不失真）', () => {
     // 行集模型折叠期 thinkingDoc 停在旧快照（D3）：detailed 强制展开须喂入最新思考全文
     const staleThinkingDoc = new StreamingMarkdown(DEFAULT_THEME);
@@ -1200,5 +1256,124 @@ describe('TranscriptView.topOccupiedRows（owned 空态引导让位读面）', (
     const detailed = view.topOccupiedRows(40, 400);
     expect(detailed).toBeGreaterThan(compact); // 折叠思考在 detailed 态强制展开
     expect(detailed).toBe(renderedFootprint(view, 40));
+  });
+});
+
+describe('流式节拍律批②（B4 owned 平滑跟底与挂起期不越队展开）', () => {
+  it('底随态随轨道 B 逐拍增量逐行贴底增长；离底态锁锚不被后续拍新增行强拉回底', () => {
+    const view = new TranscriptView();
+    const doc = new StreamingMarkdown(DEFAULT_THEME, 2);
+    const grid = new CellGrid(40, 8);
+    const rect = { row: 0, col: 0, width: 40, height: 8 };
+    const visibleLines = (): string[] => {
+      view.render(grid, rect);
+      return dumpRows(grid, rect);
+    };
+
+    // 1. 底随态逐拍喂入 1..15 行，每拍视口底行平滑推进到当前最新行
+    let text = '';
+    for (let i = 1; i <= 15; i++) {
+      text += `拍行-${String(i).padStart(2, '0')}\n`;
+      doc.update(text);
+      view.sync({ blocks: [streamingBlock(doc, text)], offset: 0 });
+      const rows = visibleLines();
+      expect(rows.some((r) => r.includes(`拍行-${String(i).padStart(2, '0')}`))).toBe(true);
+    }
+    expect(view.interaction).toBeNull(); // 仍处底随态
+
+    // 2. 上翻离底：锁定当前可见锚位
+    expect(
+      view.handleScrollKey({
+        kind: 'key',
+        key: 'pageup',
+        phase: 'press',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+      }),
+    ).toBe(true);
+    expect(view.interaction?.kind).toBe('scrolled');
+    const anchored = visibleLines();
+
+    // 3. 后续 5 拍继续喂入新行：离底态绝不被强拉回底，视口内容保持原位
+    for (let i = 16; i <= 20; i++) {
+      text += `拍行-${String(i).padStart(2, '0')}\n`;
+      doc.update(text);
+      view.sync({ blocks: [streamingBlock(doc, text)], offset: 0 });
+      expect(view.interaction?.kind).toBe('scrolled');
+      expect(visibleLines()).toEqual(anchored);
+    }
+
+    // 4. 流式期按 End 回到底部：恢复底随（interaction === null）且后续拍新放行行继续贴底可见
+    expect(
+      view.handleScrollKey({
+        kind: 'key',
+        key: 'end',
+        phase: 'press',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+      }),
+    ).toBe(true);
+    expect(view.interaction).toBeNull();
+    expect(visibleLines().some((r) => r.includes('拍行-20'))).toBe(true);
+    for (let i = 21; i <= 25; i++) {
+      text += `拍行-${String(i).padStart(2, '0')}\n`;
+      doc.update(text);
+      view.sync({ blocks: [streamingBlock(doc, text)], offset: 0 });
+      expect(view.interaction).toBeNull();
+      expect(visibleLines().some((r) => r.includes(`拍行-${String(i).padStart(2, '0')}`))).toBe(true);
+    }
+
+    // 5. 再次 PageUp 离底后经 PageDown 翻回最底同样恢复底随并续跟新拍
+    expect(
+      view.handleScrollKey({
+        kind: 'key',
+        key: 'pageup',
+        phase: 'press',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+      }),
+    ).toBe(true);
+    expect(view.interaction?.kind).toBe('scrolled');
+    expect(
+      view.handleScrollKey({
+        kind: 'key',
+        key: 'pagedown',
+        phase: 'press',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+      }),
+    ).toBe(true);
+    expect(view.interaction).toBeNull();
+    text += '拍行-26\n';
+    doc.update(text);
+    view.sync({ blocks: [streamingBlock(doc, text)], offset: 0 });
+    expect(view.interaction).toBeNull();
+    expect(visibleLines().some((r) => r.includes('拍行-26'))).toBe(true);
+  });
+
+  it('detailed 态下挂起思考未入 slot.thinking（空串）时不提前展开思考体，轮到入账后才展开', () => {
+    const view = new TranscriptView();
+    view.setPresentation('detailed');
+    const doc = new StreamingMarkdown(DEFAULT_THEME, 2);
+    doc.update('在途正文\n');
+    const slotEmptyThink = streamingBlock(doc, '在途正文\n');
+    view.sync({ blocks: [slotEmptyThink], offset: 0 });
+    const rowsWithoutThink = view.topOccupiedRows(40, 100);
+
+    // 轮到显现后 slot.thinking 才入账，detailed 态此时展开渲染
+    const slotWithThink: Extract<TranscriptBlock, { kind: 'streaming' }> = {
+      ...slotEmptyThink,
+      thinking: '第一行思考\n第二行思考\n第三行思考',
+    };
+    view.sync({ blocks: [slotWithThink], offset: 0 });
+    expect(view.topOccupiedRows(40, 100)).toBeGreaterThan(rowsWithoutThink);
   });
 });

@@ -68,9 +68,10 @@ import {
   type StyleRun,
   type StyledLine,
 } from './ansi-rows.js';
+import { thinkingSettledBeforeText } from './stream-pacer.js';
 import { MarkdownDoc, type RowsSource } from '../markdown/markdown.js';
 import { processLinkContext, type LinkRenderContext } from '../markdown/link-display.js';
-import { renderThinkingStyledLines, type ThinkingView } from '../blocks/thinking.js';
+import { renderThinkingStyledLines, thinkingPreviewFor, type ThinkingView } from '../blocks/thinking.js';
 import {
   cardBodyStyledOf,
   defaultCardExpanded,
@@ -429,6 +430,14 @@ export type TranscriptBlock =
       readonly thinkingSettledAt: number | null;
       readonly theme: ResolvedTheme;
       readonly toggleHint: string;
+      /**
+       * 轨道 A 折叠思考标签采样预览位（流式节拍律批①——07 篇 L220 ①；义务 #1）：折叠标签
+       * 呈现与 `thinking` 原文解耦——标签取本位在场值（编排层驻留窗领沿 / 冲出时写回），
+       * 窗内其他重绘（光标 / 状态 / 草稿键入）读不到最新原文。缺席 / null = 未采样，渲染
+       * 按 `thinking` 现算（既有字面夹具零改）；列宽与渲染宽失配（resize 后）亦回退现算
+       * ——采样文按旧宽截尾不残留。标签行在场判据仍读 `thinking !== ''`（本位只管预览文）。
+       */
+      readonly thinkingPreview?: { readonly text: string; readonly columns: number } | null;
     };
 
 /**
@@ -1531,7 +1540,7 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
       const lines: StyledLine[] = [];
       if (leadingGap) lines.push(BLANK_LINE);
       if (block.thinking !== '')
-        lines.push(...renderThinkingStyledLines(slotThinkingView(block), columns, block.thinkingDoc));
+        lines.push(...renderThinkingStyledLines(slotThinkingView(block, columns), columns, block.thinkingDoc));
       if (block.thinking !== '' && (block.doc !== null || block.text !== '')) lines.push(BLANK_LINE); // 腿间垫（两腿在场才插——思考未 settled 全槽不冻定律护住前缀稳定性）
       if (block.doc !== null)
         lines.push(...renderDocLines(block.doc, bulletDocWidth(columns)).map((line, i) => bulletSlotLine(line, i)));
@@ -1551,12 +1560,17 @@ function renderBlockStyledLinesUncapped(block: TranscriptBlock, columns: number,
  * 槽思考视图折算（注④标签档——全量渲染与尾窗渲染两腿单源）：settled 即转
  * 定稿档（时长 = settledAt − startAt 双戳齐备才算，缺任一戳诚实缺席）；
  * 未 settled 流式档无计量。
+ *
+ * 轨道 A 采样预览位（流式节拍律批①——L220 ①；义务 #1）：`previewText` = 槽采样位在场
+ * 且采样列宽 === 渲染列宽时的采样文（标签与 `thinking` 原文解耦——窗内重绘读不到最新
+ * 原文）；缺席或列宽失配（resize 后按新宽自原文现算）传 null——渲染按 text 现算。
  */
-function slotThinkingView(slot: Extract<TranscriptBlock, { kind: 'streaming' }>): ThinkingView {
+function slotThinkingView(slot: Extract<TranscriptBlock, { kind: 'streaming' }>, columns: number): ThinkingView {
   const durationMs =
     slot.thinkingSettled && slot.thinkingStartAt !== null && slot.thinkingSettledAt !== null
       ? slot.thinkingSettledAt - slot.thinkingStartAt
       : undefined;
+  const preview = slot.thinkingPreview ?? null;
   return {
     text: slot.thinking,
     expanded: slot.thinkingExpanded,
@@ -1564,6 +1578,7 @@ function slotThinkingView(slot: Extract<TranscriptBlock, { kind: 'streaming' }>)
     durationMs,
     theme: slot.theme,
     toggleHint: slot.toggleHint,
+    previewText: preview !== null && preview.columns === columns ? preview.text : null,
   };
 }
 
@@ -1735,7 +1750,7 @@ export function renderSlotTailLines(
   // totalPhysical 逐行精确。
   const needThinkingStyled = slot.thinking !== '' && (startRow < gap + thinkingRows || slot.thinkingExpanded);
   const thinkingStyled = needThinkingStyled
-    ? renderThinkingStyledLines(slotThinkingView(slot), columns, slot.thinkingDoc)
+    ? renderThinkingStyledLines(slotThinkingView(slot, columns), columns, slot.thinkingDoc)
     : [];
   const docTailFrom = Math.max(0, startRow - docOffset);
   const docStyledTail = new Map<number, StyledLine>();
@@ -1870,7 +1885,7 @@ export function renderSlotTailStyledLines(
       styled = BLANK_LINE;
     } else if (idx < gap + thinkingRows) {
       if (thinkingStyled === null) {
-        thinkingStyled = renderThinkingStyledLines(slotThinkingView(slot), columns, slot.thinkingDoc);
+        thinkingStyled = renderThinkingStyledLines(slotThinkingView(slot, columns), columns, slot.thinkingDoc);
       }
       styled = capStyledLine(thinkingStyled[idx - gap]!, columns, { preserveUrlOnly: true });
     } else {
@@ -2086,33 +2101,13 @@ function joinThinkingBlocks(blocks: readonly { type: string; thinking?: string }
   return parts.join('\n\n');
 }
 
-/**
- * 思考已定判据（批 10i）：末思考块先于末文本块（文本已起且其后无思考）。
- * 纯思考期（无文本块）恒未定——标签字数逐帧变。判据非单调（思考/文本交错
- * 形：后到思考使 settled 翻回 false）——settled true 只是「此刻无后到思考」
- * 的观察、非终态承诺（「此后思考文不再变」前提被交错形证伪——2026-09-15
- * 挂账解挂批勘正：原句「冻结面收缩、正确性不破」与码行为不符，冻结账不清
- * 时陈旧字数永久呈现），已冻思考行随之变不稳内容、由 main-screen 冻结账
- * 让位重算兜底。
- */
-function thinkingSettledBeforeText(content: readonly { type: string }[]): boolean {
-  let lastText = -1;
-  let lastThinking = -1;
-  for (let i = 0; i < content.length; i++) {
-    const type = content[i]!.type;
-    if (type === 'text') lastText = i;
-    else if (type === 'thinking') lastThinking = i;
-  }
-  return lastThinking !== -1 && lastText > lastThinking;
-}
-
 /** 思考文抽取（宽面消息守卫归一——非 assistant/自定义角色返 ''） */
 function thinkingOf(message: AgentMessage): string {
   if (!isStandardMessage(message) || message.role !== 'assistant') return '';
   return joinThinkingBlocks(message.content);
 }
 
-/** 思考已定判据的宽面守卫形（同上——非 assistant 恒未定） */
+/** 思考已定判据的宽面守卫形（单源复调 stream-pacer.ts thinkingSettledBeforeText——非 assistant 恒未定） */
 function thinkingSettledOf(message: AgentMessage): boolean {
   if (!isStandardMessage(message) || message.role !== 'assistant') return false;
   return thinkingSettledBeforeText(message.content);
@@ -2571,6 +2566,12 @@ export class LiveTranscript {
    * 读后即清——纯状态件无 IO，重画归 TuiBackend 既有 authoritativeRepaint 路。
    */
   private repaintRequested = false;
+  /**
+   * 最近一次归约事件是否令槽思考行 settled 翻真（false → true——流式节拍律批①轨道 A
+   * 折叠标签「结算前先冲出」的判据输入；见 slotSettleFlipped 观测面头注）。每条聚焦归约
+   * 事件起步清、翻真帧置位；投影重建（loadProjection）同清。
+   */
+  private settleFlipped = false;
   /** 思考块会话级展开态（批 10i——缺省折叠省 scrollback） */
   private thinkingExpanded = false;
   /**
@@ -2626,6 +2627,70 @@ export class LiveTranscript {
     if (slot !== undefined && slot.kind === 'streaming') {
       this.blocks[this.blocks.length - 1] = { ...slot, doc: null };
     }
+  }
+
+  /* ---------------- 轨道 A 折叠思考标签采样位（流式节拍律批①——07 篇 L220 ①；义务 #1 / #2） ---------------- */
+
+  /**
+   * 标签预览候选（轨道 A 采样输入——编排层在 assistant message_update 取样）：当前流式槽
+   * 在给定列宽、当前档位前缀（流式 `思考中` / 定稿携时长）下的显示预览文——与渲染同预算
+   * 同算法（首行占满预算后等值——零变更短路的前提）。无槽 / 槽无思考返 undefined；
+   * 预览缺席形（起手帧 / 极窄）返 ''。
+   */
+  slotThinkingPreviewCandidate(columns: number): string | undefined {
+    const slot = this.blocks[this.blocks.length - 1];
+    if (slot === undefined || slot.kind !== 'streaming' || slot.thinking === '') return undefined;
+    return thinkingPreviewFor(slotThinkingView(slot, columns), columns);
+  }
+
+  /**
+   * 采样位当前读数（编排层判断起手缺席形 `''` 转首条非空预览语义边界用）：
+   * 仅末槽在场且已按同列宽采样时返回其文本（`''` = 起手缺席形）；未采样或列宽失配返 null。
+   */
+  slotThinkingPreviewText(columns: number): string | null {
+    const slot = this.blocks[this.blocks.length - 1];
+    if (slot === undefined || slot.kind !== 'streaming') return null;
+    const current = slot.thinkingPreview ?? null;
+    return current !== null && current.columns === columns ? current.text : null;
+  }
+
+  /**
+   * 采样位写回（编排层驻留窗领沿 / 冲出时调用）：只换末槽块对象（他块身份不动——present op
+   * 快照不受扰）。返回是否变更——等值（同文同列宽）或无槽返 false（调用侧据此零推帧）。
+   */
+  setSlotThinkingPreview(text: string, columns: number): boolean {
+    const slot = this.blocks[this.blocks.length - 1];
+    if (slot === undefined || slot.kind !== 'streaming') return false;
+    const current = slot.thinkingPreview ?? null;
+    if (current !== null && current.text === text && current.columns === columns) return false;
+    this.blocks[this.blocks.length - 1] = { ...slot, thinkingPreview: { text, columns } };
+    return true;
+  }
+
+  /**
+   * 采样位清位（几何权威重建路——resize 后预览须按新宽自原文现算；采样位复位后下一 delta
+   * 重新领沿）：回到「未采样、渲染现算」。返回是否变更（无槽 / 本就未采样返 false）。
+   */
+  clearSlotThinkingPreview(): boolean {
+    const slot = this.blocks[this.blocks.length - 1];
+    if (slot === undefined || slot.kind !== 'streaming' || slot.thinkingPreview == null) return false;
+    const { thinkingPreview: _dropped, ...rest } = slot;
+    this.blocks[this.blocks.length - 1] = rest;
+    return true;
+  }
+
+  /**
+   * 最近一次归约的 assistant message_update 是否令槽思考行 settled 翻真（false → true——
+   * 轨道 A 折叠标签须在允许冻结 / 定稿前先冲出最新值，防 < 驻留窗的短思考把窗内陈旧
+   * 标签永久冻进 inline scrollback；义务 #2）。每条归约事件后重估（非翻真帧恒 false）。
+   */
+  get slotSettleFlipped(): boolean {
+    return this.settleFlipped;
+  }
+
+  /** 思考块会话级展开态只读观测（07 篇 L220 ② 有效思考展开态布尔并集真源之一） */
+  get isThinkingExpanded(): boolean {
+    return this.thinkingExpanded;
   }
 
   /** 思考块会话级开关（批 10i ctrl+t → Wave 8 R154 起缺省 leader 和弦 ctrl+x t——翻转 + 已落账块改写，呈现侧 repaint 收口） */
@@ -2961,6 +3026,7 @@ export class LiveTranscript {
     reviews?: readonly ReviewLineInput[],
   ): void {
     const rebuilt: TranscriptBlock[] = [];
+    this.settleFlipped = false; // 投影重建——翻真帧账随清（无在飞槽）
     this.pendingCalls.clear(); // 配对账随投影重建（走查中 assistant 入账、toolResult 出账）
     this.groupWindow = []; // 组窗随投影重建（走查中暂存、段切分/走查毕收口）
     // 决策归位队列（升序——durable seq 单调，排序是导入/合成乱序形的防御位）
@@ -3148,6 +3214,55 @@ export class LiveTranscript {
   }
 
   /**
+   * 轨道 B 节拍写入面（流式节拍律批②——07 §4.1 L220 ② & 义务 #4 / #5）：
+   * 承接 StreamPacer 已放行面更新——`thinkingSettled` 读已放行块序列（控制冻结面连续律），
+   * `thinkingStartAt` / `thinkingSettledAt` 取上游切换钟戳（定稿思考时长不含放行延迟）。
+   * 保留 R134 无槽自动开槽与 R109 首次非空可见内容前收口探索组窗不变量；与直调 applyEvent
+   * 的既有单测路径并存互补。
+   */
+  applyPacedStreamingUpdate(state: {
+    readonly text: string;
+    readonly thinking: string;
+    readonly thinkingSettled: boolean;
+    readonly thinkingStartAt: number | null;
+    readonly thinkingSettledAt: number | null;
+  }): void {
+    this.settleFlipped = false;
+    if (!this.slotOpen) this.openStreamingSlot();
+    if ((state.text !== '' || state.thinking !== '') && this.groupWindow.length > 0) {
+      const lastBlock = this.blocks[this.blocks.length - 1];
+      const tail = lastBlock?.kind === 'streaming' ? this.blocks.pop() : undefined;
+      this.flushGroupWindow(this.blocks);
+      if (tail !== undefined) this.blocks.push(tail);
+    }
+    const slot = this.blocks[this.blocks.length - 1];
+    if (slot === undefined || slot.kind !== 'streaming') return;
+    if (state.text !== slot.text) slot.doc?.update(state.text);
+    if (slot.thinkingExpanded && state.thinking !== slot.thinking) {
+      slot.thinkingDoc?.update(state.thinking);
+    }
+    const startAt = slot.thinkingStartAt ?? state.thinkingStartAt ?? (state.thinking !== '' ? this.now() : null);
+    const settledNow = state.thinkingSettled;
+    this.settleFlipped = settledNow && !slot.thinkingSettled;
+    let settledAt = slot.thinkingSettledAt;
+    if (this.settleFlipped) {
+      const rawSettledAt = state.thinkingSettledAt ?? this.now();
+      settledAt = startAt !== null ? Math.max(startAt, rawSettledAt) : rawSettledAt;
+    } else if (settledNow && state.thinkingSettledAt !== null) {
+      // 交错思考单次合并排空（thinkingSettled 维持 true）：采纳上游推进后的最新钟戳（义务 #4）
+      settledAt = startAt !== null ? Math.max(startAt, state.thinkingSettledAt) : state.thinkingSettledAt;
+    }
+    this.blocks[this.blocks.length - 1] = {
+      ...slot,
+      text: state.text,
+      thinking: state.thinking,
+      thinkingSettled: settledNow,
+      thinkingStartAt: startAt,
+      thinkingSettledAt: settledAt,
+    };
+  }
+
+  /**
    * 流式槽文本尾行数（R80——07 §4.1 L219 流式尾在场隐藏律观测面，供两驱动消费）：
    * 槽未开 / 无文本内容（含纯思考期——思考标签行不计）返 0；槽开且文本已产出
    * 视觉行返正数（按给定列宽取 doc / 降档 plain 行数，列宽 ≤0 兜底按 text 非空判 1）。
@@ -3191,6 +3306,7 @@ export class LiveTranscript {
 
   /** 聚焦归约：消息事件族分派（唯一渲染源律——tool_execution_* 正文零渲染） */
   private applyFocused(event: AgentEvent): void {
+    this.settleFlipped = false; // 每条归约事件重估——仅翻真帧置位（见 slotSettleFlipped）
     switch (event.type) {
       case 'message_start':
         if (event.role !== 'assistant') return;
@@ -3229,6 +3345,7 @@ export class LiveTranscript {
         const startAt = slot.thinkingStartAt === null && thinking !== '' ? this.now() : slot.thinkingStartAt;
         const settledNow = thinkingSettledOf(event.partial);
         const settledAt = settledNow && !slot.thinkingSettled ? this.now() : slot.thinkingSettledAt;
+        this.settleFlipped = settledNow && !slot.thinkingSettled; // 翻真帧（轨道 A 折叠标签结算前先冲出的判据）
         this.blocks[this.blocks.length - 1] = {
           ...slot,
           text,

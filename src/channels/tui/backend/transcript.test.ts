@@ -4949,3 +4949,231 @@ describe('R105 链接呈现上下文构造注入（流式槽 doc / 定稿 doc / 
     expect(plains(t.snapshot[t.snapshot.length - 1]!)).toEqual(['• 见 文档 与 本机 (/w/src/x.ts)']);
   });
 });
+
+describe('轨道 A 折叠思考标签采样预览位（流式节拍律批①——07 篇 L220 ①；义务 #1 / #2）', () => {
+  type Block = { type: string; thinking?: string; text?: string };
+  const snapshot = (blocks: readonly Block[]): AgentMessage =>
+    ({ role: 'assistant', content: blocks, usage, stopReason: 'stop', timestamp: 1 }) as unknown as AgentMessage;
+  const update = (t: LiveTranscript, ...blocks: Block[]): void =>
+    apply(t, { type: 'message_update', role: 'assistant', partial: snapshot(blocks) });
+  const slotOfT = (t: LiveTranscript): Extract<TranscriptBlock, { kind: 'streaming' }> =>
+    t.snapshot[t.snapshot.length - 1] as Extract<TranscriptBlock, { kind: 'streaming' }>;
+  /** 折叠标签行文本（槽首行——与 inline 主屏写出同管线） */
+  const labelOf = (slot: Extract<TranscriptBlock, { kind: 'streaming' }>, columns: number): string =>
+    renderBlockStyledLines(slot, columns, false)[0]!.plain;
+  const HINT = '（ctrl+x t 展开）';
+
+  it('候选：无槽 / 无思考返 undefined；在场 = 当前档位前缀与列宽下的显示预览文（与标签行同预算同算法）；起手帧与极窄缺席形返空串', () => {
+    const t = new LiveTranscript();
+    expect(t.slotThinkingPreviewCandidate(60)).toBeUndefined();
+    expect(t.setSlotThinkingPreview('x', 60)).toBe(false); // 无槽——写回零效果
+    apply(t, { type: 'message_start', role: 'assistant' });
+    expect(t.slotThinkingPreviewCandidate(60)).toBeUndefined(); // 无思考
+    update(t, { type: 'thinking', thinking: '**先下结论**：就这样' });
+    const candidate = t.slotThinkingPreviewCandidate(60)!;
+    expect(candidate).toBe('先下结论：就这样');
+    expect(labelOf(slotOfT(t), 60)).toBe(`思考中 · ${candidate}${HINT}`);
+    // 超预算截尾随预算变：定稿档前缀（思考 · 0s）更宽——同一首行候选更短
+    const long = '很长的首行标题内容需要被截断处理才能放进标签行的预算里去';
+    update(t, { type: 'thinking', thinking: long });
+    const streamingCandidate = t.slotThinkingPreviewCandidate(60)!;
+    update(t, { type: 'thinking', thinking: long }, { type: 'text', text: '答' });
+    expect(t.slotThinkingPreviewCandidate(60)!.length).toBeLessThan(streamingCandidate.length);
+    expect(t.slotThinkingPreviewCandidate(6)).toBe(''); // 极窄——预算 ≤ 0 缺席形
+    // 起手帧（行首 * 跑之后尚无正文）——候选空串
+    const s = new LiveTranscript();
+    apply(s, { type: 'message_start', role: 'assistant' });
+    update(s, { type: 'thinking', thinking: '**' });
+    expect(s.slotThinkingPreviewCandidate(60)).toBe('');
+  });
+
+  it('写回：首写 true、等值 false（零变更）；只换末块对象（他块身份不动）；message_update 重建槽时采样位随迁', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_end', message: userMsg('问') });
+    apply(t, { type: 'message_start', role: 'assistant' });
+    const userBlock = t.snapshot[0];
+    update(t, { type: 'thinking', thinking: '**分**' });
+    expect(slotOfT(t).thinkingPreview).toBeUndefined(); // 未采样——渲染现算
+    expect(t.setSlotThinkingPreview('分', 60)).toBe(true);
+    expect(slotOfT(t).thinkingPreview).toEqual({ text: '分', columns: 60 });
+    expect(t.setSlotThinkingPreview('分', 60)).toBe(false); // 等值零变更
+    expect(t.snapshot[0]).toBe(userBlock); // 他块身份不动
+    const sampled = slotOfT(t);
+    update(t, { type: 'thinking', thinking: '**分析中**' }); // 槽重建——采样位随迁（窗内读不到最新原文）
+    expect(slotOfT(t)).not.toBe(sampled);
+    expect(slotOfT(t).thinkingPreview).toEqual({ text: '分', columns: 60 });
+    expect(t.setSlotThinkingPreview('分析中', 60)).toBe(true);
+    expect(slotOfT(t).thinkingPreview).toEqual({ text: '分析中', columns: 60 });
+    expect(t.setSlotThinkingPreview('分析中', 30)).toBe(true); // 列宽变即变更
+  });
+
+  it('解耦锁：采样位在场时标签行取采样值——slot.thinking 原文已长出，标签不随原文变（三渲染腿单点）', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_start', role: 'assistant' });
+    update(t, { type: 'thinking', thinking: '**分析中**' });
+    t.setSlotThinkingPreview('分析中', 60);
+    const before = labelOf(slotOfT(t), 60);
+    update(t, { type: 'thinking', thinking: '**分析中**：先看配置文件与迁移脚本' });
+    expect(slotOfT(t).thinking).toContain('迁移脚本'); // 原文已长出
+    expect(labelOf(slotOfT(t), 60)).toBe(before); // 标签仍是窗内采样值
+    // 惰性单行腿（renderSlotTailStyledLines）同一采样值
+    expect(renderSlotTailStyledLines(slotOfT(t), 60, 0, false, Number.POSITIVE_INFINITY, 10)[0]!.plain).toBe(before);
+    // 展开态翻转（rewriteExpandedFlags）采样位随迁——展开头行同一预览位
+    t.toggleThinking();
+    expect(slotOfT(t).thinkingPreview).toEqual({ text: '分析中', columns: 60 });
+    expect(labelOf(slotOfT(t), 60)).toContain('分析中');
+    expect(labelOf(slotOfT(t), 60)).toContain('收起');
+  });
+
+  it('列宽失配回退现算：采样于 60 列、渲染于 30 列 → 标签按原文以新宽现算（resize 后不残留旧宽截尾）', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_start', role: 'assistant' });
+    const long = '很长的首行标题内容需要被截断处理才能放进标签行的预算里去';
+    update(t, { type: 'thinking', thinking: long });
+    t.setSlotThinkingPreview(t.slotThinkingPreviewCandidate(60)!, 60);
+    expect(labelOf(slotOfT(t), 60)).toBe(`思考中 · ${t.slotThinkingPreviewCandidate(60)}${HINT}`);
+    const fresh = new LiveTranscript();
+    apply(fresh, { type: 'message_start', role: 'assistant' });
+    update(fresh, { type: 'thinking', thinking: long });
+    const narrow = labelOf(slotOfT(t), 30);
+    expect(narrow).toBe(labelOf(slotOfT(fresh), 30)); // = 未采样槽在新宽下的现算标签
+    expect(narrow.length).toBeLessThan(labelOf(slotOfT(t), 60).length);
+  });
+
+  it('清位：清采样位后回到现算；message_end 摘槽后写回零效果（定稿块标签自全文现算）', () => {
+    const t = new LiveTranscript();
+    apply(t, { type: 'message_start', role: 'assistant' });
+    update(t, { type: 'thinking', thinking: '**分析中**' });
+    t.setSlotThinkingPreview('旧采样', 60);
+    expect(labelOf(slotOfT(t), 60)).toContain('旧采样');
+    expect(t.clearSlotThinkingPreview()).toBe(true);
+    expect(slotOfT(t).thinkingPreview).toBeUndefined();
+    expect(labelOf(slotOfT(t), 60)).toContain('分析中'); // 回到现算
+    expect(t.clearSlotThinkingPreview()).toBe(false); // 已清——零变更
+    apply(t, { type: 'message_end', message: assistantMsg('答', [], '**分析中**') });
+    expect(t.setSlotThinkingPreview('x', 60)).toBe(false); // 无槽
+    expect(t.clearSlotThinkingPreview()).toBe(false);
+    expect(t.slotThinkingPreviewCandidate(60)).toBeUndefined();
+  });
+
+  it('slotSettleFlipped：思考先于正文的翻真帧为 true（轨道 A 须在冻结前先冲出标签）；其余事件恒 false', () => {
+    const t = new LiveTranscript();
+    expect(t.slotSettleFlipped).toBe(false);
+    apply(t, { type: 'message_start', role: 'assistant' });
+    expect(t.slotSettleFlipped).toBe(false);
+    update(t, { type: 'thinking', thinking: '**甲**' });
+    expect(t.slotSettleFlipped).toBe(false); // 纯思考期未定
+    update(t, { type: 'thinking', thinking: '**甲**' }, { type: 'text', text: '答' });
+    expect(t.slotSettleFlipped).toBe(true); // 翻真帧
+    update(t, { type: 'thinking', thinking: '**甲**' }, { type: 'text', text: '答案' });
+    expect(t.slotSettleFlipped).toBe(false);
+    update(
+      t,
+      { type: 'thinking', thinking: '**甲**' },
+      { type: 'text', text: '答案' },
+      { type: 'thinking', thinking: '乙' },
+    );
+    expect(t.slotSettleFlipped).toBe(false); // 翻回 false 不计
+    update(
+      t,
+      { type: 'thinking', thinking: '**甲**' },
+      { type: 'text', text: '答案' },
+      { type: 'thinking', thinking: '乙' },
+      { type: 'text', text: '续' },
+    );
+    expect(t.slotSettleFlipped).toBe(true); // 交错后再翻真
+    apply(t, { type: 'message_start', role: 'assistant' });
+    expect(t.slotSettleFlipped).toBe(false);
+  });
+});
+
+describe('LiveTranscript 轨道 B 节拍写入面（isThinkingExpanded & applyPacedStreamingUpdate）', () => {
+  it('【修前红】isThinkingExpanded 只读观测随 toggleThinking 同步翻转', () => {
+    const t = new LiveTranscript();
+    expect(t.isThinkingExpanded).toBe(false);
+    t.toggleThinking();
+    expect(t.isThinkingExpanded).toBe(true);
+    t.toggleThinking();
+    expect(t.isThinkingExpanded).toBe(false);
+  });
+
+  it('【修前红】applyPacedStreamingUpdate：thinkingSettled 按已放行面控制冻结面、thinkingSettledAt 取上游钟戳（义务 #4）、无槽自动开槽（R134）', () => {
+    const slotOf = (tr: LiveTranscript): Extract<TranscriptBlock, { kind: 'streaming' }> => {
+      const last = tr.snapshot.at(-1);
+      if (last === undefined || last.kind !== 'streaming') throw new Error('expected streaming slot');
+      return last;
+    };
+    let clock = 1000;
+    const t = new LiveTranscript({ now: () => clock });
+    // 未显式 message_start —— R134 自动开槽
+    t.applyPacedStreamingUpdate({
+      text: '',
+      thinking: '思1\n思2\n',
+      thinkingSettled: false,
+      thinkingStartAt: 100,
+      thinkingSettledAt: 250, // 上游虽已切正文，但放行面未到
+    });
+    expect(t.isSlotOpen).toBe(true);
+    expect(t.slotSettleFlipped).toBe(false);
+    expect(slotOf(t).thinkingSettled).toBe(false);
+    expect(stableSlotLineCount(slotOf(t), 60, false)).toBe(0); // 冻结面前缀连续律：未 settled 恒 0
+
+    // 墙钟已过 5000 ms，放行面推进到正文，settled 翻真，但定稿钟戳须取上游 250（非当前钟 5000）
+    clock = 5000;
+    t.applyPacedStreamingUpdate({
+      text: '正文第一行\n',
+      thinking: '思1\n思2\n',
+      thinkingSettled: true,
+      thinkingStartAt: 100,
+      thinkingSettledAt: 250,
+    });
+    expect(t.slotSettleFlipped).toBe(true);
+    expect(slotOf(t).thinkingSettled).toBe(true);
+    expect(slotOf(t).thinkingStartAt).toBe(100);
+    expect(slotOf(t).thinkingSettledAt).toBe(250);
+    expect(stableSlotLineCount(slotOf(t), 60, false)).toBeGreaterThan(0);
+
+    // message_end 摘槽：定稿 thinking 块时长取上游钟差 250 - 100 = 150 ms（不含放行延迟）
+    apply(t, { type: 'message_end', message: assistantMsg('正文第一行\n', [], '思1\n思2\n') });
+    const thinkingBlock = t.snapshot.find((b) => b.kind === 'thinking');
+    expect(thinkingBlock?.kind === 'thinking' ? thinkingBlock.durationMs : null).toBe(150);
+  });
+
+  it('【冷读 r1 回归锁】交错思考 K2→T2 单次合并排空（thinkingSettled 维持 true）：thinkingSettledAt 须更新至最新上游时刻', () => {
+    const slotOf = (tr: LiveTranscript): Extract<TranscriptBlock, { kind: 'streaming' }> => {
+      const last = tr.snapshot.at(-1);
+      if (last === undefined || last.kind !== 'streaming') throw new Error('expected streaming slot');
+      return last;
+    };
+    let clock = 100;
+    const t = new LiveTranscript({ now: () => clock });
+    // K1(t=100) → T1(t=200) 落屏，slot.thinkingSettled 翻 true、settledAt = 200
+    clock = 200;
+    t.applyPacedStreamingUpdate({
+      text: '首段正文\n',
+      thinking: '一阶段思考',
+      thinkingSettled: true,
+      thinkingStartAt: 100,
+      thinkingSettledAt: 200,
+    });
+    expect(slotOf(t).thinkingSettled).toBe(true);
+    expect(slotOf(t).thinkingSettledAt).toBe(200);
+
+    // 上游陆续完成 K2(t=300) → T2(t=500)，一次 flushAll 合并放行：thinkingSettled 仍为 true，但上游钟戳推进至 500
+    clock = 520;
+    t.applyPacedStreamingUpdate({
+      text: '首段正文\n二段正文\n',
+      thinking: '一阶段思考\n\n二阶段思考',
+      thinkingSettled: true,
+      thinkingStartAt: 100,
+      thinkingSettledAt: 500,
+    });
+    expect(slotOf(t).thinkingSettled).toBe(true);
+    expect(slotOf(t).thinkingSettledAt).toBe(500);
+
+    // 定稿时长须计入二阶段思考：500 - 100 = 400 ms（非陈值 100 ms）
+    apply(t, { type: 'message_end', message: assistantMsg('首段正文\n二段正文\n', [], '一阶段思考\n\n二阶段思考') });
+    const thinkingBlock = t.snapshot.find((b) => b.kind === 'thinking');
+    expect(thinkingBlock?.kind === 'thinking' ? thinkingBlock.durationMs : null).toBe(400);
+  });
+});

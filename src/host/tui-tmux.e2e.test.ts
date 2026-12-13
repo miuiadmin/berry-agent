@@ -68,7 +68,7 @@
  * 本件属**新验收面**：首跑绿 = 锁在；首跑红 = 抓到真缺陷（停手报告不擅修）。
  */
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1321,6 +1321,288 @@ describe('TUI 真环境验收（tmux 内层 e2e——07 §4.1 v1 验证面矩阵
       expect(await readExitCode(session)).toBe('0');
     },
     90_000,
+  );
+});
+
+/* ==================================================================================================
+ * 流式节拍律批①——隔离 tmux 真终端合成思考回放锁（07 §4.1 L220 ⑧ 验收口径；落码义务 #14）。
+ * 与 tui-entry.pty.test.ts（python3 pty 字节帧回放）互补，构成「真 PTY 与隔离 tmux 两套既有范式」
+ * 双闭环：tmux 自持终端模拟器网格模型，capture-pane -p / -S - 逐帧观测纯散文思考期几何恒定、
+ * 零详情残行、零滚动缓冲增量与粗体标题思考期活头合规。零网络零真凭证（faux 内置假渠道）。
+ * ================================================================================================== */
+
+const TMUX_PACING_PROSE =
+  '先看配置文件与迁移脚本的整体结构，再核对数据库连接串的取值来源。接着逐项检查回滚预案是否齐备，监控告警的阈值与通知渠道是否匹配当前环境。';
+const TMUX_PACING_HEADS = ['分析需求', '核对配置', '输出结论'] as const;
+const TMUX_PACING_TITLED = [
+  '先整体浏览材料。',
+  ...TMUX_PACING_HEADS.flatMap((head, i) => [`**${head}**`, `第 ${i + 1} 节详细说明继续展开用于驱动流式输出。`]),
+].join('\n');
+
+function tmuxPacingEntryScript(): string {
+  const usage = '{ input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 }';
+  return [
+    `const root = process.argv[2];`,
+    `const { runTuiEntry } = await import(root + '/src/host/tui-entry.ts');`,
+    `const { attachRuntime } = await import(root + '/src/host/main.ts');`,
+    `const { fauxProvider } = await import(root + '/src/llm/index.ts');`,
+    `const faux = fauxProvider({`,
+    `  provider: 'faux-tmux-pacing',`,
+    `  models: [{ id: 'm1', reasoning: true }],`,
+    `  tokensPerSecond: 6,`,
+    `  tokenSize: { min: 1, max: 1 },`,
+    `});`,
+    `const usage = ${usage};`,
+    `faux.setResponses([`,
+    `  () => ({ role: 'assistant', content: [{ type: 'thinking', thinking: ${JSON.stringify(TMUX_PACING_PROSE)} }, { type: 'text', text: '#T01# 第一轮回答完毕。' }], usage, stopReason: 'stop', timestamp: 1 }),`,
+    `  () => ({ role: 'assistant', content: [{ type: 'thinking', thinking: ${JSON.stringify(TMUX_PACING_TITLED)} }, { type: 'text', text: '#T02# 第二轮回答完毕。' }], usage, stopReason: 'stop', timestamp: 1 }),`,
+    `]);`,
+    `const code = await runTuiEntry({`,
+    `  flags: { noPlugins: false, debug: false },`,
+    `  version: 'e2e-tmux-pacing',`,
+    `  providers: [faux.provider],`,
+    `  model: 'faux-tmux-pacing/m1',`,
+    `  onRuntime: attachRuntime,`,
+    `});`,
+    `process.exit(code);`,
+  ].join('\n');
+}
+
+/** tmux 视口快照解析：提取任务行位 / 活头 / 折叠标签行位（与 pty 锁同口径） */
+function parseTmuxThinkingView(lines: readonly string[]): {
+  readonly taskIndex: number;
+  readonly head: string;
+  readonly labelIndex: number;
+  readonly hasDetailGhost: boolean;
+} {
+  const taskIndex = lines.findIndex(
+    (line) =>
+      /^[•◦] (思考中|生成中|正在对话中|重试中|正在压缩上下文)/.test(line) ||
+      /^[•◦] .*\(\d+s · 按 ESC 取消对话\)$/.test(line),
+  );
+  const taskRow = taskIndex >= 0 ? (lines[taskIndex] ?? '') : '';
+  return {
+    taskIndex,
+    head: taskIndex >= 0 ? (taskRow.slice(2).split(/ · 本轮| \(\d/)[0] ?? '') : '',
+    labelIndex: lines.findIndex((line) => line.startsWith('思考中')),
+    hasDetailGhost: lines.some((line) => line.includes('  └ ')),
+  };
+}
+
+describe('流式节拍律批①——隔离 tmux 合成思考回放（07 §4.1 L220 ⑧；义务 #14）', () => {
+  it.skipIf(!hasUsableTmux())(
+    '【修前红】隔离 tmux 内层：纯散文思考期任务行恒「思考中」、行位恒定、无详情残行、零滚动增长；粗体标题期活头合法；/exit 干净退 0',
+    async () => {
+      const name = `${SOCK}-pacing${++sessionCounter}`;
+      const dataDir = makeTmpDir('tui-tmux-pacing-data-');
+      const wsDir = makeTmpDir('tui-tmux-pacing-ws-');
+      const metaDir = makeTmpDir('tui-tmux-pacing-meta-');
+      const scriptDir = makeTmpDir('tui-tmux-pacing-script-');
+      const exitFile = join(metaDir, 'exit-code');
+      const scriptPath = join(scriptDir, 'tmux-pacing-entry.mts');
+      writeFileSync(scriptPath, tmuxPacingEntryScript());
+      const command =
+        `cd '${wsDir}' && env -u COLORTERM -u BERRY_AGENT_DB_PATH -u BERRY_AGENT_MODEL ` +
+        `BERRY_AGENT_DATA_DIR='${dataDir}' BERRY_AGENT_LOG_LEVEL=silent BERRY_AGENT_SKIP_UPDATE_CHECK=1 ` +
+        `FAUX_TMUX_PACING_API_KEY='e2e-ready' TERM=xterm-256color ` +
+        `'${process.execPath}' --import '${TSX_LOADER}' '${scriptPath}' '${REPO_ROOT}'; ` +
+        `printf %s "$?" > '${exitFile}'`;
+      const created = tmux(['new-session', '-d', '-x', String(GEOM_W), '-y', String(GEOM_H), '-s', name, command]);
+      expect(created.status, `tmux new-session（pacing）失败：${created.stderr ?? ''}`).toBe(0);
+      if (serverPid === undefined) serverPid = captureServerPid(name);
+      liveSessions.push(name);
+      try {
+        await waitForStartup(name);
+        // 第一轮（纯散文思考）：轮询 capture-pane 观测思考相位几何稳定与零详情残行
+        sendLiteral(name, '第一问');
+        sendKey(name, 'Enter');
+        const proseSnaps: Array<{
+          readonly taskIndex: number;
+          readonly head: string;
+          readonly labelIndex: number;
+          readonly histNonEmpty: number;
+        }> = [];
+        const t1Deadline = Date.now() + 60_000;
+        for (;;) {
+          const view = captureLines(name);
+          const parsed = parseTmuxThinkingView(view);
+          expect(parsed.hasDetailGhost, '纯散文思考期不得出现详情残行').toBe(false);
+          if (view.some((line) => line.includes('#T01#'))) break;
+          if (parsed.taskIndex >= 0 && parsed.labelIndex >= 0) {
+            const histNonEmpty = captureWithHistory(name)
+              .split('\n')
+              .filter((line) => line.trim() !== '').length;
+            proseSnaps.push({
+              taskIndex: parsed.taskIndex,
+              head: parsed.head,
+              labelIndex: parsed.labelIndex,
+              histNonEmpty,
+            });
+          }
+          if (Date.now() > t1Deadline) {
+            throw new Error(`第一轮回答 60s 未落屏——当前屏：\n${view.join('\n')}`);
+          }
+          await sleep(120);
+        }
+        expect(proseSnaps.length, '纯散文思考期应采到 ≥ 3 帧可见思考态').toBeGreaterThanOrEqual(3);
+        for (const [i, snap] of proseSnaps.entries()) {
+          expect(snap.head, `纯散文帧 ${i} 活头应恒为「思考中」`).toBe('思考中');
+        }
+        expect(new Set(proseSnaps.map((s) => s.taskIndex)).size, '纯散文思考期任务行位逐帧恒定').toBe(1);
+        expect(new Set(proseSnaps.map((s) => s.labelIndex)).size, '纯散文思考期标签行位逐帧恒定').toBe(1);
+        expect(new Set(proseSnaps.map((s) => s.histNonEmpty)).size, '纯散文思考期零滚动增长').toBe(1);
+
+        // 等待第一轮收口（任务行离场）后再发第二轮
+        await waitForScreen('第一轮任务行离场', STEP_TIMEOUT_MS, name, (lines) => {
+          return lines.some((l) => l.includes('#T01#')) && parseTmuxThinkingView(lines).taskIndex === -1;
+        });
+
+        // 第二轮（粗体标题思考）：活头仅取兜底词或合法标题集，无详情残行
+        sendLiteral(name, '第二问');
+        sendKey(name, 'Enter');
+        const allowedHeads = new Set<string>(['思考中', ...TMUX_PACING_HEADS]);
+        const seenHeads = new Set<string>();
+        const t2Deadline = Date.now() + 60_000;
+        for (;;) {
+          const view = captureLines(name);
+          const parsed = parseTmuxThinkingView(view);
+          expect(parsed.hasDetailGhost, '粗体标题思考期不得出现详情残行').toBe(false);
+          if (view.some((line) => line.includes('#T02#'))) break;
+          if (parsed.taskIndex >= 0 && parsed.head !== '生成中' && parsed.head !== '正在对话中') {
+            expect(allowedHeads.has(parsed.head), `标题期活头须在允许集内，实际 |${parsed.head}|`).toBe(true);
+            seenHeads.add(parsed.head);
+          }
+          if (Date.now() > t2Deadline) {
+            throw new Error(`第二轮回答 60s 未落屏——当前屏：\n${view.join('\n')}`);
+          }
+          await sleep(120);
+        }
+        await waitForScreen('第二轮任务行离场', STEP_TIMEOUT_MS, name, (lines) => {
+          return lines.some((l) => l.includes('#T02#')) && parseTmuxThinkingView(lines).taskIndex === -1;
+        });
+        expect(
+          [...seenHeads].some((h) => h !== '思考中'),
+          `粗体标题期应观测到至少一个标题头：${[...seenHeads]}`,
+        ).toBe(true);
+        const finalHist = captureWithHistory(name).split('\n');
+        expect(finalHist.filter((l) => l.includes('#T01#'))).toHaveLength(1);
+        expect(finalHist.filter((l) => l.includes('#T02#'))).toHaveLength(1);
+
+        // /exit 干净退出
+        sendLiteral(name, '/exit');
+        sendKey(name, 'Enter');
+        await waitForSessionGone(name);
+        expect(await readExitCode({ name, dataDir, wsDir, exitFile })).toBe('0');
+      } finally {
+        for (const dir of [dataDir, wsDir, metaDir, scriptDir]) {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }
+    },
+    180_000,
+  );
+});
+
+/* ==================================================================================================
+ * 流式节拍律批②——隔离 tmux 轨道 B 高速正文与交错思考实拍锁（07 §4.1 L220 ②③④⑦⑧；义务 #14）。
+ * ================================================================================================== */
+
+const TMUX_TRACK_B_LINES = Array.from(
+  { length: 20 },
+  (_, i) => `#TB${String(i + 1).padStart(2, '0')}# 高速正文第 ${i + 1} 行`,
+);
+
+function tmuxTrackBEntryScript(): string {
+  const usage = '{ input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 }';
+  const fastText = `${TMUX_TRACK_B_LINES.join('\n')}\n`;
+  return [
+    `const root = process.argv[2];`,
+    `const { runTuiEntry } = await import(root + '/src/host/tui-entry.ts');`,
+    `const { attachRuntime } = await import(root + '/src/host/main.ts');`,
+    `const { fauxProvider } = await import(root + '/src/llm/index.ts');`,
+    `const faux = fauxProvider({`,
+    `  provider: 'faux-tmux-trackb',`,
+    `  models: [{ id: 'm1', reasoning: true }],`,
+    `  tokensPerSecond: 300,`,
+    `  tokenSize: { min: 1, max: 1 },`,
+    `});`,
+    `const usage = ${usage};`,
+    `faux.setResponses([`,
+    `  () => ({ role: 'assistant', content: [{ type: 'text', text: ${JSON.stringify(fastText)} }], usage, stopReason: 'stop', timestamp: 1 }),`,
+    `  () => ({ role: 'assistant', content: [`,
+    `    { type: 'thinking', thinking: '**第一阶段思考**\\n梳理边界条件。' },`,
+    `    { type: 'text', text: '#TI01# 首段正文输出完毕。\\n' },`,
+    `    { type: 'thinking', thinking: '**第二阶段复核**\\n核对最终结论。' },`,
+    `    { type: 'text', text: '#TI02# 二段正文输出完毕。\\n' },`,
+    `  ], usage, stopReason: 'stop', timestamp: 2 }),`,
+    `]);`,
+    `const code = await runTuiEntry({`,
+    `  flags: { noPlugins: false, debug: false },`,
+    `  version: 'e2e-tmux-trackb',`,
+    `  providers: [faux.provider],`,
+    `  model: 'faux-tmux-trackb/m1',`,
+    `  onRuntime: attachRuntime,`,
+    `});`,
+    `process.exit(code);`,
+  ].join('\n');
+}
+
+describe('流式节拍律批②——隔离 tmux 轨道 B 高速正文与交错思考实拍（07 §4.1 L220 ②③④⑦⑧；义务 #14）', () => {
+  it.skipIf(!hasUsableTmux())(
+    '隔离 tmux 内层：高速 20 行正文短收尾零丢行零重影；交错思考无详情残行；/exit 干净退 0',
+    async () => {
+      const name = `${SOCK}-trackb${++sessionCounter}`;
+      const dataDir = makeTmpDir('tui-tmux-trackb-data-');
+      const wsDir = makeTmpDir('tui-tmux-trackb-ws-');
+      const metaDir = makeTmpDir('tui-tmux-trackb-meta-');
+      const scriptDir = makeTmpDir('tui-tmux-trackb-script-');
+      const exitFile = join(metaDir, 'exit-code');
+      const scriptPath = join(scriptDir, 'tmux-trackb-entry.mts');
+      writeFileSync(scriptPath, tmuxTrackBEntryScript());
+      const command =
+        `cd '${wsDir}' && env -u COLORTERM -u BERRY_AGENT_DB_PATH -u BERRY_AGENT_MODEL ` +
+        `BERRY_AGENT_DATA_DIR='${dataDir}' BERRY_AGENT_LOG_LEVEL=silent BERRY_AGENT_SKIP_UPDATE_CHECK=1 ` +
+        `FAUX_TMUX_TRACKB_API_KEY='e2e-ready' TERM=xterm-256color ` +
+        `'${process.execPath}' --import '${TSX_LOADER}' '${scriptPath}' '${REPO_ROOT}'; ` +
+        `printf %s "$?" > '${exitFile}'`;
+      const created = tmux(['new-session', '-d', '-x', String(GEOM_W), '-y', String(GEOM_H), '-s', name, command]);
+      expect(created.status, `tmux new-session（trackb）失败：${created.stderr ?? ''}`).toBe(0);
+      if (serverPid === undefined) serverPid = captureServerPid(name);
+      liveSessions.push(name);
+      try {
+        await waitForStartup(name);
+        sendLiteral(name, '高速二十行');
+        sendKey(name, 'Enter');
+        await waitForScreen('高速 20 行终行落屏且任务行离场', STEP_TIMEOUT_MS, name, (lines) => {
+          return lines.some((l) => l.includes('#TB20#')) && parseTmuxThinkingView(lines).taskIndex === -1;
+        });
+
+        sendLiteral(name, '交错思考测试');
+        sendKey(name, 'Enter');
+        await waitForScreen('交错思考终行落屏且任务行离场', STEP_TIMEOUT_MS, name, (lines) => {
+          expect(parseTmuxThinkingView(lines).hasDetailGhost, '交错思考期不得出现详情残行').toBe(false);
+          return lines.some((l) => l.includes('#TI02#')) && parseTmuxThinkingView(lines).taskIndex === -1;
+        });
+
+        const hist = captureWithHistory(name);
+        for (let i = 1; i <= 20; i++) {
+          const tag = `#TB${String(i).padStart(2, '0')}#`;
+          expect(hist.split(tag).length - 1, `tmux 全缓冲 ${tag} 须恰出现 1 份`).toBe(1);
+        }
+        expect(hist.split('#TI01#').length - 1).toBe(1);
+        expect(hist.split('#TI02#').length - 1).toBe(1);
+
+        sendLiteral(name, '/exit');
+        sendKey(name, 'Enter');
+        await waitForSessionGone(name);
+        expect(await readExitCode({ name, dataDir, wsDir, exitFile })).toBe('0');
+      } finally {
+        for (const dir of [dataDir, wsDir, metaDir, scriptDir]) {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }
+    },
+    180_000,
   );
 });
 

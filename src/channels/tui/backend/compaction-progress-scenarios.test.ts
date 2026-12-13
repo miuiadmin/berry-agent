@@ -1524,3 +1524,111 @@ describe('上下文压缩进度呈现律 v16 (f)：手动旗', () => {
     backend.stop();
   });
 });
+
+describe('流式节拍律批②（07 篇 L272 ② & L220 ④）：R80 单调锁压缩复原统一判据与短收尾并发压缩不死锁', () => {
+  it('【修前红】有锁分支（2→0）：压缩在场期正文落屏置 R80 单调锁 → 交错重入思考 → 压缩收态复原为隐藏', () => {
+    const { backend, clock, pump } = makeRig();
+    emit(backend, { type: 'agent_start' });
+    emit(backend, { type: 'message_start', role: 'assistant' });
+    enterCompacting(backend, 0);
+    // 压缩守恒闸在场期：先落正文（置位 slotStreamTailHiddenLocked），再交错重入思考（lastTailKind = 'thinking'）
+    emit(backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: { role: 'assistant', content: [{ type: 'text', text: '正文' }], timestamp: 1 } as never,
+    });
+    pump();
+    emit(backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: '正文' },
+          { type: 'thinking', thinking: '交错思考' },
+        ],
+        timestamp: 2,
+      } as never,
+    });
+    pump();
+    // 压缩收态：统一判据（槽开 ∧ 文本有行 ∧ (单调锁 ∨ 尾非思考)）→ 有锁为真 → 复原隐藏（2→0）
+    emit(backend, bar('done', 0));
+    clock.advance(COMPACTION_SETTLE_MAX_MS);
+    pump();
+    const taskLine = (
+      backend as unknown as { taskLine: { readonly isStreamTailHidden: boolean; measure(w: number): number } }
+    ).taskLine;
+    expect(taskLine.isStreamTailHidden).toBe(true);
+    expect(taskLine.measure(80)).toBe(0);
+    backend.stop();
+  });
+
+  it('无锁分支（2→1，维持 ⑩(k) 思考尾子例）：onRepaint 重置单调锁后 R134 首条整包 [text, thinking] 压缩收态不隐藏', () => {
+    const { backend, clock, pump } = makeRig();
+    emit(backend, { type: 'agent_start' });
+    backend.onRepaint(S, [], null); // 复位单调锁 + 无槽
+    enterCompacting(backend, 0);
+    // R134 首条整包同时含 text 与后继 thinking（未先落纯正文尾 → 无单调锁且 tailKind === 'thinking'）
+    emit(backend, {
+      type: 'message_update',
+      role: 'assistant',
+      partial: {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: '已有正文' },
+          { type: 'thinking', thinking: '尾部思考' },
+        ],
+        timestamp: 2,
+      } as never,
+    });
+    pump();
+    emit(backend, bar('done', 0));
+    clock.advance(COMPACTION_SETTLE_MAX_MS);
+    pump();
+    const taskLine = (
+      backend as unknown as { taskLine: { readonly isStreamTailHidden: boolean; measure(w: number): number } }
+    ).taskLine;
+    expect(taskLine.isStreamTailHidden).toBe(false);
+    expect(taskLine.measure(80)).toBe(1);
+    backend.stop();
+  });
+
+  it('【修前红】短收尾窗内并发压缩收态置闲不死锁：tick() 门控解耦照常排空并落位 ✓ 用量', () => {
+    const { io, backend, clock, pump } = makeRig();
+    emit(backend, { type: 'agent_start' });
+    emit(backend, { type: 'message_start', role: 'assistant' });
+    const ten = Array.from({ length: 10 }, (_, i) => `压行${i + 1}\n`).join('');
+    const finalMsg = {
+      role: 'assistant',
+      content: [{ type: 'text', text: ten }],
+      usage: {
+        input: 5,
+        output: 15,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 20,
+        cost: { input: 0, output: 0, total: 0 },
+      },
+      stopReason: 'stop',
+      timestamp: 2,
+    } as never;
+    emit(backend, { type: 'message_update', role: 'assistant', partial: finalMsg });
+    enterCompacting(backend, 0);
+    emit(backend, { type: 'message_end', message: finalMsg });
+    emit(backend, { type: 'turn_end', turn: 1, stopReason: 'stop' });
+    emit(backend, { type: 'agent_end', status: 'completed', durationMs: 300 });
+    // 并发压缩在短收尾窗内收态：inFlight 已归 0 → settleCompactionPresentation 将 taskLine 置闲（isBusy === false）
+    emit(backend, bar('done', 0));
+    clock.advance(10);
+    pump();
+    // 推进时钟：tick() 因门控解耦仍继续排空短收尾直至终拍完成，绝不挂死
+    clock.advance(COMPACTION_SETTLE_MAX_MS + 300);
+    pump();
+    const all = stripAnsi(io.bytes);
+    expect(all).toContain('压行10');
+    expect(all).toContain('✓ 用量');
+    const taskLine = (backend as unknown as { taskLine: { readonly taskState: string } }).taskLine;
+    expect(taskLine.taskState).toBe('idle');
+    backend.stop();
+  });
+});

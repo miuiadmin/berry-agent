@@ -166,7 +166,6 @@ export class InlineDriver implements ScreenDriver {
 
     this.screen = new MainScreen(io, {
       fixedHeight: this.lastFixedHeight,
-      streamReleasePacing: options.streamReleasePacing ?? false,
     });
 
     // AltScreenPrimary 适配器：桥接 AltScreenHost 1049 往返与本驱动 suspend/resume
@@ -229,11 +228,6 @@ export class InlineDriver implements ScreenDriver {
   /** 上帧流式槽写出字节数（透传自 MainScreen——字节帽降档判据） */
   get lastFrameBytes(): number {
     return this.screen.lastSlotFrameBytes;
-  }
-
-  /** 溢出释放积压在场观测位（透传自 MainScreen——tick 续释排空判据） */
-  get releaseBacklogActive(): boolean {
-    return this.screen.releaseBacklogActive;
   }
 
   /** 启动主屏：raw 先于探测模式串 + 硬退钩武装 + 输入订阅与放流 + 清屏滚动区 */

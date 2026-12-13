@@ -41,6 +41,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { shouldProbeAppleTerminalOverSsh } from '../channels/index.js';
+import { stringWidth } from '../channels/engine/index.js';
+import { Terminal } from '@xterm/headless';
 
 /* ---------------- pty 基建（engine-restore.pty.test.ts 同族——零新增 npm 依赖） ---------------- */
 
@@ -1674,4 +1676,421 @@ describe('pty 中继清场（测试基建——属主看守、先请后强清树
       expect(strippedKeys.has(key), `触发门复用器判据键 ${key} 未进起跑 env 剥键表`).toBe(true);
     }
   });
+});
+
+/* ==================================================================================================
+ * 流式节拍律批①——真 PTY 合成思考回放锁（07 §4.1 L220 ⑧ 验收口径；落码义务 #14）。
+ * 真链路：python3 pty 中继 → `node --import tsx` 起生成入口脚本 → `runTuiEntry` 真身 + 产线装配
+ * （`attachRuntime`）+ faux 模型渠道（内置假渠道——按 tokenSize / tokensPerSecond 逐 delta 推
+ * thinking / text 增量，经真 agent 环流出 `message_update`）→ 真 TUI 后端 + 真定时器（fps 帽 60、
+ * tick 32ms）。两档速度各起一进程：高速（约 2 ms 一 delta）与慢速（约 200 ms 一 delta）。
+ * 判据法 = pty 全量字节流按 DEC 2026 同步帧边界切帧 → 逐帧喂 @xterm/headless → 逐帧屏面几何：
+ * - 纯散文思考期（第一轮）：任务行恒「思考中」、「本轮 N」读数在场时括号段起点列随读数位宽
+ *   同步（列位 − 读数宽逐帧恒定——位宽带切换不横跳）、标签行位 / 任务行位逐帧恒定、缓冲零增长
+ *   （零滚动）、无详情残行；高速档可见变更帧稀疏（轨道 A 驻留窗——同窗内零写出）；
+ * - 粗体标题思考期（第二轮）：活头只取标题集内值、按到达序上屏、首个标题上屏后不回「思考中」；
+ *   慢速档每个标题驻留 ≥ 300 ms（相邻标题到达间隔 ≥ 400 ms——屏面可见全部标题）；
+ * - 终态：两轮回答各恰一行、任务行离场、干净退 0。
+ * 零网络零真凭证（faux 渠道 key 由 env fixture 供血——R91 腿同律）。
+ * ================================================================================================== */
+
+/** 合成思考语料（本件自造——不含标记形 `#X#`）：纯散文段与粗体标题流 */
+const PACING_PROSE_PARAGRAPH =
+  '先看配置文件与迁移脚本的整体结构，再核对数据库连接串的取值来源。接着逐项检查回滚预案是否齐备，监控告警的阈值与通知渠道是否匹配当前环境。';
+/**
+ * 高速档纯散文语料：同段 ×30（约 2000 字 → 约 500 delta × 2 ms ≈ 1 s——跨三个以上驻留窗，可见变更帧 ≥ 4；
+ * 本轮读数跨 1K / 2K 位宽带——括号段列位断言扣读数宽）
+ */
+const PACING_PROSE_LONG = Array.from({ length: 30 }, (_, i) => `第 ${i + 1} 段：${PACING_PROSE_PARAGRAPH}`).join(
+  '\n\n',
+);
+/** 慢速档纯散文语料（约 60 字 → 约 15 delta × 200 ms = 3 s） */
+const PACING_PROSE_SHORT = `先看配置文件与迁移脚本的整体结构，再核对数据库连接串的取值来源。`;
+const PACING_HEADS = ['分析需求', '核对配置', '整理方案', '输出结论', '复核边界', '收尾归档'];
+const PACING_TITLED = [
+  '先整体浏览一遍材料，再分节展开。',
+  ...PACING_HEADS.flatMap((head, i) => [`**${head}**`, `第 ${i + 1} 节的说明文字继续展开，用于驱动流式呈现。`]),
+].join('\n');
+
+/**
+ * 生成入口脚本：runTuiEntry 真身 + faux 渠道（tokenSize 恒 1 → 每 delta 4 字符；tokensPerSecond 经
+ * env 注入——500 ≈ 2 ms 一 delta〔纯散文取长语料〕、5 = 200 ms 一 delta〔取短语料〕）；两轮响应 =
+ * 纯散文思考 + 粗体标题流。
+ */
+function pacingEntryScript(): string {
+  const usage = '{ input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 }';
+  return [
+    `const root = process.argv[2];`,
+    `const { runTuiEntry } = await import(root + '/src/host/tui-entry.ts');`,
+    `const { attachRuntime } = await import(root + '/src/host/main.ts');`,
+    `const { fauxProvider } = await import(root + '/src/llm/index.ts');`,
+    `const tps = Number(process.env.PACING_TPS ?? '500');`,
+    `const faux = fauxProvider({`,
+    `  provider: 'faux-pacing',`,
+    `  models: [{ id: 'm1', reasoning: true }],`,
+    `  tokensPerSecond: tps,`,
+    `  tokenSize: { min: 1, max: 1 },`,
+    `});`,
+    `const prose = tps >= 100 ? ${JSON.stringify(PACING_PROSE_LONG)} : ${JSON.stringify(PACING_PROSE_SHORT)};`,
+    `const titled = ${JSON.stringify(PACING_TITLED)};`,
+    `const usage = ${usage};`,
+    `faux.setResponses([`,
+    `  () => ({ role: 'assistant', content: [{ type: 'thinking', thinking: prose }, { type: 'text', text: '#E01# 第一轮回答完毕。' }], usage, stopReason: 'stop', timestamp: 1 }),`,
+    `  () => ({ role: 'assistant', content: [{ type: 'thinking', thinking: titled }, { type: 'text', text: '#E02# 第二轮回答完毕。' }], usage, stopReason: 'stop', timestamp: 1 }),`,
+    `]);`,
+    `const code = await runTuiEntry({`,
+    `  flags: { noPlugins: false, debug: false },`,
+    `  version: 'e2e-pacing',`,
+    `  providers: [faux.provider],`,
+    `  model: 'faux-pacing/m1',`,
+    `  onRuntime: attachRuntime,`,
+    `});`,
+    `process.exit(code);`,
+  ].join('\n');
+}
+
+/** pty 帧切片的字节流（DEC 2026 同步帧边界——帧首 `\x1b[?2026h`） */
+function ptyFrames(output: string): string[] {
+  return output
+    .split('\x1b[?2026h')
+    .slice(1)
+    .map((body) => `\x1b[?2026h${body}`);
+}
+
+/** 屏面快照（视口 = 缓冲末 rows 行；80×24——pty 未设 winsize 时 TUI 回落几何） */
+interface PacingSnap {
+  readonly view: readonly string[];
+  readonly bufferLength: number;
+  /**
+   * 任务行位（活动指示 + 态词或粗体活头起头、括号段携取消提示收尾——转录区 `• ` 正文行无括号段，不入账；
+   * 粗体活头期行形 `• 分析需求 · 本轮 N (…)` 不以态词起头，须并认括号段形）
+   */
+  readonly taskIndex: number;
+  readonly head: string;
+  readonly paren: number;
+  /** `本轮 N` 读数段显示宽（缺席 0——起跑空值帧） */
+  readonly turnWidth: number;
+  /** `思考中` 起头的折叠标签行位（缺席 -1） */
+  readonly labelIndex: number;
+}
+
+function snapOf(term: Terminal): PacingSnap {
+  const active = term.buffer.active;
+  const rows = term.rows;
+  const view = Array.from(
+    { length: rows },
+    (_, y) => (active.getLine(active.length - rows + y) ?? undefined)?.translateToString(true) ?? '',
+  );
+  const taskIndex = view.findIndex(
+    (line) =>
+      /^[•◦] (思考中|生成中|正在对话中|重试中|正在压缩上下文)/.test(line) ||
+      /^[•◦] .*\(\d+s · 按 ESC 取消对话\)$/.test(line),
+  );
+  const taskRow = taskIndex >= 0 ? (view[taskIndex] ?? '') : '';
+  const turn = / · (本轮\s+\S+)/.exec(taskRow)?.[1] ?? '';
+  return {
+    view,
+    bufferLength: active.length,
+    taskIndex,
+    head: taskIndex >= 0 ? (taskRow.slice(2).split(/ · 本轮| \(\d/)[0] ?? '') : '',
+    paren: taskRow.indexOf('('),
+    turnWidth: turn === '' ? 0 : stringWidth(turn),
+    labelIndex: view.findIndex((line) => line.startsWith('思考中')),
+  };
+}
+
+/** 逐帧回放：返回每帧后的屏面快照序列（帧字节全部入网格后才取快照——xterm 写回调） */
+async function replayFrames(frames: readonly string[]): Promise<PacingSnap[]> {
+  const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true, scrollback: 5000 });
+  const snaps: PacingSnap[] = [];
+  for (const frame of frames) {
+    await new Promise<void>((resolve) => term.write(frame, resolve));
+    snaps.push(snapOf(term));
+  }
+  return snaps;
+}
+
+describe('流式节拍律批①——真 PTY 合成思考回放（07 §4.1 L220 ⑧；义务 #14）', () => {
+  /** 起一进程跑完两轮回放，返回 pty 全量字节 */
+  async function runReplay(tps: number): Promise<string> {
+    const dataDir = makeTmpDir('tui-pty-pacing-data-');
+    const wsDir = makeTmpDir('tui-pty-pacing-ws-');
+    const scriptDir = makeTmpDir('tui-pty-pacing-script-');
+    const entryPath = join(scriptDir, 'pacing-entry.mts');
+    writeFileSync(entryPath, pacingEntryScript());
+    const hostEnv = isolatedHostEnv();
+    const lock = startPtyRelay(scriptDir, [process.execPath, '--import', TSX_LOADER, entryPath, REPO_ROOT], {
+      env: {
+        ...hostEnv,
+        BERRY_AGENT_DATA_DIR: dataDir,
+        BERRY_AGENT_DB_PATH: '',
+        BERRY_AGENT_LOG_LEVEL: 'silent',
+        BERRY_AGENT_SKIP_UPDATE_CHECK: '1',
+        FAUX_PACING_API_KEY: 'e2e-ready',
+        PACING_TPS: String(tps),
+        TERM: 'xterm-256color',
+      },
+      cwd: wsDir,
+    });
+    const getOut = lock.output;
+    await waitFor('TUI 起屏（OSC title 首写）', 60_000, () => count(getOut(), '\x1b]0;') >= 1, getOut);
+    await sleep(800); // 起屏编舞落定
+    lock.send('第一问\r');
+    await waitFor('第一轮回答落屏', 90_000, () => getOut().includes('#E01#'), getOut);
+    await sleep(1200); // 标签窗冲出与收尾帧落定
+    lock.send('第二问\r');
+    await waitFor('第二轮回答落屏', 90_000, () => getOut().includes('#E02#'), getOut);
+    await sleep(1200);
+    lock.send('\x04'); // ctrl+d 闲态退出
+    const code = await exitWithTimeout(lock.exited, 30_000, getOut);
+    expect(code).toBe(0); // 干净退场
+    return getOut();
+  }
+
+  /** 两轮思考期的逐帧几何断言（phase 判据 = 屏面内容） */
+  async function expectStableThinking(
+    output: string,
+    label: string,
+    minHeadsShown: number,
+    minTitledFrames: number,
+  ): Promise<void> {
+    const frames = ptyFrames(output);
+    expect(frames.length).toBeGreaterThan(10); // 夹具自证：帧流在场
+    const snaps = await replayFrames(frames);
+    const has = (snap: PacingSnap, marker: string): boolean => snap.view.some((line) => line.includes(marker));
+    // 第一轮（纯散文）：标签行在场 ∧ 本轮读数在场 ∧ 第一轮回答未落屏
+    const prose = snaps.filter((snap) => snap.labelIndex >= 0 && snap.turnWidth > 0 && !has(snap, '#E01#'));
+    expect(prose.length, `${label}: 纯散文思考期可见变更帧数`).toBeGreaterThanOrEqual(3);
+    for (const [i, snap] of prose.entries()) {
+      expect(snap.taskIndex, `${label}: 纯散文帧 ${i} 任务行在场`).toBeGreaterThanOrEqual(0);
+      expect(snap.head, `${label}: 纯散文帧 ${i} 活头`).toBe('思考中');
+      expect(snap.paren, `${label}: 纯散文帧 ${i} 括号段在场`).toBeGreaterThan(0);
+      expect(
+        snap.view.some((line) => line.includes('  └ ')),
+        `${label}: 纯散文帧 ${i} 无详情残行`,
+      ).toBe(false);
+    }
+    // 括号段起点列随「本轮 N」读数位宽同步（位宽带切换 <1K → K 档只随读数宽平移——列位 − 读数宽恒定）
+    expect(
+      new Set(prose.map((snap) => snap.paren - snap.turnWidth)).size,
+      `${label}: 括号段起点列（扣读数宽）逐帧恒定`,
+    ).toBe(1);
+    expect(new Set(prose.map((snap) => snap.labelIndex)).size, `${label}: 标签行位逐帧恒定`).toBe(1);
+    expect(new Set(prose.map((snap) => snap.taskIndex)).size, `${label}: 任务行位逐帧恒定`).toBe(1);
+    expect(new Set(prose.map((snap) => snap.bufferLength)).size, `${label}: 缓冲零增长（思考期零滚动）`).toBe(1);
+    // 第二轮（粗体标题流）：第二问在屏 ∧ 任务行在场 ∧ 第二轮回答未落屏
+    // 第二轮（粗体标题流）：自「第二问在屏 ∧ 任务行在场」的首帧起，至正文腿起流（活头转「生成中」
+    // 或回答标记落屏）的首帧止——帧序状态机切分（两档速度下正文腿长短不一）
+    const titled: PacingSnap[] = [];
+    let inTurn2 = false;
+    for (const snap of snaps) {
+      if (!inTurn2) {
+        if (has(snap, '第二问') && snap.taskIndex >= 0) inTurn2 = true;
+        else continue;
+      }
+      // 离开思考期：活头转「生成中」、正文尾首拍落屏触发 R80 隐藏（taskIndex === -1）或回答标记落屏
+      if (snap.taskIndex === -1 || snap.head === '生成中' || has(snap, '#E02#')) break;
+      titled.push(snap);
+    }
+    expect(titled.length, `${label}: 标题思考期帧数`).toBeGreaterThanOrEqual(minTitledFrames); // 夹具自证
+    const shown: string[] = [];
+    for (const [i, snap] of titled.entries()) {
+      expect(
+        ['思考中', ...PACING_HEADS],
+        `${label}: 标题帧 ${i} 活头取值（|${snap.head}| 行 |${snap.view[snap.taskIndex] ?? ''}|）`,
+      ).toContain(snap.head);
+      expect(
+        snap.view.some((line) => line.includes('  └ ')),
+        `${label}: 标题帧 ${i} 无详情残行`,
+      ).toBe(false);
+      if (shown.at(-1) !== snap.head) shown.push(snap.head);
+    }
+    expect(shown[0]).toBe('思考中'); // 新消息起跑兜底词
+    for (let i = 1; i < shown.length; i++) {
+      expect(shown[i], `${label}: 首个标题上屏后不回「思考中」`).not.toBe('思考中');
+    }
+    // 按到达序上屏（覆盖采样不丢最新头——中间头可被窗满冲出跳过，但不倒序、不重复）
+    const headsShown = shown.filter((head) => head !== '思考中');
+    const order = headsShown.map((head) => PACING_HEADS.indexOf(head));
+    expect(order, `${label}: 标题到达序`).toEqual([...order].sort((a, b) => a - b));
+    expect(new Set(order).size, `${label}: 同一标题不重复上屏`).toBe(order.length);
+    expect(headsShown.length, `${label}: 上屏标题数（活头序列 ${JSON.stringify(shown)}）`).toBeGreaterThanOrEqual(
+      minHeadsShown,
+    );
+    // 终态：两轮回答各恰一行、任务行离场
+    const last = snaps.at(-1)!;
+    expect(last.taskIndex).toBe(-1);
+    expect(last.view.filter((line) => line.includes('#E01#'))).toHaveLength(1);
+    expect(last.view.filter((line) => line.includes('#E02#'))).toHaveLength(1);
+  }
+
+  it.skipIf(!hasPtyRelay())(
+    '高速流（约 2 ms 一 delta）：纯散文思考期任务行恒「思考中」、括号列位 / 标签行位恒定、零滚动、同窗内零写出；粗体标题按到达序上屏；干净退 0',
+    async () => {
+      const output = await runReplay(500);
+      // 高速档整轮流式仅约 0.1 s——标题期可见变更帧少（领沿 + 窗满冲出）
+      await expectStableThinking(output, '高速', 1, 2);
+    },
+    240_000,
+  );
+
+  it.skipIf(!hasPtyRelay())(
+    '慢速流（约 200 ms 一 delta）：同律逐帧几何稳定；标题间隔 ≥ 400 ms > 驻留窗——全部标题依次上屏（零滞后卡旧值）；干净退 0',
+    async () => {
+      const output = await runReplay(5);
+      await expectStableThinking(output, '慢速', PACING_HEADS.length, 10);
+    },
+    240_000,
+  );
+});
+
+/* ==================================================================================================
+ * 流式节拍律批②——真 PTY 轨道 B 高速正文与交错思考回放锁（07 §4.1 L220 ②③④⑦⑧；义务 #14）。
+ * 覆盖：高速 24 行正文逐拍推进不整屏瞬跳、message_end 短收尾零丢行零重影、交错思考回合
+ * （K1 → T1 → K2 → T2）触发 R80 隐藏单调锁后任务行零复现、ctrl+d 干净退 0。
+ * ================================================================================================== */
+
+const TRACK_B_LINES = Array.from(
+  { length: 24 },
+  (_, i) => `#B${String(i + 1).padStart(2, '0')}# 高速正文第 ${i + 1} 行`,
+);
+
+function trackBEntryScript(): string {
+  const usage = '{ input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 }';
+  const fastText = `${TRACK_B_LINES.join('\n')}\n`;
+  // 12 段各异长思考（约 720 字，500 tok/s 下持续约 1.4 s，稳跨多个 300 ms 折叠标签采样窗），
+  // 确保 #I01# 与 #I02# 之间在轨道 A+C 零变更零写出节制下仍稳定产生多帧交错思考更新（CI 共享机零竞窗）
+  const interleaveThinking2 = Array.from(
+    { length: 12 },
+    (_, idx) =>
+      `**二阶段复核（第 ${idx + 1} 节）**\n持续核对交错思考窗口第 ${idx + 1} 步的任务行单调隐藏与滚动区几何一致性，验证跨越多个 300 ms 驻留窗时任务行绝不复现。`,
+  ).join('\n');
+  return [
+    `const root = process.argv[2];`,
+    `const { runTuiEntry } = await import(root + '/src/host/tui-entry.ts');`,
+    `const { attachRuntime } = await import(root + '/src/host/main.ts');`,
+    `const { fauxProvider } = await import(root + '/src/llm/index.ts');`,
+    `const faux = fauxProvider({`,
+    `  provider: 'faux-trackb',`,
+    `  models: [{ id: 'm1', reasoning: true }],`,
+    `  tokensPerSecond: 500,`,
+    `  tokenSize: { min: 1, max: 1 },`,
+    `});`,
+    `const usage = ${usage};`,
+    `faux.setResponses([`,
+    `  () => ({ role: 'assistant', content: [{ type: 'text', text: ${JSON.stringify(fastText)} }], usage, stopReason: 'stop', timestamp: 1 }),`,
+    `  () => ({ role: 'assistant', content: [`,
+    `    { type: 'thinking', thinking: '**一阶段分析**\\n准备输出第一段正文。' },`,
+    `    { type: 'text', text: '#I01# 首段正文输出完毕。\\n' },`,
+    `    { type: 'thinking', thinking: ${JSON.stringify(interleaveThinking2)} },`,
+    `    { type: 'text', text: '#I02# 最终结论输出完毕。\\n' },`,
+    `  ], usage, stopReason: 'stop', timestamp: 2 }),`,
+    `]);`,
+    `const code = await runTuiEntry({`,
+    `  flags: { noPlugins: false, debug: false },`,
+    `  version: 'e2e-trackb',`,
+    `  providers: [faux.provider],`,
+    `  model: 'faux-trackb/m1',`,
+    `  onRuntime: attachRuntime,`,
+    `});`,
+    `process.exit(code);`,
+  ].join('\n');
+}
+
+describe('流式节拍律批②——真 PTY 轨道 B 高速正文与交错思考回放（07 §4.1 L220 ②③④⑦⑧；义务 #14）', () => {
+  it.skipIf(!hasPtyRelay())(
+    '真 PTY：高速 24 行正文逐拍推进且短收尾零丢行零重影；交错思考期 R80 隐藏后任务行不复现；干净退 0',
+    async () => {
+      const dataDir = makeTmpDir('tui-pty-trackb-data-');
+      const wsDir = makeTmpDir('tui-pty-trackb-ws-');
+      const scriptDir = makeTmpDir('tui-pty-trackb-script-');
+      const entryPath = join(scriptDir, 'trackb-entry.mts');
+      writeFileSync(entryPath, trackBEntryScript());
+      const hostEnv = isolatedHostEnv();
+      const lock = startPtyRelay(scriptDir, [process.execPath, '--import', TSX_LOADER, entryPath, REPO_ROOT], {
+        env: {
+          ...hostEnv,
+          BERRY_AGENT_DATA_DIR: dataDir,
+          BERRY_AGENT_DB_PATH: '',
+          BERRY_AGENT_LOG_LEVEL: 'silent',
+          BERRY_AGENT_SKIP_UPDATE_CHECK: '1',
+          FAUX_TRACKB_API_KEY: 'e2e-ready',
+          TERM: 'xterm-256color',
+        },
+        cwd: wsDir,
+      });
+      const getOut = lock.output;
+      await waitFor('TUI 起屏（OSC title 首写）', 60_000, () => count(getOut(), '\x1b]0;') >= 1, getOut);
+      await sleep(800);
+      lock.send('第一问高速正文\r');
+      await waitFor('第一轮 24 行高速正文终行落屏', 90_000, () => getOut().includes('#B24#'), getOut);
+      await sleep(1000);
+      lock.send('第二问交错思考\r');
+      await waitFor('第二轮交错思考终行落屏', 90_000, () => getOut().includes('#I02#'), getOut);
+      await sleep(1000);
+      lock.send('\x04');
+      const code = await exitWithTimeout(lock.exited, 30_000, getOut);
+      expect(code).toBe(0);
+
+      // 逐帧回放到 xterm 校验两轮
+      const frames = ptyFrames(getOut());
+      expect(frames.length).toBeGreaterThan(8);
+      const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true, scrollback: 5000 });
+      const seenPerFrame: number[] = [];
+      let sawI01 = false;
+      let sawI02 = false;
+      let interleaveFrames = 0;
+      let taskReappearedDuringInterleave = false;
+      for (const frame of frames) {
+        await new Promise<void>((resolve) => term.write(frame, resolve));
+        const active = term.buffer.active;
+        const allLines = Array.from(
+          { length: active.length },
+          (_, y) => active.getLine(y)?.translateToString(true) ?? '',
+        );
+        const joined = allLines.join('\n');
+        const seenB = TRACK_B_LINES.filter((_, idx) =>
+          joined.includes(`#B${String(idx + 1).padStart(2, '0')}#`),
+        ).length;
+        seenPerFrame.push(seenB);
+
+        const snap = snapOf(term);
+        if (!sawI01 && joined.includes('#I01#') && snap.taskIndex === -1) {
+          sawI01 = true;
+        } else if (sawI01 && !sawI02) {
+          if (joined.includes('#I02#')) {
+            sawI02 = true;
+          } else {
+            interleaveFrames += 1;
+            if (snap.taskIndex >= 0) {
+              taskReappearedDuringInterleave = true;
+            }
+          }
+        }
+      }
+
+      // 终态全缓冲：24 条高速正文与 2 条交错正文各恰 1 份，零丢行零重影
+      const finalActive = term.buffer.active;
+      const finalAll = Array.from(
+        { length: finalActive.length },
+        (_, y) => finalActive.getLine(y)?.translateToString(true) ?? '',
+      );
+      const finalJoined = finalAll.join('\n');
+      for (let i = 1; i <= 24; i++) {
+        const tag = `#B${String(i).padStart(2, '0')}#`;
+        expect(finalJoined.split(tag).length - 1, `终态 ${tag} 须恰出现 1 份`).toBe(1);
+      }
+      expect(finalJoined.split('#I01#').length - 1).toBe(1);
+      expect(finalJoined.split('#I02#').length - 1).toBe(1);
+      // 渐进性：出现至少 1 个中间态（非单帧 0→24 整屏瞬跳）
+      const nonZeroDistinct = new Set(seenPerFrame.filter((n) => n > 0 && n < 24));
+      expect(nonZeroDistinct.size, '高速 24 行正文应逐拍渐进显现而非单帧 0→24 瞬跳').toBeGreaterThanOrEqual(1);
+      // R80 隐藏态槽内单调锁：防空转假绿——须真实观测到 #I01# 隐藏帧、交错思考窗 ≥ 1 帧与 #I02# 结束帧
+      expect(sawI01, '#I01# 落屏后应观测到 R80 任务行隐藏').toBe(true);
+      expect(sawI02, '应观测到 #I02# 落屏结束交错思考窗').toBe(true);
+      expect(interleaveFrames, '交错思考窗（#I01# 至 #I02# 之间）须至少观测到 1 帧').toBeGreaterThanOrEqual(1);
+      expect(taskReappearedDuringInterleave, '交错思考期任务行不应复现（R80 槽内单调锁）').toBe(false);
+    },
+    240_000,
+  );
 });

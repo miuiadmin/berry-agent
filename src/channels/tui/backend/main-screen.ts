@@ -48,12 +48,11 @@
  * 轮件 A——「不稳定尾自身超视口时接受滚动」句退役）：渲染帽 + 写出起点
  * 截断双控——不稳内容流式期零滚动写入 scrollback（多份列宽残卷病灶根除）、
  * 帽外顶行暂不可见（mutable tail 语义）；溢出期稳定前缀冻结升格 + **分离
- * 双渲染**（43 轮件 B）：冻结带帽无穷（窗头 = frozen 构造保证——42 轮单
- * 调用帽在不稳尾 > 窗容的混合溢出形回抬错位洞根杀）+ 释放账节律（Smooth
- * 匀速 2 行/帧 + 深度/龄双门一跳式追平——溢出滚动节奏化，亚百毫秒平滑
- * 非 42 轮帧批量跳；pacing 关/时基缺席档退化全量形）+ 尾窗带底 W 行自带
- * 回抬（writeFrom 截断退役）；message_end 定稿整段升格 durable 全量直写
- * 照旧（B 段 skip 族不动）。
+ * 双渲染**（43 轮件 B 保留双渲染拓扑）：冻结带帽无穷（窗头 = frozen 构造保证——
+ * 42 轮单调用帽在不稳尾 > 窗容的混合溢出形回抬错位洞根杀）+ 尾窗带底 W 行自带
+ * 回抬（writeFrom 截断退役）；流式节拍律批②起上游 StreamPacer 单源控拍，下游
+ * 释放节律已退役，对上游已放行且稳定行直接全量冻结；message_end 定稿整段升格
+ * durable 全量直写照旧（B 段 skip 族不动）。
  */
 import { CellGrid, type TerminalIO } from '../../engine/index.js';
 import {
@@ -82,18 +81,39 @@ import {
   type TranscriptBlock,
 } from './transcript.js';
 
+/**
+ * C 段缓存快照（轨道 C——零变更零写出）：上一帧槽尾段写出时的行集与落位几何。
+ */
+interface SlotTailCache {
+  /** 槽代次（epoch 判据——代次变即不命中） */
+  readonly epoch: number;
+  readonly columns: number;
+  readonly rows: number;
+  /** 固定区高（区底随高变——尾窗容量变） */
+  readonly fixedHeight: number;
+  /** 尾段首行落笔位（durable 末——位变即屏面尾段不在原行） */
+  readonly durableEndRow: number;
+  /** 已冻结行数（尾窗取源窗起点） */
+  readonly frozenLines: number;
+  /** 槽头垫（R-1 首块豁免位——行集首行是否素空行） */
+  readonly leadingGap: boolean;
+  /** 上一帧写出的尾段行集（逐行全等判据——按内容比较，不按块对象引用） */
+  readonly tailLines: readonly string[];
+}
+
+/** 尾段逐行全等（轨道 C 命中判据） */
+function sameLines(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 /** 主屏选项 */
 export interface MainScreenOptions {
   /** 固定区高（行——输入框 + 状态行；随内容折行动态变化经 setFixed 更新） */
   readonly fixedHeight: number;
-  /**
-   * 溢出释放节律门（挖掘 43 轮件 B）：true = 溢出期稳定前缀按释放额度匀速
-   * 冻结（Smooth 2 行/帧 + 深度/龄双门一跳式追平）；缺省 false 零回退——
-   * 节拍短路恒全量（= 42 轮全量冻结形）。分离双渲染（正确性修复）不受本门
-   * 辖、恒开。装配位 = scheduleFn 注入 && 动画开（同步直出/关动画档零节拍
-   * ——内容可见性不依赖动画开关）。
-   */
-  readonly streamReleasePacing?: boolean;
 }
 
 /** `setFixed` 固定区几何选项 */
@@ -191,20 +211,6 @@ export class MainScreen {
   private replayingRing = false;
   /** 在场槽代次（null = 无槽——epoch 判据） */
   private slotEpoch: number | null = null;
-  /**
-   * 释放额度（挖掘 43 轮件 B）：溢出期稳定行已获冻结许可的行数（frozen ≤
-   * released ≤ stableNow 不变量——冻结只经释放许可）。**−1 哨兵 = 未开账**
-   *（epoch 变更 / repaint·resize 权威重建 / 槽收口三处置——C 段 stableNow
-   * 求值后消费位开账即全量：重建后零重放动画、有机新槽起点 0-2 行全量无害，
-   * 两形合一无须分叉标志）。
-   */
-  private releasedSlotLines = -1;
-  /** 释放积压起点时戳（null = 无积压——CatchUp 龄门判据 + 时戳步单源：归零清戳、null 门重戳，陈戳不可能残留） */
-  private releaseBacklogSince: number | null = null;
-  /** 释放积压在场（帧末快照——backend tick 排空腿只读观测面；present C 段更新） */
-  releaseBacklogActive = false;
-  /** 溢出释放节律门（构造期定值——见 MainScreenOptions 头注） */
-  private readonly streamReleasePacing: boolean;
   /** 本帧槽写出字节数（冻结 + 换装两段合计——字节帽判据观测面） */
   private slotFrameBytes = 0;
   /** 固定区网格（装配画好交入——null = 固定区未装配只归位光标） */
@@ -224,11 +230,19 @@ export class MainScreen {
   private guideSig = '';
   /** 空态引导已直写列宽（resize 后同签名仍失效重画的判据） */
   private guideColumns = -1;
+  /**
+   * C 段缓存（轨道 C——零变更零写出；流式节拍律批① L220 ⑤）：同槽代次且命中条件全真时跳过
+   * gotoRow 与 C/D 段重写、照常 redrawFixed（由 commitFrame 五元短路自然零字节——不发
+   * `?2026h/?25l` 同步帧包装）。null = 未建 / 已清——清空点全覆盖：start / repaint /
+   * handleResize / retakeGeometry 几何变支 / resume / withFrame 异常丢弃脏缓冲（以上经
+   * invalidateCursorState 一点清）、setFixed 固定区高变、appendTransient 写出（满屏触滚擦除
+   * C 段尾行而 durableEndRow 维持之形）、槽关闭、新槽代次、发生冻结、冻结让位。
+   */
+  private slotTailCache: SlotTailCache | null = null;
 
   constructor(io: TerminalIO, options: MainScreenOptions) {
     this.io = io;
     this.fixedHeight = options.fixedHeight;
-    this.streamReleasePacing = options.streamReleasePacing ?? false;
     const size = io.size();
     this.columns = size.columns;
     this.rows = size.rows;
@@ -312,6 +326,7 @@ export class MainScreen {
   invalidateCursorState(): void {
     this.cursorVisible = null;
     this.cursorCol = -1;
+    this.slotTailCache = null; // 轨道 C：跨帧 C 段缓存随光标三态同点清（屏面真值不可信——下帧必重写）
   }
 
   /**
@@ -362,18 +377,16 @@ export class MainScreen {
    * @param blocks 当前行集（帽内最近段——trim 可卸前缀）
    * @param blocksOffset 行集首块的历史裁块累计（绝对位对账输入——装配层取
    *   transcript.trimmedBlockCount；缺席 0 = 无裁块旧形）
-   * @param opts.now 节拍时基（挖掘 43 轮件 B——backend flush 注入 this.now()；
-   *   缺席 = 同步直出档时基失效 → 节拍恒全量追平（现行为回退形），时戳步
-   *   跳过防 +Infinity 入戳账）
+   * @param _opts 保留兼容位（流式节拍律批②起上游 StreamPacer 单源控拍，下游不再消费节拍时基）
    */
-  present(blocks: readonly TranscriptBlock[], blocksOffset = 0, opts?: { now?: number }): void {
+  present(blocks: readonly TranscriptBlock[], blocksOffset = 0, _opts?: { now?: number }): void {
     this.withFrame(() => {
-      this.presentInFrame(blocks, blocksOffset, opts);
+      this.presentInFrame(blocks, blocksOffset);
     });
   }
 
   /** present 帧内主体（由 withFrame 护航保证单次原子落盘） */
-  private presentInFrame(blocks: readonly TranscriptBlock[], blocksOffset = 0, opts?: { now?: number }): void {
+  private presentInFrame(blocks: readonly TranscriptBlock[], blocksOffset = 0): void {
     this.slotFrameBytes = 0;
     // 末块为 streaming 时即流式槽（const 绑定经 kind 判别收窄）
     const last = blocks.length > 0 ? blocks[blocks.length - 1]! : null;
@@ -406,16 +419,19 @@ export class MainScreen {
       return;
     }
 
-    // 光标归 durable 末（B/C 共同起点——无新增块时 C 段也从这里起笔）
-    this.gotoRow(this.durableEndRow);
+    // 轨道 C（流式节拍律批①——L220 ⑤ 零变更零写出）：gotoRow 延后——「有无新 durable」前移到
+    // 任何写出之前判定；B 段无写出时不在帧首发 CUU（无新 durable ∧ C 段缓存命中的帧整帧零字节
+    // ——照常 redrawFixed，由 commitFrame 五元短路自然零写出）
+    const newAbsolute = blocksOffset + durableCount;
+    const hasNewDurable = newAbsolute > this.writtenAbsolute;
 
     // B. 追加块直写（每行 CR 起笔 + LF 推进，区底触滚交 scrollback）。槽关帧
     //    （message_end 定稿换装）首块行集与冻结行同源同宽——跳过已冻结行数
     //    （定稿不重写冻结行：append-only 物理律；冻结超额的回缩残行留
     //    scrollback，v1 边界头注）。对账走绝对位（blocksOffset + 块下标——
     //    trim 裁前缀后相对块数失真，见 writtenAbsolute 注）
-    const newAbsolute = blocksOffset + durableCount;
-    if (newAbsolute > this.writtenAbsolute) {
+    if (hasNewDurable) {
+      this.gotoRow(this.durableEndRow); // 光标归 durable 末（B/C 共同起点——追加帧从这里起笔）
       let skip = this.frozenSlotLines;
       const start = Math.max(0, this.writtenAbsolute - blocksOffset);
       // trimmed 垫行（41 轮件 I）：全量重建帧（自保留窗首块起写 = start 0）且
@@ -450,25 +466,25 @@ export class MainScreen {
     // message_start 新槽可同帧到达——B 段须先以旧槽冻结额跳过定稿块的已冻
     // 前缀，开新账（清零）才不致定稿块全量重写（冻结行重写 = scrollback
     // 内容双份，违反 append-only 物理律）
+    // （新槽代次——轨道 C 缓存判据之一：代次变即不命中）
+    const slotChanged = slot !== null && slot.epoch !== this.slotEpoch;
     if (slot === null) {
       // 槽不在场即冻结账收口（残值防御清——epoch 账只在槽在场期有意义）
       this.frozenSlotLines = 0;
       this.frozenHeights = [];
       this.slotEpoch = null;
-      this.releasedSlotLines = -1; // 释放账随槽收口置哨兵（下槽开账即全量）
-      this.releaseBacklogSince = null; // 收口戳同清（旧戳跨槽会误触发龄门 CatchUp）
-    } else if (slot.epoch !== this.slotEpoch) {
+      this.slotTailCache = null; // 槽关闭——C 段缓存清空
+    } else if (slotChanged) {
       // 槽代次变更 = 新槽开账：冻结行数清零（旧槽冻结行已交 scrollback 不回收）
       this.slotEpoch = slot.epoch;
       this.frozenSlotLines = 0;
       this.frozenHeights = [];
-      this.releasedSlotLines = -1; // 释放账新槽哨兵（开账即全量）
-      this.releaseBacklogSince = null; // 旧槽积压戳不跨槽
     }
 
     // C. 槽换装（光标已在槽尾段首 = durable 末；partial 是完整快照——逐行整写）
     let slotTotalPhysical = 0; // 槽总物理高（R32——余行清除上界账源）
     let tailOmittedLf = false; // 本帧 C 段末条尾窗行是否实际省略了尾随 LF（D 段条件化 clearStart 依据）
+    let tailCacheHit = false; // 轨道 C：本帧 C 段缓存命中（命中则 D 段余行清除同免——尾段未变无 stale 行）
     if (slot !== null) {
       // R-1 首槽豁免位（B 段首块判据同源）：槽即绝对首块（无 durable 前块且无
       // 裁块前缀）时无头垫——判据跨 epoch 稳定（durable 前块 append-only 不
@@ -483,7 +499,9 @@ export class MainScreen {
       // scrollback 物理不可回改，重写自视口顶起笔、新内容顺流出窗（scrollback
       // 留旧行副本是 append-only 物理律的接受代价，非账面失真）
       const stableNow = stableSlotLineCount(slot, this.columns, slotLeadingGap);
-      if (stableNow < this.frozenSlotLines) {
+      const gaveBack = stableNow < this.frozenSlotLines; // 冻结让位（轨道 C 缓存判据之一）
+      if (gaveBack) {
+        this.slotTailCache = null; // 让位行回换装重写域——C 段缓存清空
         // 让位行回抬量按其物理高（R32——冻结行可占多物理行；非越宽行高恒 1 与旧算全等）
         const giveBack = this.frozenHeights.slice(stableNow).reduce((sum, h) => sum + h, 0);
         this.durableEndRow = Math.max(0, this.durableEndRow - giveBack);
@@ -512,49 +530,16 @@ export class MainScreen {
       );
       slotTotalPhysical = frozenBand.totalPhysical;
       const regionBottom = this.regionBottom();
-      // 步② 节拍步（43 轮件 B——溢出期稳定行匀速释放 + burst 追赶）：capacity
-      // 取**冻结前值**（冻结写出触滚容量自衡）。四小步单源：
-      //   开账（哨兵 −1 消费位——repaint/resize 权威重建与新槽有机起点两形
-      //   合一：开账即全量，重建后零重放动画）→ 让位（released 随 stableNow
-      //   回缩同帧同量收缩——违 append-only 律防位）→ 节拍（非溢出 / 缺 now
-      //   时基 / pacing off 恒全量〔= 42 轮全量冻结退化形〕；溢出有积压走
-      //   CatchUp 判据 **OR**：深度 ≥8 行或积压龄 ≥120ms → 一跳式全量追平，
-      //   否则 Smooth +2 行/帧 ≈120 行/s @60fps 帽——codex Smooth 同量级；
-      //   常量件内单源可调）→ 时戳（积压归零任一路径〔Smooth 追平/CatchUp
-      //   跳后/让位〕清戳、null 门即重戳——陈戳不可能残留，Smooth 恒可再
-      //   入场；缺 now 跳过防 +Infinity 入戳账）。
       const capacity = regionBottom - this.durableEndRow + 1;
       // 溢出判据按物理行（R32）：未冻段物理高 = 槽总物理高 − Σ已冻行物理高
       const frozenPhysical = this.frozenHeights.reduce((sum, h) => sum + h, 0);
       const overflow = frozenBand.totalPhysical - frozenPhysical - capacity;
-      const now = opts?.now ?? Number.POSITIVE_INFINITY; // 缺席 = 同步直出档：时基失效恒 CatchUp
-      if (this.releasedSlotLines < 0) this.releasedSlotLines = stableNow; // 开账即全量
-      this.releasedSlotLines = Math.min(this.releasedSlotLines, stableNow); // 让位
-      if (overflow <= 0 || !this.streamReleasePacing) {
-        this.releasedSlotLines = stableNow; // 非溢出恒全量 / pacing off 退化（42 轮形）
-      } else {
-        const backlog = stableNow - this.releasedSlotLines;
-        if (backlog >= 8 || (this.releaseBacklogSince !== null && now - this.releaseBacklogSince >= 120)) {
-          this.releasedSlotLines = stableNow; // CatchUp 一跳式追平
-        } else {
-          this.releasedSlotLines = Math.min(stableNow, this.releasedSlotLines + 2); // Smooth 匀速
-        }
-      }
-      if (opts?.now !== undefined) {
-        if (this.releasedSlotLines >= stableNow)
-          this.releaseBacklogSince = null; // 归零清戳
-        else if (this.releaseBacklogSince === null) this.releaseBacklogSince = now; // null 门重戳
-      }
-      // 步③ 消费与写出：freezeNow 按释放额度（frozen ≤ released ≤ stableNow
-      // 不变量——冻结只经释放许可；pacing off/时基缺席档 released = stableNow
-      // 退化回 42 轮全量形）。冻结行直接消费步①行集 [0, freezeNow)——先有鸡
-      // 消解：total 先行、节拍后定帽、行集已在手。非溢出期照旧零冻结（尾段
-      // 纯视口内重写零涉）；稳定面含思考前缀行（批 10i——thinkingSettled 判据
-      // 下思考行全稳，stableSlotLineCount 单源；降档 doc = null 走 doc 面 0 +
-      // 思考行稳面）
-      const freezeNow =
-        overflow > 0 ? Math.max(0, Math.min(this.releasedSlotLines, stableNow) - this.frozenSlotLines) : 0;
+      // 步② 直冻（流式节拍律批②——07 §4.1 L212 ③ & L220 ③）：上游 StreamPacer 单源控拍，
+      // 下游第二套释放账整体退役，对上游已放行且稳定的行直接全量冻结；非溢出期照旧零冻结
+      // （尾段纯视口内重写零涉）。
+      const freezeNow = overflow > 0 ? Math.max(0, stableNow - this.frozenSlotLines) : 0;
       if (freezeNow > 0) {
+        this.slotTailCache = null; // 发生冻结——C 段缓存清空（帧末按新尾窗重建）
         this.gotoRow(this.durableEndRow);
         for (let i = 0; i < freezeNow; i++) {
           this.writeSlotLine(frozenBand.lines[i]!);
@@ -563,58 +548,81 @@ export class MainScreen {
         this.frozenSlotLines += freezeNow;
         this.durableEndRow = this.cursorRow;
       }
-      // 尾窗带（Phase 0 P0-D 翻档勘正）：tailCap 与 capacity 同尺 Math.max(1, regionBottom - durableEndRow + 1)，
-      // 末条物理行落抵 regionBottom 时免尾随 LF 不触滚不留恒空行，消灭 capacity/tailCap 差一跳行死区；
-      // Smooth 积压未清时自 frozenBand[freezeNow..] 按物理高 heights 顺向累加至 tailCap（首条保底），
-      // 消除倒取未来尾行跳前闪现与多物理行 URL 触滚双份重影；常规支保持单源尾窗逆向截尾。
-      this.gotoRow(this.durableEndRow);
+      // 尾窗带（Phase 0 P0-D）：tailCap 与 capacity 同尺 Math.max(1, regionBottom - durableEndRow + 1)，
+      // 末条物理行落抵 regionBottom 时免尾随 LF 不触滚不留恒空行；统一走单源尾窗渲染。
       const tailCap = Math.max(1, regionBottom - this.durableEndRow + 1);
-      let tailLines: readonly string[];
-      if (this.releasedSlotLines < stableNow) {
-        const picked: string[] = [];
-        let accPhysical = 0;
-        for (let i = freezeNow; i < frozenBand.lines.length; i++) {
-          const h = frozenBand.heights[i] ?? 1;
-          if (picked.length > 0 && accPhysical + h > tailCap) break;
-          picked.push(frozenBand.lines[i]!);
-          accPhysical += h;
+      const tail = renderSlotTailLines(slot, this.columns, this.frozenSlotLines, slotLeadingGap, tailCap);
+      const tailLines = tail.lines;
+      // 轨道 C（流式节拍律批①——L220 ⑤ 零变更零写出）：C 段缓存命中判定——同槽代次 ∧ 缓存已建 ∧
+      // 空态引导不在场 ∧ 无新 durable ∧ 无冻结让位 ∧ 无冻结 ∧ 列宽 / 行数 / 固定区高未变 ∧
+      // durableEndRow 未变 ∧ 头垫 / 冻结额未变（尾段落位行与取源窗的同位前提）∧ tailLines 逐行全等。
+      // 命中：跳过 gotoRow 与 C/D 段重写（屏面尾段即缓存快照——折叠思考稳态最典型零变更场景），
+      // 随后照常 redrawFixed——仅固定区差分空且光标五元全等时由 commitFrame 自然零字节返回。
+      // C 段纯计算（stableNow / 让位 / 冻结账 / 尾窗）已前移到任何写出之前——未命中才落笔。
+      const cache = this.slotTailCache;
+      const hit =
+        cache !== null &&
+        !slotChanged &&
+        cache.epoch === slot.epoch &&
+        this.guideRows === 0 &&
+        !hasNewDurable &&
+        !gaveBack &&
+        freezeNow === 0 &&
+        cache.columns === this.columns &&
+        cache.rows === this.rows &&
+        cache.fixedHeight === this.fixedHeight &&
+        cache.durableEndRow === this.durableEndRow &&
+        cache.frozenLines === this.frozenSlotLines &&
+        cache.leadingGap === slotLeadingGap &&
+        sameLines(cache.tailLines, tailLines);
+      tailCacheHit = hit;
+      if (!hit) {
+        this.gotoRow(this.durableEndRow); // 未命中——光标归 durable 末（槽尾段落笔位）
+        // 可变尾窗行标记 untracked：单行正文区原位重写不触发滚转（防每帧把陈尾窗行推入
+        // scrollback 的残卷形）、不记回填环（收层回填只重写已定稿行，尾窗由随后的 present 重画）
+        for (let i = 0; i < tailLines.length; i++) {
+          const isLast = i === tailLines.length - 1;
+          const omitted = this.writeSlotLine(
+            tailLines[i]!,
+            isLast ? { noTrailingLf: true, untracked: true } : { untracked: true },
+          );
+          if (isLast) tailOmittedLf = omitted;
         }
-        tailLines = picked;
-      } else {
-        const tail = renderSlotTailLines(slot, this.columns, this.frozenSlotLines, slotLeadingGap, tailCap);
-        tailLines = tail.lines;
+        this.slotTailCache = {
+          epoch: slot.epoch,
+          columns: this.columns,
+          rows: this.rows,
+          fixedHeight: this.fixedHeight,
+          durableEndRow: this.durableEndRow,
+          frozenLines: this.frozenSlotLines,
+          leadingGap: slotLeadingGap,
+          tailLines,
+        }; // 帧末写缓存（下一帧差分基准）
       }
-      // 可变尾窗行标记 untracked：单行正文区原位重写不触发滚转（防每帧把陈尾窗行推入
-      // scrollback 的残卷形）、不记回填环（收层回填只重写已定稿行，尾窗由随后的 present 重画）
-      for (let i = 0; i < tailLines.length; i++) {
-        const isLast = i === tailLines.length - 1;
-        const omitted = this.writeSlotLine(
-          tailLines[i]!,
-          isLast ? { noTrailingLf: true, untracked: true } : { untracked: true },
-        );
-        if (isLast) tailOmittedLf = omitted;
-      }
-      // 帧末快照（tick 排空腿观测面——backend 只读不重算）：溢出且未追平 = 积压在场
-      this.releaseBacklogActive = overflow > 0 && this.releasedSlotLines < stableNow;
     } else {
-      this.releaseBacklogActive = false; // 无槽帧积压观测面归零
+      // 无槽帧（槽关闭 / 稳态无槽）：光标归 durable 末——D 段余行清除自此起笔（gotoRow 延后的
+      // 落笔位补齐：有新 durable 时 B 段已归位，此处为 no-op）
+      this.gotoRow(this.durableEndRow);
     }
 
     // D. 余行清除（新槽末到上次槽末之间的 stale 行——EL 擦除禁空格填充）；
     // 上界 = 间隔行之上（间隔行不被内容写出恒素空——无需擦）。
     // Phase 0 cr1：条件化 clearStart——仅本帧 C 段末条尾窗实际省略尾随 LF 时起点后移 +1
     // （此时 cursorRow === regionBottom，跳过不误擦末行）；未省略 LF（回缩 / 槽收口 / 引导撤除）维持 cursorRow。
-    // 单行正文区 row 0 驻留已定稿行时跳过清除（durable 末无法再下移——驻留行待下一行
-    // 写入前经 scrollSingleRow 推入 scrollback，此处 EL 即抹掉尚未归档的正文行）
-    const clearStart = tailOmittedLf || this.row0Committed ? this.cursorRow + 1 : this.cursorRow;
-    const clearEnd = Math.min(this.regionBottom(), prevBottomRow);
-    for (let row = clearStart; row <= clearEnd; row++) {
-      const move = row > this.cursorRow ? cud(row === clearStart ? row - this.cursorRow : 1) : '';
-      this.emit(move + CR + EL_TO_EOL);
-      this.cursorCol = -1;
+    // 轨道 C：命中支跳过——尾段逐行全等即无 stale 行（槽行账 / 区底均未变）
+    if (!tailCacheHit) {
+      // 单行正文区 row 0 驻留已定稿行时跳过清除（durable 末无法再下移——驻留行待下一行
+      // 写入前经 scrollSingleRow 推入 scrollback，此处 EL 即抹掉尚未归档的正文行）
+      const clearStart = tailOmittedLf || this.row0Committed ? this.cursorRow + 1 : this.cursorRow;
+      const clearEnd = Math.min(this.regionBottom(), prevBottomRow);
+      for (let row = clearStart; row <= clearEnd; row++) {
+        const move = row > this.cursorRow ? cud(row === clearStart ? row - this.cursorRow : 1) : '';
+        this.emit(move + CR + EL_TO_EOL);
+        this.cursorCol = -1;
+      }
+      // 行账同步（R133 落码细则⑥ + Phase 0 cr1 守卫）：仅实际进入循环且下移过光标时回写 cursorRow
+      if (clearEnd >= clearStart && clearEnd > this.cursorRow) this.cursorRow = clearEnd;
     }
-    // 行账同步（R133 落码细则⑥ + Phase 0 cr1 守卫）：仅实际进入循环且下移过光标时回写 cursorRow
-    if (clearEnd >= clearStart && clearEnd > this.cursorRow) this.cursorRow = clearEnd;
 
     // E. 固定区差分重画 + 光标归位（呈现不变式）
     // E'. 空态引导呈现（07 §4.1 空转写态注 2026-10-05）：零块无槽态在 durable
@@ -687,6 +695,7 @@ export class MainScreen {
   appendTransient(lines: readonly string[]): void {
     if (lines.length === 0) return;
     this.withFrame(() => {
+      this.slotTailCache = null; // 轨道 C：瞬时行覆写 durable 末（满屏触滚时 durableEndRow 数值不变而 C 段尾行已被擦）
       this.gotoRow(this.durableEndRow);
       for (const line of lines) {
         this.writeLine(line);
@@ -801,6 +810,7 @@ export class MainScreen {
       this.row0Committed = enteringSingleRow ? committedBefore : stillSingleRow ? wasRow0Committed : false;
       this.applyScrollRegion();
       this.prevFixed = null; // 几何变化——差分基准失效全量重画
+      this.slotTailCache = null; // 轨道 C：固定区几何变化——区底迁移、尾窗容量变，C 段缓存失效
       // durable 末行收账：离开单行区且 row 0 原驻留已定稿行时，row 0 已占 1 行（下笔落 row 1）；
       // 其余按新区底钳入（下限 0——畸形几何账不为负）
       const baseDurable = !stillSingleRow && wasRow0Committed ? Math.max(this.durableEndRow, 1) : this.durableEndRow;
@@ -854,6 +864,7 @@ export class MainScreen {
    * （顶锚定；满屏呈稳态「区底留空」）。零 `ESC[2J`、零 `ESC[3J`、零触滚。
    */
   private refillTranscript(): void {
+    this.slotTailCache = null; // 轨道 C：回填重写正文区——C 段缓存失效
     const bottom = this.regionBottom();
     if (bottom < 0 || this.durableRing.length === 0 || this.durableRingColumns !== this.columns) return;
     const rows = bottom + 1;
@@ -925,8 +936,6 @@ export class MainScreen {
       this.frozenSlotLines = 0;
       this.frozenHeights = [];
       this.slotEpoch = null;
-      this.releasedSlotLines = -1; // 释放账随权威重建置哨兵（下帧开账即全量——零重放动画）
-      this.releaseBacklogSince = null; // 重建戳同清（旧戳会误触发龄门）
       this.durableEndRow = 0;
       this.guideRows = 0; // 空态引导账随清屏失效（emptyGuide 态位存续——present 按态重画）
       this.guideSig = '';

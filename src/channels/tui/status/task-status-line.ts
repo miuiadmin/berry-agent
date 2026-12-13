@@ -437,15 +437,17 @@ export class TaskStatusLine implements Renderable {
 
   /** 态② 思考中（注⑪⑦ 细分双态之一——message_start 起跑缺省 / thinking 尾块
    * 维持；assistant 流式窗口开，message_end 归态①）。活头重置（新段起步语义
-   * ——块界清头重建的组件半边，backend 下一条带可读行的 update 重提）；R80：纯思考期状态行
-   * 在场——enterThinking 连清隐藏位 */
-  enterThinking(): void {
+   * ——块界清头重建的组件半边，backend 下一条带可读行的 update 重提）；
+   * R80 隐藏态槽内单调锁（07 篇 L220 ⑦ & L272 ②）：可选 streamTailHidden 同
+   * enterGenerating 原子承接隐藏位——交错重入思考且单调锁已生效时传 true，严禁先清
+   * false 触 onChange 再由外层重设，确保同步直出模式零 0↔1 中间帧翻转；未传仍清 false。 */
+  enterThinking(streamTailHidden?: boolean): void {
     if (this.state === 'compacting') return; // R79 守恒律
     this.state = 'thinking';
     this.thinkingHeader = null;
     this.detailsText = null; // 详情行连清（态迁移连清律——思考相位本就不受理详情）
     this.retryReason = null;
-    this.streamTailHidden = false;
+    this.streamTailHidden = streamTailHidden ?? false;
     if (this.busySinceMs === null) this.busySinceMs = this.providers.now();
     this.onChange?.();
   }
