@@ -11,7 +11,10 @@
  */
 import type { CellBuffer, InputEvent, Region } from '../../engine/index.js';
 import type { ListSelectionView } from '../surface/list-selection-view.js';
-import type { OverlayContent, SurfaceView, ViewCompletion } from '../surface/types.js';
+import type { OverlayContent, SurfaceView, ViewCompletion, ViewFixedSlot } from '../surface/types.js';
+
+/** 贴底设置面板固定区槽位（五枚选择器 `fixedSlot()` 声明值——与 `FixedSegmentId` 同词） */
+export const SETTINGS_PANEL_SLOT = 'settings-panel' as const satisfies ViewFixedSlot;
 
 /** 滚轮单步行数（件族同值：ScrollView WHEEL_LINES = 3） */
 export const PICKER_WHEEL_LINES = 3;

@@ -12,7 +12,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
 import { CellGrid, stringWidth } from '../../engine/index.js';
-import { ModelPicker } from './model-picker.js';
+import { MODEL_ROWS_CAP_MAX, MODEL_ROWS_CAP_MIN, ModelPicker, modelPickerRowCap } from './model-picker.js';
 import type { ModelPickerOptions } from './model-picker.js';
 import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 
@@ -129,12 +129,35 @@ describe('ModelPicker 呈现（B8 迁建 ListSelectionView）', () => {
     expect(grid16.getCell(row16, 79)?.style?.inverse).toBe(true);
   });
 
-  it('窄窗（宽 24）HideWhenNarrow{24}：描述列隐藏、名称与头尾不越窗', () => {
-    const { picker } = makePicker();
-    const { lines } = dumpLines(picker, 24);
-    for (const line of lines) expect(stringWidth(line)).toBeLessThanOrEqual(24);
-    expect(lines.some((l) => l.includes('zai/glm-5'))).toBe(true);
-    expect(lines.some((l) => l.includes('128K 上下文'))).toBe(false);
+  it('窄窗（宽 56）SelectedBelowWhenNarrow{24}：所选模型描述落至页脚说明位并与 notice 并显、名称与头尾不越窗', () => {
+    const NOTICE = '仅显示已配置渠道的模型——/setup 添加渠道';
+    const { picker } = makePicker({
+      notice: NOTICE,
+      onSelectSession: () => {},
+      entries: [
+        {
+          spec: 'anthropic/claude-sonnet-4-6-very-long',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-6-very-long',
+          description: '1M 上下文 · 支持思考',
+        },
+        { spec: 'zai/glm-5', provider: 'zai', model: 'glm-5', description: '128K 上下文' },
+      ],
+      current: 'anthropic/claude-sonnet-4-6-very-long',
+    });
+    const { lines } = dumpLines(picker, 56);
+    for (const line of lines) expect(stringWidth(line)).toBeLessThanOrEqual(56);
+    expect(lines.some((l) => l.includes('anthropic/claude-sonnet-4-6-very-long'))).toBe(true);
+    // 描述列余宽 < 24：所选条目描述折至列表底部说明位，且位于视图 notice 之上、不覆盖 notice
+    const descIdx = lines.findIndex((l) => l.includes('1M 上下文 · 支持思考'));
+    const noticeIdx = lines.findIndex((l) => l.includes(NOTICE));
+    expect(descIdx).toBeGreaterThan(0);
+    expect(noticeIdx).toBeGreaterThan(descIdx);
+    // 56 列窄窗页脚优先级整段让位：保住 enter / esc / s 仅本会话
+    const footer = lines[lines.length - 1]!;
+    expect(footer).toContain('enter 选定（记为默认）');
+    expect(footer).toContain('esc 返回');
+    expect(footer).toContain('s 仅本会话');
   });
 });
 
@@ -354,5 +377,68 @@ describe('ModelPicker 8 行帽、指示位恒预留与 notice 迁页脚 note 位
     // notice 缺席时不占 note 行
     const { picker: plain } = makePicker();
     expect(plain.measure(90)).toBeLessThan(picker.measure(90));
+  });
+});
+
+describe('ModelPicker 贴底设置面板新契约（2026-12-13 设置选择器贴底化批）', () => {
+  const MANY_24 = Array.from({ length: 24 }, (_, i) => ({
+    spec: i < 12 ? `alpha/m-${i}` : `beta/n-${i - 12}`,
+    provider: i < 12 ? 'alpha' : 'beta',
+    model: i < 12 ? `m-${i}` : `n-${i - 12}`,
+    description: i < 12 ? '128K 上下文' : '256K 上下文 · 支持思考',
+  }));
+
+  it('fixedSlot() 声明 settings-panel；modelPickerRowCap = clamp(floor(rows × 0.4), 8, 16) 且 setViewportRows 动态重算', () => {
+    expect(MODEL_ROWS_CAP_MIN).toBe(8);
+    expect(MODEL_ROWS_CAP_MAX).toBe(16);
+    expect(modelPickerRowCap(16)).toBe(8);
+    expect(modelPickerRowCap(20)).toBe(8);
+    expect(modelPickerRowCap(24)).toBe(9);
+    expect(modelPickerRowCap(30)).toBe(12);
+    expect(modelPickerRowCap(40)).toBe(16);
+    expect(modelPickerRowCap(60)).toBe(16);
+    expect(modelPickerRowCap(0)).toBe(8);
+    expect(modelPickerRowCap(Number.NaN)).toBe(8);
+
+    const { picker } = makePicker({ entries: MANY_24, current: 'alpha/m-0', viewportRows: 30 });
+    expect(picker.presentation()).toBe('inline');
+    expect(picker.fixedSlot()).toBe('settings-panel');
+    // 30 行屏 → 行帽 12（含 1 个分组头 + 11 条模型）
+    const rows30 = dumpLines(picker, 80).lines.filter((l) => /── alpha ──|alpha\/m-\d+|beta\/n-\d+/.test(l));
+    expect(rows30).toHaveLength(12);
+    // 在场期 resize 至 45 行 → 行帽升至 16
+    picker.setViewportRows(45);
+    const rows45 = dumpLines(picker, 80).lines.filter((l) => /── |alpha\/m-\d+|beta\/n-\d+/.test(l));
+    expect(rows45).toHaveLength(16);
+    // 在场期 resize 回 20 行 → 行帽缩回 8
+    picker.setViewportRows(20);
+    const rows20 = dumpLines(picker, 80).lines.filter((l) => /── |alpha\/m-\d+|beta\/n-\d+/.test(l));
+    expect(rows20).toHaveLength(8);
+  });
+
+  it('超过 9 项整表去编号、不留编号槽宽且数字直达 1–9 关闭；≤ 9 项维持编号直达', () => {
+    const { picker, onSelect } = makePicker({ entries: MANY_24, current: 'alpha/m-0', viewportRows: 30 });
+    const { lines } = dumpLines(picker, 80);
+    expect(lines.some((l) => l === '  ── alpha ──')).toBe(true);
+    expect(lines.some((l) => l.startsWith('› alpha/m-0 (current)'))).toBe(true);
+    expect(lines.some((l) => /^\s*[› ]\s*\d+\./.test(l))).toBe(false);
+    // 数字直达关闭：按 2 不选定
+    picker.handleEvent(t('2'));
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(picker.completion()).toBe('active');
+  });
+
+  it('搜索激活时仅保留含命中条目的最近前序 provider 分组头，全表零命中不留分组头', () => {
+    const { picker } = makePicker({ entries: MANY_24, current: 'alpha/m-0', viewportRows: 30 });
+    picker.handleEvent(t('/'));
+    picker.handleEvent(t('beta'));
+    const hit = dumpLines(picker, 80).lines;
+    expect(hit.some((l) => l.includes('── beta ──'))).toBe(true);
+    expect(hit.some((l) => l.includes('── alpha ──'))).toBe(false);
+    expect(hit.some((l) => l.includes('beta/n-0'))).toBe(true);
+    picker.handleEvent(t('zzzz'));
+    const empty = dumpLines(picker, 80).lines;
+    expect(empty.some((l) => l.includes('──'))).toBe(false);
+    expect(empty.some((l) => l.includes('无匹配模型'))).toBe(true);
   });
 });

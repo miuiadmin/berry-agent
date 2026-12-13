@@ -461,6 +461,24 @@ describe('previewThemeOf / swatchOf / bandSwatchOf 纯函数色深同源锁（�
     expect(bandSwatchOf(explicit, '256')).toEqual({ bg: color256(16), fg: undefined });
     expect(bandSwatchOf(explicit, 'truecolor')).toEqual({ bg: colorRgbOf(1, 2, 3), fg: undefined });
   });
+
+  it('贴底设置面板新契约：fixedSlot="settings-panel"、窄窗 SelectedBelowWhenNarrow{24} 描述落底部说明位、窄窗页脚保住复制名与返回', () => {
+    const entries: ThemePickEntry[] = [
+      { name: 'very-long-custom-theme-name', detail: '长自定义主题说明文字', broken: false, isCustom: true },
+      { name: 'dark', detail: '内置暗色', broken: false, isCustom: false },
+    ];
+    const { picker } = makePicker({ entries, current: 'very-long-custom-theme-name', onCopy: vi.fn() });
+    expect(picker.presentation()).toBe('inline');
+    expect(picker.fixedSlot()).toBe('settings-panel');
+    // 56 列窄窗下描述余宽 < 24：所选条目描述落至底部说明位而不整列消失
+    const { lines } = dumpLines(picker, 56);
+    expect(lines.some((l) => l.includes('长自定义主题说明文字'))).toBe(true);
+    // 60 列窄窗（含 onCopy）：优先级整段让位保住 enter / 复制名 / esc
+    const footer60 = dumpLines(picker, 60).lines.at(-1) ?? '';
+    expect(footer60).toContain('enter 选定（立即生效并保存）');
+    expect(footer60).toContain('esc 返回');
+    expect(footer60).toContain('复制名');
+  });
 });
 
 describe('PickerOverlayHost 转发 setMaxHeight 与 completion（甲 N3）', () => {

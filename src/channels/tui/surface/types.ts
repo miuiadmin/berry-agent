@@ -126,6 +126,8 @@ export interface SurfaceView extends OverlayContent {
   fixedSlot?(): ViewFixedSlot;
   /** 可用高帽注入（取代旧 `ViewportCapAware`，供 `BottomArea` 与编排层统一按余量注入） */
   setMaxHeight?(maxHeight: number): void;
+  /** 终端总行数注入（可选——供 `/model` 等随终端高度动态计算可见行帽的视图在场期随 resize 重算） */
+  setViewportRows?(rows: number): void;
 }
 
 /**

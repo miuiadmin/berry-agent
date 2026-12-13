@@ -258,4 +258,24 @@ describe('TuiModePicker（屏幕模型 B10——/tui 选择器）', () => {
     expect(narrow.replace(/\s+/g, '')).toContain(NOTICE.replace(/\s+/g, ''));
     expect(withNotice.completion()).toBe('active');
   });
+
+  it('贴底设置面板新契约：fixedSlot="settings-panel"；窄窗 SelectedBelowWhenNarrow{24} 所选描述与脚注并显不覆盖', () => {
+    const picker = new TuiModePicker({ currentFullscreen: false, onSelect: () => {}, onExit: () => {} });
+    expect(picker.presentation()).toBe('inline');
+    expect(picker.fixedSlot()).toBe('settings-panel');
+    // 40 列窄窗下描述余宽 < 24：所选条目描述折至列表下方说明位，紧邻 TUI_MODE_FOOTER_NOTE 之上并显
+    const { lines } = dumpLines(picker, 40);
+    const joined = lines.join('\n');
+    const descIdx = lines.findIndex((l) => l.includes('终端原生复制'));
+    const noteIdx = lines.findIndex((l) => l.includes('重启后生效'));
+    expect(descIdx).toBeGreaterThan(0);
+    expect(noteIdx).toBeGreaterThan(descIdx);
+    expect(joined.replace(/\s+/g, '')).toContain('屏幕阅读器与终端原生查找用户的正式退路');
+    expect(joined).toContain(TUI_MODE_FOOTER_NOTE);
+    // 切换选中项到 fullscreen 后下方说明位随动
+    picker.handleEvent(k('down'));
+    const after = dumpLines(picker, 40).lines;
+    expect(after.some((l) => l.includes('在 berry 的全屏视图内滚动'))).toBe(true);
+    expect(after.some((l) => l.includes(TUI_MODE_FOOTER_NOTE))).toBe(true);
+  });
 });

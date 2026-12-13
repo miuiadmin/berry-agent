@@ -128,14 +128,18 @@ describe('ThinkingPicker 呈现（B8 迁建 ListSelectionView）', () => {
     expect(lines.some((l) => l.startsWith('› 1. off'))).toBe(true);
   });
 
-  it('窄屏 SelectedBelowWhenNarrow{24}：名称不截断、选中项描述落页脚 note 位且行宽不越窗', () => {
+  it('窄屏 SelectedBelowWhenNarrow{24}：名称不截断、选中项描述落页脚说明位且与视图 note 并显不覆盖、行宽不越窗', () => {
     const longDetail = '中等推理深度——平衡时延与质量，具体生效随模型能力';
     const entries = TEST_ENTRIES.map((e) => (e.level === 'medium' ? { ...e, detail: longDetail } : e));
     const { picker } = makePicker({ entries, current: 'medium' });
+    expect(picker.fixedSlot()).toBe('settings-panel');
     const width = 26;
     const { lines } = dumpLines(picker, width);
     expect(lines.some((l) => l.startsWith('› 4. medium (current)'))).toBe(true);
-    expect(lines.some((l) => l.includes('中等推理深度'))).toBe(true);
+    const descIdx = lines.findIndex((l) => l.includes('中等推理深度'));
+    const noteIdx = lines.findIndex((l) => l.includes('下一轮对话起生效'));
+    expect(descIdx).toBeGreaterThan(0);
+    expect(noteIdx).toBeGreaterThan(descIdx);
     for (const line of lines) expect(stringWidth(line)).toBeLessThanOrEqual(width);
   });
 });

@@ -2,9 +2,10 @@
  * `/tui` 下次启动屏幕模式选择器（屏幕模型 B10——tui-screen 设计稿 §7.4 L321 / §10 B10；
  * 对偶 codex `chatwidget/tui_mode_picker.rs:11-42` + `app/tui_mode_picker.rs:9-33`）。
  *
- * - **统一组件底座**：建在 `ListSelectionView` Panel 面之上（`presentation(): 'inline'`——
- *   owned 入底部区替换 composer、草稿保留、零 1049；inline 经 `openPicker`（`PickerOverlayHost`）
- *   走 1049 恰一次往返）；
+ * - **统一组件底座**：建在 `ListSelectionView` Panel 面之上（`presentation(): 'inline'` +
+ *   `fixedSlot(): 'settings-panel'`——双转录模式统一入底部视图栈占编辑器槽位、草稿保留、
+ *   零 1049、不抓鼠标）；描述列 `SelectedBelowWhenNarrow{24}` 窄窗落至列表底部说明位并与
+ *   规范脚注上下并显；
  * - **两项与文案**：
  *   1. `scrollback`（`fullscreenTranscript = false`）：终端原生复制、粘贴与滚动回看
  *      （屏幕阅读器与终端原生查找用户的正式退路）；
@@ -17,9 +18,9 @@
 import type { CellBuffer, InputEvent, Region } from '../../engine/index.js';
 import type { HintSegment } from '../keys/hint.js';
 import { ListSelectionView, type SelectionItem } from '../surface/list-selection-view.js';
-import type { SurfaceView, ViewCompletion, ViewPresentation } from '../surface/types.js';
+import type { SurfaceView, ViewCompletion, ViewFixedSlot, ViewPresentation } from '../surface/types.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
-import { handlePickerWheel, isPlainSingleCharEvent } from './picker-surface.js';
+import { handlePickerWheel, isPlainSingleCharEvent, SETTINGS_PANEL_SLOT } from './picker-surface.js';
 
 /** `/tui` 脚注文案单源（设计稿 §7.4 L321——对偶 codex "Restart to apply. Launch overrides still apply."） */
 export const TUI_MODE_FOOTER_NOTE = '重启后生效；启动旗标仍优先';
@@ -84,18 +85,17 @@ export interface TuiModePickerOptions {
   readonly theme?: ResolvedTheme;
   /**
    * 开窗期提示（可选——宿主在 `settings.json` 格式异常期注入）：呈现在标题下副标题位
-   * （按宽折行），选择期内即可见；缺席时不占行、规范脚注位不受影响。编排层
-   * `openTuiModePicker` 按承载模式单落位——仅 inline（1049 副屏承载）注入本位，
-   * owned 承载改发转录区 notify 行。
+   * （按宽折行），双转录模式统一走面板帧内提示（不再分叉到转录通知），选择期内即可见；
+   * 缺席时不占行、规范脚注位不受影响。
    */
   readonly notice?: string;
 }
 
-/** 页脚键位提示 */
+/** 页脚键位提示（enter / 取消标记 essential，窄窗先保住） */
 const TUI_MODE_FOOTER_HINT: readonly HintSegment[] = Object.freeze([
   { keys: '↑↓', label: '移动' },
-  { keys: 'enter', label: '确认' },
-  { keys: 'q/esc', label: '取消' },
+  { keys: 'enter', label: '确认', priority: 'essential' },
+  { keys: 'q/esc', label: '取消', priority: 'essential' },
 ]);
 
 /**
@@ -122,7 +122,8 @@ export class TuiModePicker implements SurfaceView {
       surface: 'panel',
       searchMode: 'none',
       autoNumberShortcuts: true,
-      descriptionLayout: 'columns',
+      hideNumberingOverNine: true,
+      descriptionLayout: { selectedBelowWhenNarrow: 24 },
       footerNote: TUI_MODE_FOOTER_NOTE,
       footerHint: TUI_MODE_FOOTER_HINT,
       onSelect: (_item, index) => {
@@ -140,6 +141,10 @@ export class TuiModePicker implements SurfaceView {
 
   presentation(): ViewPresentation {
     return 'inline';
+  }
+
+  fixedSlot(): ViewFixedSlot {
+    return SETTINGS_PANEL_SLOT;
   }
 
   completion(): ViewCompletion {

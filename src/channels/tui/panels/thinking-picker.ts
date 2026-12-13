@@ -3,10 +3,11 @@
  * 契约真源 = 07 篇 L211 R165/R168 + L322 R167）：
  *
  * - **统一组件底座**：建在 `ListSelectionView` Panel 面之上——`› ` 沟槽 + 整行底色选中形、
- *   自动编号 `1`–`7` 与数字直达、名称列 ` (current)` 当前项后缀 + 初始预选当前项、描述列
- *   `SelectedBelowWhenNarrow{24}`（窄屏将选中项说明落到页脚 note 位）、8 行帽与底行提示；
- * - **双模式承载**：声明 `presentation(): 'inline'`（owned 入底部区替换 composer、草稿保留；
- *   inline 仍由编排层经 `openFull` + `PickerOverlayHost` 1049 承载）；
+ *   自动编号 `1`–`7` 与数字直达（整表超 9 项自动去编号）、名称列 ` (current)` 当前项后缀 +
+ *   初始预选当前项、描述列 `SelectedBelowWhenNarrow{24}`（窄屏所选描述落页脚说明位并与
+ *   `footerNote` 上下并显）、8 行帽与优先级整段让位页脚；
+ * - **双模式贴底设置面板**：声明 `presentation(): 'inline'` + `fixedSlot(): 'settings-panel'`
+ *   （双转录模式统一入底部视图栈占编辑器槽位、草稿保留、不切备用屏、不抓鼠标）；
  * - **行集来源单源**：导出 `buildThinkingSelectionItems`，同时供本选择器与未来 `/model`
  *   模型→档位二级子层复用（期 1 落行集来源件，子层待 llm 契约扩位接入）；
  * - **行为面零回退**：选定先收层再回调（`onExit` → `onSelect`）、`q`/Esc/`ctrl+c` 保守取消
@@ -15,9 +16,9 @@
 import type { CellBuffer, InputEvent, Region } from '../../engine/index.js';
 import type { HintSegment } from '../keys/hint.js';
 import { ListSelectionView, type SelectionItem } from '../surface/list-selection-view.js';
-import type { SurfaceView, ViewCompletion, ViewPresentation } from '../surface/types.js';
+import type { SurfaceView, ViewCompletion, ViewFixedSlot, ViewPresentation } from '../surface/types.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
-import { handlePickerWheel, isPlainSingleCharEvent } from './picker-surface.js';
+import { handlePickerWheel, isPlainSingleCharEvent, SETTINGS_PANEL_SLOT } from './picker-surface.js';
 
 /** 档位条目（装配位从 THINKING_LEVELS 单源合成——本件不 import conversation） */
 export interface ThinkingPickEntry {
@@ -46,17 +47,19 @@ export interface ThinkingPickerOptions {
   readonly theme?: ResolvedTheme;
 }
 
-/** 页脚键位提示（非空表） */
+/** 页脚键位提示（非空表——enter / 返回标记 essential，窄窗先保住） */
 const THINKING_FOOTER_HINT: readonly HintSegment[] = Object.freeze([
   { keys: '↑↓', label: '移动' },
-  { keys: 'enter', label: '选定' },
-  { keys: 'q/esc', label: '返回' },
+  { keys: 'enter', label: '选定', priority: 'essential' },
+  { keys: 'q/esc', label: '返回', priority: 'essential' },
 ]);
 
 /** 页脚键位提示（空表） */
-const EMPTY_FOOTER_HINT: readonly HintSegment[] = Object.freeze([{ keys: 'q/esc', label: '返回' }]);
+const EMPTY_FOOTER_HINT: readonly HintSegment[] = Object.freeze([
+  { keys: 'q/esc', label: '返回', priority: 'essential' },
+]);
 
-/** 页脚语义说明（宽屏常态呈现；窄屏由 `SelectedBelowWhenNarrow` 让位给选中项描述） */
+/** 页脚语义说明（宽屏常态呈现；窄屏与选中项描述上下并显不覆盖） */
 const THINKING_FOOTER_NOTE = '下一轮对话起生效；部分模型不支持调思考级别';
 
 /**
@@ -107,6 +110,7 @@ export class ThinkingPicker implements SurfaceView {
       surface: 'panel',
       searchMode: 'none',
       autoNumberShortcuts: true,
+      hideNumberingOverNine: true,
       descriptionLayout: { selectedBelowWhenNarrow: 24 },
       footerNote: options.entries.length > 0 ? THINKING_FOOTER_NOTE : undefined,
       footerHint: options.entries.length > 0 ? THINKING_FOOTER_HINT : EMPTY_FOOTER_HINT,
@@ -126,6 +130,10 @@ export class ThinkingPicker implements SurfaceView {
 
   presentation(): ViewPresentation {
     return 'inline';
+  }
+
+  fixedSlot(): ViewFixedSlot {
+    return SETTINGS_PANEL_SLOT;
   }
 
   completion(): ViewCompletion {
