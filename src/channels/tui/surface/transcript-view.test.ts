@@ -11,6 +11,8 @@
  * - 粘性 prompt 头行预留接口位（R125）；
  * - 首轮冷读乙路清偿回归锁：活槽闭槽拆块阅读位重映射（须修 1，detailed / compact）、resize 全量重排
  *   （须修 2，§9.1）、同 epoch 换主题重置 detailed 思考增量账、cells 源活槽不入缓存、全量可见归顶。
+ * - `topOccupiedRows` 顶部占行读面（owned 空态引导让位：非法几何零布局、取整与布局缓存键同口径、上限取整、
+ *   达上限早退且其后的块不被布局、活槽零渲染计数不入缓存、compact / detailed 两态与实际渲染占行一致）；
  */
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';

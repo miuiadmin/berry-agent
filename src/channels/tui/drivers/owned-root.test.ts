@@ -316,7 +316,7 @@ describe('OwnedRoot 空态引导（§6.1：画转录区中央）', () => {
   it('行居中 + 列居中；转录区容不下全组行诚实缺席', () => {
     const root = new OwnedRoot({ transcriptView: () => new TranscriptView() });
     root.setFixedLayout(BASIC);
-    root.setEmptyGuide([' _', '(_)', ' berry-agent', '', ' 输入消息开始对话']);
+    root.setEmptyGuide([...LOGO_GUIDE]);
     const rows = readAll(renderFrame(root)); // 转录区 19 行
     const startRow = Math.floor((19 - 5) / 2); // 7
     const width = 17; // ' 输入消息开始对话' = 1 + 8 × 2
