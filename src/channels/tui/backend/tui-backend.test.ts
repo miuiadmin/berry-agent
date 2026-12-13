@@ -30,7 +30,7 @@ import {
   DANGER_CONFIRM_WARNING,
   dangerConfirmPolicyChangeLine,
 } from '../panels/danger-tier-confirm.js';
-import { CellGrid, ansiColor, colorRgb, ellipsize, stringWidth } from '../../engine/index.js';
+import { CellGrid, ansiColor, colorRgb, stringWidth } from '../../engine/index.js';
 import type { TodoItem } from '../../types.js';
 import { AskQueue } from '../../ask-queue.js';
 import { UiCore } from '../../ui-core.js';
@@ -38,6 +38,7 @@ import {
   PARENT_OWNED_ALLOWED_COMMANDS,
   TuiBackend,
   appendRecoveredAnswer,
+  extractThinkingHead,
   layoutFixed,
   recoverableAnswerOf,
   wireForkEdit,
@@ -167,6 +168,27 @@ function emit(backend: TuiBackend, event: AgentEvent, focused = true): void {
 function stripAnsi(out: string): string {
   return out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 }
+
+/**
+ * 任务行屏面切片（帧字节 → 最近一次经绝对 CUP 落位、以 `• ` 起头的固定区行本体——
+ * 至下一个定位 / 换行控制符止）。正文槽行经 CR 相对写出、不经 CUP，故转录区的 `• ` 正文
+ * 行不入账；传整段累计字节 = 当前屏面任务行（未重写的帧沿用上次写出），传单帧切片 =
+ * 本帧是否重写。缺席（任务行隐藏 / 本帧未写）返 ''。
+ */
+function taskRowOf(frame: string): string {
+  let row = '';
+  const re = /\x1b\[(\d+);(\d+)H/g;
+  for (let m = re.exec(frame); m !== null; m = re.exec(frame)) {
+    const rest = frame.slice(m.index + m[0].length).replace(/\x1b\[[0-9;]*m/g, ''); // 样式游程先剥
+    const stop = rest.search(/\x1b\[[0-9;?]*[A-Za-z]|\r|\n/);
+    const text = stop < 0 ? rest : rest.slice(0, stop);
+    if (text.startsWith('• ')) row = text;
+  }
+  return row;
+}
+
+/** 任务行活头段（`• ` 之后至尾段 ` · 本轮` / 括号段 ` (` 起——律二·活头取法断言面） */
+const headSegmentOf = (taskRow: string): string => taskRow.slice(2).split(/ · 本轮| \(\d/)[0] ?? '';
 
 /** R03 确认闸取形入参夹具（2026-12-07 YOLO 模式对 Stage 2b-②——陈述段四行三形的数据源；配对目标取单源常量） */
 const R03_POLICY = { currentPolicy: 'ask', pairPolicy: MODE_PAIR_APPROVAL_POLICY } as const;
@@ -11562,16 +11584,16 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     emit(backend, { type: 'message_start', role: 'assistant' });
     expect(stripAnsi(io.bytes)).toContain('思考中'); // 起跑缺省思考中（首 update 分诊纠正——零空窗）
     io.bytes = '';
-    // thinking 尾块在场 → R29/spec-97：纯文本行「先想想」出头替「思考中」（修前红：旧式无粗体维持思考中）
+    // thinking 尾块在场 → 纯散文不出头：任务行恒兜底「思考中」（流式节拍律批①翻档——修前纯文本行
+    // 「先想想」出头替「思考中」）；首行预览归折叠思考标签行（transcript 区）
     emit(backend, {
       type: 'message_update',
       role: 'assistant',
       partial: mixedSnapshot(['先想想'], []),
     });
-    expect(stripAnsi(io.bytes)).toContain('• 先想想'); // 任务行活头（`• ` 前缀——区别于思考块头行）
-    // Phase 0 P0-D tailCap 对齐 capacity 后，同帧尾窗可见思考块头行「思考中 · 先想想」——
-    // 本断言收窄为任务行面：任务行不得再显「• 思考中」缺省兜底
-    expect(stripAnsi(io.bytes)).not.toContain('• 思考中');
+    expect(taskRowOf(io.bytes)).toContain('• 思考中'); // 任务行（`• ` 前缀——区别于思考块标签行）
+    expect(taskRowOf(io.bytes)).not.toContain('先想想');
+    expect(stripAnsi(io.bytes)).toContain('思考中 · 先想想'); // 折叠思考标签行携首行预览——用户可知所思
     io.bytes = '';
     // text 尾块到达且文本落屏 → R80 任务行量高 0 隐藏（「本轮 N」挪 footer 尾注），不显「生成中」
     emit(backend, {
@@ -11599,129 +11621,152 @@ describe('TuiBackend 任务状态行（界面美化役批 4——四态编舞 + 
     expect(stripAnsi(io.bytes)).toContain('正在对话中'); // 流式窗关携 toolCall 归态①
   });
 
-  it('态② 思考活状态头（R29/spec-97 latest_summary_line 律）：末思考块最后一条非空行——粗体行取粗体 + 尾文、纯文本行整行当头（修前红：旧式首个粗体段 / 纯文本不出头）', () => {
+  it('态② 思考活状态头（流式节拍律批①翻档 R29/spec-97）：纯散文恒「思考中」不出头；仅同行闭合的粗体标题行出头（只取首个闭合内文、忽略尾文）；未闭合 / 空粗体 / 非粗体标题跳过续扫，块内无命中沿用上一活头（修前红：纯文本行整行当头、粗体行取粗体 + 尾文）', () => {
     const { io, backend } = makeBackend();
     emit(backend, { type: 'agent_start' });
+    io.bytes = '';
     emit(backend, { type: 'message_start', role: 'assistant' });
-    // 纯文本推理行出头（修前红：旧式无粗体 → 兜底「思考中」不上状态行）
-    io.bytes = '';
-    emit(backend, {
-      type: 'message_update',
-      role: 'assistant',
-      partial: mixedSnapshot(['先想想再说'], []),
-    });
-    expect(stripAnsi(io.bytes)).toContain('• 先想想再说');
-    // Phase 0 P0-D：同帧尾窗可见思考块头行（含「思考中」字样）——断言收窄为任务行面
-    expect(stripAnsi(io.bytes)).not.toContain('• 思考中');
-    // 最新摘要行律：逐句随流推进——末条非空行即头（旧式钉死首个粗体段）
-    io.bytes = '';
-    emit(backend, {
-      type: 'message_update',
-      role: 'assistant',
-      partial: mixedSnapshot(['先想想再说\n**解析用户意图**\n需要核对配置'], []),
-    });
-    expect(stripAnsi(io.bytes)).toContain('• 需要核对配置'); // 末条非空行整行当头
-    expect(stripAnsi(io.bytes)).not.toContain('• 解析用户意图');
-    // 粗体行形：取粗体 + 闭合 ** 之后的尾文（Codex format!("{bold}{trailing}")）
-    io.bytes = '';
-    emit(backend, {
-      type: 'message_update',
-      role: 'assistant',
-      partial: mixedSnapshot(['需要核对配置\n**核对配置**：先看 env\n'], []), // 尾空行跳过
-    });
-    expect(stripAnsi(io.bytes)).toContain('• 核对配置：先看 env');
-    // 无闭合粗体行不可用 → 回退更早行（旧式「待后续增量」语义对齐：本块前行顶上）
-    io.bytes = '';
-    emit(backend, {
-      type: 'message_update',
-      role: 'assistant',
-      partial: mixedSnapshot(['需要核对配置\n**开了没闭'], []),
-    });
-    expect(stripAnsi(io.bytes)).toContain('• 需要核对配置');
-    // 注释行与空行跳过；前导 # 剥除
-    io.bytes = '';
-    emit(backend, {
-      type: 'message_update',
-      role: 'assistant',
-      partial: mixedSnapshot(['需要核对配置\n\n<!-- hidden note -->\n\n## 标题行\n'], []),
-    });
-    expect(stripAnsi(io.bytes)).toContain('标题行');
-    // 粗体内空 + 尾文形：**  + trailing → 尾文当头（空粗体不碍）
-    io.bytes = '';
-    emit(backend, {
-      type: 'message_update',
-      role: 'assistant',
-      partial: mixedSnapshot(['需要核对配置\n**   ** 仅尾文'], []),
-    });
-    expect(stripAnsi(io.bytes)).toContain('仅尾文');
+    // 累计字节 = 当前屏面（未重写的帧沿用上次写出）；返回值 = 本帧切片（本帧是否重写任务行）
+    const update = (partial: AgentMessage): string => {
+      const from = io.bytes.length;
+      emit(backend, { type: 'message_update', role: 'assistant', partial });
+      return io.bytes.slice(from);
+    };
+    // 纯散文门控优先：普通非粗体换行行一律不出头——任务行恒兜底「思考中」（修前红：显「• 先想想再说」）
+    update(mixedSnapshot(['先想想再说'], []));
+    expect(headSegmentOf(taskRowOf(io.bytes))).toBe('思考中');
+    expect(taskRowOf(io.bytes)).not.toContain('先想想再说');
+    // 块内出现合法粗体标题行 → 出头替位；其后的普通非粗体换行行不顶替既有活头
+    update(mixedSnapshot(['先想想再说\n**解析用户意图**\n需要核对配置'], []));
+    expect(headSegmentOf(taskRowOf(io.bytes))).toBe('解析用户意图');
+    expect(taskRowOf(io.bytes)).not.toContain('需要核对配置');
+    // 粗体行形：仅取首个闭合 **…** 内文——闭合后尾文忽略（修前红：显「核对配置：先看 env」）
+    update(mixedSnapshot(['需要核对配置\n**核对配置**：先看 env\n'], [])); // 尾空行跳过
+    expect(headSegmentOf(taskRowOf(io.bytes))).toBe('核对配置');
+    expect(taskRowOf(io.bytes)).not.toContain('先看 env');
+    // 无闭合粗体行不可用 → 续扫更早行；全块无命中沿用上一活头（不闪回「思考中」、任务行零重写）
+    let frame = update(mixedSnapshot(['需要核对配置\n**开了没闭'], []));
+    expect(headSegmentOf(taskRowOf(io.bytes))).toBe('核对配置');
+    // 注释行与空行跳过；非粗体标题行不出头（沿用上一活头——修前红：显「• 标题行」）
+    frame = update(mixedSnapshot(['需要核对配置\n\n<!-- hidden note -->\n\n## 标题行\n'], []));
+    expect(headSegmentOf(taskRowOf(io.bytes))).toBe('核对配置');
+    // 空粗体 + 尾文形：**   ** 仅尾文——内文剥后为空，跳过续扫（尾文不当头——修前红：显「• 仅尾文」）
+    frame = update(mixedSnapshot(['需要核对配置\n**   ** 仅尾文'], []));
+    expect(headSegmentOf(taskRowOf(io.bytes))).toBe('核对配置');
     // text 尾块到达 → R80 任务行隐藏（量高 0）+ 活头退场，「本轮 N」落尾注；随后 interleaved thinking 重入再显新活头
-    io.bytes = '';
-    emit(backend, {
-      type: 'message_update',
-      role: 'assistant',
-      partial: mixedSnapshot(['**解析用户意图**'], ['你好']),
-    });
-    expect(stripAnsi(io.bytes)).not.toContain('按 ESC 取消对话'); // 任务行已隐藏
-    expect(stripAnsi(io.bytes)).toContain('本轮'); // 本轮读数挪尾注
+    frame = update(mixedSnapshot(['**解析用户意图**'], ['你好']));
+    expect(stripAnsi(frame)).not.toContain('按 ESC 取消对话'); // 任务行已隐藏
+    expect(stripAnsi(frame)).toContain('本轮'); // 本轮读数挪尾注
     // 件 C 后 settled 折叠思考标签行合法携内容预览（「解析用户意图」在
     // transcript 区在场——用户可知所思）；状态行本身已退场无残留活头
     expect(
-      stripAnsi(io.bytes)
+      stripAnsi(frame)
         .split(/\r?\n/)
         .some((l) => l.includes('生成中') && l.includes('解析用户意图')),
     ).toBe(false);
-    // thinking 重入新段（interleaved 形——text 后再 thinking，mixedSnapshot 序表达不了须内联）→ 块界清头重建（旧头不残留；新块纯文本行出头）
-    io.bytes = '';
-    emit(backend, {
-      type: 'message_update',
+    // thinking 重入新段（interleaved 形——text 后再 thinking，mixedSnapshot 序表达不了须内联）→ 块界清头重建（旧头不残留；新块粗体标题行出头）
+    frame = update({
       role: 'assistant',
-      partial: {
-        role: 'assistant',
-        content: [
-          { type: 'thinking', thinking: '**解析用户意图**' },
-          { type: 'text', text: '你好' },
-          { type: 'thinking', thinking: '再想想别的' },
-        ],
-        usage,
-        stopReason: 'stop',
-        timestamp: 1,
-      },
+      content: [
+        { type: 'thinking', thinking: '**解析用户意图**' },
+        { type: 'text', text: '你好' },
+        { type: 'thinking', thinking: '**再想想别的**' },
+      ],
+      usage,
+      stopReason: 'stop',
+      timestamp: 1,
     });
     // Phase 0 P0-D：tailCap 对齐 capacity 后同帧尾窗可见首思考块头行「思考中 · 解析用户意图」——
     // 「旧头不残留」断言收窄为任务行面：任务行活头已是新块「• 再想想别的」，不再显旧块头
-    expect(stripAnsi(io.bytes)).toContain('• 再想想别的');
-    expect(stripAnsi(io.bytes)).not.toContain('• 解析用户意图');
+    expect(headSegmentOf(taskRowOf(io.bytes))).toBe('再想想别的');
+    expect(taskRowOf(io.bytes)).not.toContain('解析用户意图');
     // 块内无命中沿用上一活头（同块后续增量全空 / 仅注释——不闪回「思考中」）
-    io.bytes = '';
-    emit(backend, {
-      type: 'message_update',
+    frame = update({
       role: 'assistant',
-      partial: {
-        role: 'assistant',
-        content: [
-          { type: 'thinking', thinking: '**解析用户意图**' },
-          { type: 'text', text: '你好' },
-          { type: 'thinking', thinking: '再想想别的\n<!-- x -->' },
-        ],
-        usage,
-        stopReason: 'stop',
-        timestamp: 1,
-      },
+      content: [
+        { type: 'thinking', thinking: '**解析用户意图**' },
+        { type: 'text', text: '你好' },
+        { type: 'thinking', thinking: '**再想想别的**\n<!-- x -->' },
+      ],
+      usage,
+      stopReason: 'stop',
+      timestamp: 1,
     });
     // Phase 0 P0-D/P0-G：滚动区增高后同帧尾窗含折叠思考头行「思考中 · 解析用户意图」——
     // 断言收窄为任务行面：任务行活头仍沿用「• 再想想别的」、不闪回「• 思考中」
-    expect(stripAnsi(io.bytes)).toContain('• 再想想别的');
-    expect(stripAnsi(io.bytes)).not.toContain('• 思考中');
-    // 行内多空白折叠单空格（任务行单行几何律——消毒单源 sanitizeDisplayText + 空白折叠；
-    // Codex trim-only 取单行等价——新律按行取头，换行折叠不再有语义面）
-    io.bytes = '';
-    emit(backend, {
-      type: 'message_update',
+    expect(headSegmentOf(taskRowOf(io.bytes))).toBe('再想想别的');
+    // 换块清头：新块是纯散文 → 清头后回兜底「思考中」（旧块活头不跨块残留）
+    frame = update({
       role: 'assistant',
-      partial: mixedSnapshot(['需要核对配置\n##  标题   行  '], []),
+      content: [
+        { type: 'thinking', thinking: '**解析用户意图**' },
+        { type: 'text', text: '你好' },
+        { type: 'thinking', thinking: '**再想想别的**' },
+        { type: 'text', text: '你好，继续' },
+        { type: 'thinking', thinking: '纯散文新块不出头' },
+      ],
+      usage,
+      stopReason: 'stop',
+      timestamp: 1,
     });
-    expect(stripAnsi(io.bytes)).toContain('标题 行');
-    expect(stripAnsi(io.bytes)).not.toContain('标题   行');
+    expect(headSegmentOf(taskRowOf(io.bytes))).toBe('思考中');
+    expect(taskRowOf(frame)).not.toContain('再想想别的');
+    // 行内多空白折叠单空格（任务行单行几何律——消毒单源 sanitizeDisplayText + 空白折叠）；
+    // 标题记号 # 与前导空白剥除后以粗体起头即标题行
+    frame = update(mixedSnapshot(['需要核对配置\n##  **标题   行**  '], []));
+    expect(headSegmentOf(taskRowOf(io.bytes))).toBe('标题 行');
+    expect(taskRowOf(frame)).not.toContain('标题   行');
+  });
+
+  describe('extractThinkingHead 纯函数（活头判定单源——L220 ① 剥行首 # 与空白 / 首个闭合内文 / 不回落防残 *）', () => {
+    it('纯散文多行 → null（普通非粗体换行行一律不出头）', () => {
+      expect(extractThinkingHead('先想想再说\n需要核对配置\n## 标题行')).toBeNull();
+      expect(extractThinkingHead('')).toBeNull();
+      expect(extractThinkingHead('  \n\n')).toBeNull();
+    });
+
+    it('**A**：尾文 → A（仅取首个闭合内文、忽略闭合后尾文；行中内联粗体不触发）', () => {
+      expect(extractThinkingHead('**核对配置**：先看 env')).toBe('核对配置');
+      expect(extractThinkingHead('**A** and **B**')).toBe('A'); // 首个闭合
+      expect(extractThinkingHead('x **a** y')).toBeNull(); // 行中内联粗体——不出头
+      expect(extractThinkingHead('*斜体*')).toBeNull(); // 单 * 非粗体
+    });
+
+    it('### **A** → A（剥行首连续 # 与空白——含前导空白与 # 后多空格）', () => {
+      expect(extractThinkingHead('### **A**')).toBe('A');
+      expect(extractThinkingHead('  ##   **标题   行**  ')).toBe('标题 行'); // 内文空白折叠单空格
+      expect(extractThinkingHead('  ### foo')).toBeNull(); // 非粗体标题行不出头
+    });
+
+    it('***A**（未闭合）→ 续扫上一条（不回落 ** 规则——防拆帧闪残 *）；***A*** → A', () => {
+      expect(extractThinkingHead('**上一条**\n***标题**')).toBe('上一条');
+      expect(extractThinkingHead('***标题**')).toBeNull();
+      expect(extractThinkingHead('***标题***')).toBe('标题');
+      expect(extractThinkingHead('## ***粗斜体标题*** 尾文')).toBe('粗斜体标题');
+    });
+
+    it('**   ** 尾文 → 跳过（空粗体 / 空粗斜体剥后为空——续扫更早行）', () => {
+      expect(extractThinkingHead('**上一条**\n**   ** 仅尾文')).toBe('上一条');
+      expect(extractThinkingHead('**   ** 仅尾文')).toBeNull();
+      expect(extractThinkingHead('***   *** 尾文')).toBeNull();
+      expect(extractThinkingHead('**开了没闭')).toBeNull(); // 无闭合
+    });
+
+    it('<!-- c --> 与空行跳过；****A**** → 跳过（≥ 4 枚 * 起头非标题记法）', () => {
+      expect(extractThinkingHead('**上一条**\n\n<!-- hidden note -->\n')).toBe('上一条');
+      expect(extractThinkingHead('<!-- hidden note -->\n')).toBeNull();
+      expect(extractThinkingHead('**上一条**\n****A****')).toBe('上一条');
+      expect(extractThinkingHead('****A****')).toBeNull();
+    });
+
+    it('**A**\\n正文\\n**B** → B（倒扫取末条合法粗体标题行）', () => {
+      expect(extractThinkingHead('**A**\n正文\n**B**')).toBe('B');
+      expect(extractThinkingHead('**A**\n**B**\n正文')).toBe('B'); // 其后普通行不顶替
+    });
+
+    it('消毒 + 空白折叠单行化（呈现面单源 sanitizeDisplayText）', () => {
+      expect(extractThinkingHead('**先\x1b[31m想\x07**')).toBe('先想');
+    });
   });
 
   it('本轮 N 边跑边涨 + 真值校正（估值器 ⑥c 供数——message_update 差分累计 / message_end onSettled）', () => {
@@ -17037,54 +17082,42 @@ describe('Wave 1b 状态泳道：R81 携因 / R78 详情行供数 / R79 压缩�
     expect(frame2).not.toContain('⚠');
   });
 
-  it('【思考相位任务行稳定呈现律·修前红】多句思考 message_update 序列（句读落行中 / 句读恰落行尾 / 新行起头 / 句读后文字超宽折行）：任务行量高恒 1、段高恒 1、活头 = 整行单行化形、帧内无 `  └ `', () => {
+  it('【思考相位任务行稳定呈现律·修前红；律二随流式节拍律批①翻档】多句纯散文思考 message_update 序列（句读落行中 / 句读恰落行尾 / 新行起头 / 句读后文字超宽折行）：任务行量高恒 1、段高恒 1、活头恒「思考中」（不逐字滚动）、括号段起点逐帧恒定、帧内无 `  └ `', () => {
     // 2026-12-09（07 篇 L271 批注）：R78「思考后续句入详情行」供数位退役——修前首句为活头、
     // 后续句入详情行，量高随句读与行界逐 delta 在 1 / 2（折行时至 4）间翻转，固定区每变一行
-    // 主屏尾段即整段重排（`思考中` 标签行闪烁的根因）
+    // 主屏尾段即整段重排（`思考中` 标签行闪烁的根因）。
+    // 2026-12-13 流式节拍律批①（07 篇 L272 ① / L352 翻档注）：律二「活头整行」的整行取法与逐 delta
+    // 变长口径退役——纯散文思考固定显示「思考中」（修前活头 = 末条非空行整行，每 delta 变文令
+    // 右侧括号段横跳）；粗体标题行的驻留窗更新另见同文件「活头最小驻留窗」专项锁
     const { io, backend, pump } = makeInteractive({}, 40);
     const probe = probeLayout(backend);
     emit(backend, { type: 'agent_start' });
     emit(backend, { type: 'message_start', role: 'assistant' });
-    // 期望活头 = 末思考块最新摘要行（最后一条非空行）整行的单行化形（律二——latest_summary_line 律）
-    const latestLine = (text: string): string => {
-      for (const line of text.split(/\r?\n/).reverse()) if (line.trim() !== '') return line.trim();
-      return '';
-    };
     const cases: readonly (readonly [string, string])[] = [
       ['句读落行中', '先看配置。然后核对迁移脚本与连接串'], // 修前：首句活头 + 详情 1 行（量高 2）
       ['句读恰落行尾', '先看配置文件，再核对迁移脚本。'],
-      ['新行起头', '先看配置文件，再核对迁移脚本。\n继续核对'], // 活头随行界迁到新行
+      ['新行起头', '先看配置文件，再核对迁移脚本。\n继续核对'], // 修前：活头随行界迁到新行
       // 非周期长行（周期文本会让中段子串在别处重复命中——锚失去唯一性）
       [
         '句读后文字超宽折行',
         '先看配置。然后逐项核对迁移脚本与数据库连接串的取值，再检查回滚预案与监控告警是否齐备，最后整理成清单归档备查',
       ], // 修前：详情 3 行（量高 4）
     ];
+    const parenStarts = new Set<number>();
     for (const [label, thinking] of cases) {
-      io.bytes = '';
+      const from = io.bytes.length;
       emit(backend, { type: 'message_update', role: 'assistant', partial: mixedSnapshot([thinking], []) });
       pump();
       expect(taskLineOf(backend).measure(80), label).toBe(1); // 律一·量高恒一
       expect(probe.seen.at(-1)?.heights.task, label).toBe(1); // 任务行段高恒 1
-      const frame = stripAnsi(io.bytes);
-      expect(frame, label).not.toContain('  └ '); // 夹具无工具卡——`  └ ` 只可能出自任务行详情行
-      // 律二·活头整行：任务行本体上的活头段（自 `• ` 起、至尾段 ` · 本轮` 或括号段 ` (` 起头止）
-      // 须 === 整行单行化形，或 === 该形按自身显示宽的合法省略形（ellipsize）——拆首句 / 截短 /
-      // 前缀后缀拼接 / 字符抽换诸形皆不满足。取任务行本体比对（同帧转录区标签行含思考首行预览，
-      // 裸 toContain 会假绿）；帧内行不一定换行分隔（任务行可与输入框行粘连）——于首个输入提示符
-      // 或标签行起头处截断
-      const whole = latestLine(thinking);
-      const rawRow = frame.split(/\r\n|\r|\n/).find((l) => l.startsWith('• ')) ?? '';
-      const taskRow = rawRow.split(/› |思考中 · /)[0] ?? '';
-      const shown = taskRow.slice(2).split(/ · 本轮| \(\d/)[0] ?? '';
-      // 期望 = 按本帧活头余量的精确形：整行装得下取整行，否则取该余量下的合法省略形——后端自行
-      // 预截（任意长度的 ellipsize 帽）即失配
-      const rest = taskRow.slice(2 + shown.length); // 同行其余段（尾段 / 括号段 / 内联）
-      const room = io.size().columns - 2 - stringWidth(rest);
-      expect(shown, `${label}: |${shown}| vs |${whole}| (room=${room})`).toBe(
-        stringWidth(whole) <= room ? whole : ellipsize(whole, room),
-      );
+      expect(stripAnsi(io.bytes.slice(from)), label).not.toContain('  └ '); // 夹具无工具卡——`  └ ` 只可能出自任务行详情行
+      // 律二翻档：纯散文不出头——任务行本体活头段恒「思考中」（累计字节取屏面：活头未变即零重写）
+      const taskRow = taskRowOf(io.bytes);
+      expect(taskRow.startsWith('• '), label).toBe(true); // 任务行在屏
+      expect(headSegmentOf(taskRow), label).toBe('思考中');
+      parenStarts.add(taskRow.indexOf('('));
     }
+    expect(parenStarts.size, '括号段起点列逐帧恒定——活头不再逐 delta 变长变短').toBe(1);
     backend.stop();
   });
 

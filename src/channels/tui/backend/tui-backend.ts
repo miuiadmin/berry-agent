@@ -1588,46 +1588,59 @@ function tailBlockKind(partial: AgentMessage): 'thinking' | 'text' | null {
 }
 
 /**
- * 思考活状态头提取（R29/spec-97——2026-12-02 TUI 对标 Codex 批 07 篇 L351
- * 翻档：对标来源 tui/src/chatwidget/streaming.rs:16-31 latest_summary_line 律；
- * 旧 extract_first_bold 律〔末思考块首个粗体段〕自此退役）：自末思考块文本
- * 按行倒扫，取**首个**（即最后一条）trim 非空且非 `<!--` 起头的行 → 剥行首
- * 连续 `#` 再 trim → 该行以 `**` 起头则取粗体 + 闭合 `**` 之后的尾文（无闭合
- * 则该行不可用、回退更早行——对标来源 `split_once("**")?` 的 find_map 续扫同义）
- * → 非粗体行整行当头（纯文本推理行亦出头）；剥后空串视同不可用续扫。全块
- * 无命中返 null（调用侧沿用上一活头——不硬造不闪回）。
+ * 思考活状态头提取（流式节拍律批①——07 §4.1 L220 ① 活头判定；翻档 R29/spec-97
+ * latest_summary_line 律〔2026-12-02 批，L352 翻档注〕的「该行以 `**` 起头则取
+ * 粗体 + 闭合 `**` 之后的尾文」与「非粗体行整行当头（纯文本推理行亦出头）」两句）：
+ * 纯散文门控优先——普通非粗体换行行一律不出头（调用侧兜底「思考中」恒定，不拆句
+ * 律维持），仅标题行进驻留窗。自末思考块文本按行倒扫，取末条合法粗体标题行：
+ * 跳过空行与 `<!--` 起头行 → 剥行首连续 `#` 与空白 → 以 `***` 起头须同行存在
+ * 闭合 `***`、仅取首个闭合 `***...***` 内文（未闭合跳过续扫、**不回落** `**` 规则
+ * ——防 `***标题**` 拆帧闪出残 `*`）；否则以 `**` 起头且同行存在闭合 `**` 时仅取
+ * 首个闭合 `**...**` 内文（均忽略闭合后尾文；行中内联粗体不触发）→ 经消毒与空白
+ * 折叠单行化后非空（`**   **` 空粗体跳过续扫）。四枚及以上 `*` 起头不视为标题行
+ * （自决项——`****标题****` 是闭合粗体套字面星形，非标题记法）。全块无命中返 null
+ * （调用侧沿用上一活头——不硬造不闪回）。纯函数导出（测试直锁）。
  */
-function latestSummaryLine(text: string): string | null {
+export function extractThinkingHead(text: string): string | null {
   const lines = text.split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i--) {
     const trimmed = lines[i]!.trim();
     if (trimmed === '' || trimmed.startsWith('<!--')) continue;
     const stripped = trimmed.replace(/^#+/, '').trim();
-    let candidate: string;
-    if (stripped.startsWith('**')) {
+    if (!stripped.startsWith('**')) continue; // 非粗体行 / 行中内联粗体 / 单 `*`——一律不出头
+    let run = 2;
+    while (stripped[run] === '*') run++;
+    let inner: string;
+    if (run === 3) {
+      const close = stripped.indexOf('***', 3);
+      if (close < 0) continue; // 未闭合——跳过续扫，不回落 `**` 规则
+      inner = stripped.slice(3, close);
+    } else if (run === 2) {
       const close = stripped.indexOf('**', 2);
       if (close < 0) continue; // 无闭合——该行不可用，回退更早行
-      candidate = stripped.slice(2, close) + stripped.slice(close + 2);
+      inner = stripped.slice(2, close);
     } else {
-      candidate = stripped;
+      continue; // ≥ 4 枚 `*` 起头——非标题记法
     }
-    if (candidate.trim() !== '') return candidate;
+    const header = singleLineHeader(inner); // 仅取首个闭合内文——闭合后尾文忽略
+    if (header !== '') return header; // 空粗体 / 空粗斜体剥后为空——跳过续扫
   }
   return null;
 }
 
 /**
- * 末思考块活头（partial 累计快照——倒扫 content 取末 thinking 块）：换块即清头
- * 从新块重提（块界清头重建律——与 tailBlockKind 同依赖 stream.ts 就地替换律；
+ * 末思考块活头取数口（partial 累计快照——倒扫 content 取末 thinking 块）：换块即
+ * 清头从新块重提（块界清头重建律——与 tailBlockKind 同依赖 stream.ts 就地替换律；
  * 块身份判据 = 末块在 content 的下标，见 thinkingHeaderBlockIndex）；redacted/
- * 无 thinking 块形自然走 null。
+ * 无 thinking 块形自然走 null。轨道 B 落码后本口改读节拍件镜像留存的最新原文
+ * （不经匀速队列、换块边界与已放行面同步）——届时只换取数源、不改调用面。
  */
 function thinkingTailHeader(partial: AgentMessage): string | null {
   const content = partial.content;
   if (!Array.isArray(content)) return null;
   for (let i = content.length - 1; i >= 0; i--) {
     const block = content[i]!;
-    if (block.type === 'thinking') return latestSummaryLine(block.thinking);
+    if (block.type === 'thinking') return extractThinkingHead(block.thinking);
   }
   return null;
 }
@@ -10058,10 +10071,10 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           const holdsTaskLine = this.compactionHoldsTaskLine;
           if (tail === 'thinking') {
             if (!holdsTaskLine && this.taskLine.taskState !== 'thinking') this.taskLine.enterThinking();
-            // 活状态头（R29/spec-97 latest_summary_line 律）：末思考块最后一条非空行
-            // 替位「思考中」（纯文本行亦出头）；块界判据 = 末块在 content 的下标
-            // ——换块清头重建（新块暂无可读行即兜底「思考中」）；同块无命中沿用
-            // 上一活头（不闪回、不硬造）
+            // 活状态头（流式节拍律批①——07 篇 L220 ① 活头判定；翻档 R29/spec-97）：纯散文
+            // 不出头（兜底「思考中」恒定），仅末思考块末条同行闭合的粗体标题行替位；块界
+            // 判据 = 末块在 content 的下标——换块清头重建（新块暂无合法标题行即兜底
+            // 「思考中」）；同块无命中沿用上一活头（不闪回、不硬造）
             const partialContent = event.partial.content; // tailBlockKind 已判数组非空（tail === 'thinking'）
             const blockIndex = Array.isArray(partialContent) ? partialContent.length - 1 : null;
             if (blockIndex !== this.thinkingHeaderBlockIndex) {
@@ -10070,12 +10083,12 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
             }
             const header = thinkingTailHeader(event.partial);
             if (header !== null && !holdsTaskLine) {
-              // 思考相位任务行稳定呈现律（2026-12-09——07 篇 L271 批注）：律二·活头 = 末
-              // 思考块最新摘要行**整行**（消毒 + 空白折叠单行化，超宽由组件让位律收口）
-              // ——不拆句；律一·思考相位只收活头，详情行不供数（原 R78「后续句入详情
-              // 行」供数位退役：详情行随句读与行界逐 delta 翻转令固定区行数逐 delta 变
-              // 化、主屏尾段逐 delta 重排——`思考中` 标签行闪烁的根因）
-              this.taskLine.setThinkingHeader(singleLineHeader(header));
+              // 思考相位任务行稳定呈现律（2026-12-09——07 篇 L271 批注）：律一·思考相位只收
+              // 活头，详情行不供数（原 R78「后续句入详情行」供数位退役：详情行随句读与行界
+              // 逐 delta 翻转令固定区行数逐 delta 变化、主屏尾段逐 delta 重排——`思考中`
+              // 标签行闪烁的根因）；活头取法见 extractThinkingHead（消毒 + 空白折叠单行化
+              // 已在提取位收口，超宽由组件让位律收口）
+              this.taskLine.setThinkingHeader(header);
             }
           } else if (tail === 'text') {
             if (!holdsTaskLine && this.taskLine.taskState !== 'generating') {
