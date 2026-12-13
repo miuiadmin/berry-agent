@@ -283,9 +283,10 @@ export class MainScreen {
 
   /**
    * 单行正文区把 row 0 驻留行送入 scrollback 的全屏滚转步（终端无关兜底——对标 Codex
-   * `ScrollbackStrategy::FullScreen` 思路）：先复位滚动区 `\x1b[r`（单行区内的 CRLF 不滚），
-   * 屏底 `CR+LF` 整屏上卷 1 行（row 0 → scrollback），固定区随之上移 1 行——差分基准
-   * 同步失效（`prevFixed = null`），帧尾 `redrawFixed()` 在同一 DEC 2026 帧内全量重画复位
+   * `ScrollbackStrategy::FullScreen` 思路）：先自 row 1 起 `ED 0` 擦净固定区行（禁自 row 0
+   * 起擦——tmux 会把整屏归档进 history），再复位滚动区 `\x1b[r`（单行区内的 CRLF 不滚），
+   * 屏底 `CR+LF` 整屏上卷 1 行（row 0 → scrollback）；固定区随之上移 1 行——差分基准同步
+   * 失效（`prevFixed = null`），帧尾 `redrawFixed()` 在同一 DEC 2026 帧内全量重画复位
    * （零闪烁、面板不残不丢行）。
    */
   private scrollSingleRow(): void {
