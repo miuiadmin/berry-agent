@@ -1456,6 +1456,16 @@ describe('贴底设置面板真终端实拍锁（100×30 与 56×20、inline 与
       expect(narrowText).toContain('仅显示已配置渠道的模型'); // 视图 footerNote 不被覆盖
       expect(narrowText).toContain('s 仅本会话'); // 关键次要动作不被截掉
       expect(narrowLines[19] ?? '').toMatch(/Auto|工作区写/); // 底栏仍在屏底（行 20）
+      // 面板锚底（标题不在屏顶）+ 窄窗所选描述与视图说明上下并显的行序（冷读第 1 轮清偿：
+      // 全屏串 toContain 不辨行序——描述须在屏内且先于 footerNote 首行）
+      const narrowTitleRow = narrowLines.findIndex((line) => line.includes('切换模型'));
+      const narrowDescRow = narrowLines.findIndex((line) => line.includes('128K 上下文'));
+      const narrowNoteRow = narrowLines.findIndex((line) => line.includes('仅显示已配置渠道的模型'));
+      expect(narrowTitleRow).toBeGreaterThan(0);
+      expect(narrowDescRow).toBeGreaterThan(0);
+      expect(narrowDescRow).toBeLessThan(narrowNoteRow);
+      expect(narrowNoteRow).toBeLessThan(19); // 说明位在底栏之上
+      expect(narrowLines.findIndex((line) => line.includes('s 仅本会话'))).toBeGreaterThan(narrowNoteRow); // 页脚提示在说明位之下
       sendKey(session.name, 'Escape');
       await waitForScreen(
         'inline 56×20 /model 收层回主输入框',
@@ -1477,6 +1487,13 @@ describe('贴底设置面板真终端实拍锁（100×30 与 56×20、inline 与
       sendKey(session.name, 'Enter');
       await waitForScreen('owned /pwd 回执落屏', STEP_TIMEOUT_MS, session.name, (lines) =>
         lines.some((line) => line.includes('tui-tmux-picker-owned-ws-')),
+      );
+      // 短回执锚（单行可容于 56 列）：56×20 下面板上方仅余 1 行转录——以它证「面板上方保留可见转录行」
+      //（`/pwd` 回执在 56 列下折行，可视尾行只剩路径尾段，不可作稳定锚）
+      sendLiteral(session.name, '/rename owned-narrow-anchor');
+      sendKey(session.name, 'Enter');
+      await waitForScreen('owned 短回执锚落屏', STEP_TIMEOUT_MS, session.name, (lines) =>
+        lines.some((line) => line.includes('owned-narrow-anchor')),
       );
 
       // 1) 100×30 打开 /model：贴底替换 composer、上方转录可见、可见行 > 8
@@ -1521,10 +1538,22 @@ describe('贴底设置面板真终端实拍锁（100×30 与 56×20、inline 与
       const narrowTitleRow = narrowLines.findIndex((line) => line.includes('切换模型'));
       const narrowItemRows = narrowLines.slice(narrowTitleRow).filter((line) => /openai\/|anthropic\/|── /.test(line));
       expect(narrowItemRows.length).toBeGreaterThan(3); // 解除 ownedCap 二次夹紧（修前 56×20 仅余 3 行）
+      // 面板锚底三证（冷读第 1 轮清偿——07 篇 L220 ⑦「面板锚底、对话可见、下半屏无死黑」）：
+      // 标题不在屏顶、面板上方保留可见转录行、状态行贴第 20 行（下方无空黑行）
+      expect(narrowTitleRow).toBeGreaterThanOrEqual(1);
+      expect(narrowLines.slice(0, narrowTitleRow).join('\n')).toMatch(/owned-narrow-anchor/);
+      expect(narrowLines[19] ?? '').toMatch(/Auto|工作区写/);
       const narrowText = narrowLines.join('\n');
       expect(narrowText).toContain('128K 上下文');
       expect(narrowText).toContain('仅显示已配置渠道的模型');
       expect(narrowText).toContain('s 仅本会话');
+      // 窄窗所选描述与视图说明上下并显的行序（描述在上、footerNote 首行在下、页脚提示更下）
+      const narrowDescRow = narrowLines.findIndex((line) => line.includes('128K 上下文'));
+      const narrowNoteRow = narrowLines.findIndex((line) => line.includes('仅显示已配置渠道的模型'));
+      expect(narrowDescRow).toBeGreaterThan(0);
+      expect(narrowDescRow).toBeLessThan(narrowNoteRow);
+      expect(narrowNoteRow).toBeLessThan(19); // 说明位在底栏之上
+      expect(narrowLines.findIndex((line) => line.includes('s 仅本会话'))).toBeGreaterThan(narrowNoteRow);
 
       // 3) Esc 关闭 /model → 主输入框复现
       sendKey(session.name, 'Escape');
