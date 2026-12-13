@@ -167,6 +167,7 @@ import {
   sanitizeNotifyText,
 } from './osc.js';
 import { allocateFixedBudget, EDITOR_MIN_HEIGHT, fixedBudgetRows, overlayCapRows } from './fixed-budget.js';
+import { OverlaySampler, STREAM_PACING_PARAMS } from './stream-pacer.js';
 import { StatusLine } from '../status/status-line.js';
 import {
   COMPACTION_SECONDS_TICK_MS,
@@ -2305,6 +2306,18 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private thinkingHeaderBlockIndex: number | null = null;
   /**
+   * 轨道 A 直通旗（流式节拍律批①——07 §4.1 L220 ① 末段「全链路零延迟直通条件」）：
+   * 同步单测模式（无调度器）∨ 动效关 = 状态摘要不节流不缓存、全量即时直出。与驱动
+   * 节律门 streamReleasePacing 谓词同源取反（构造期一次定格——两旗皆 readonly）。
+   */
+  private readonly trackADirect: boolean;
+  /**
+   * 任务行活头覆盖采样位（轨道 A——L220 ①「活头判定与最小驻留窗」）：合法粗体活头
+   * 领沿生效并起窗，窗内新头入覆盖暂存、窗满由 tick 冲出（每窗至多换一次、右侧括号段
+   * 与计时起点零横跳）；换块清头 / 相位切换 / 终态同律复位（见各调用位注释）。
+   */
+  private readonly headSampler: OverlaySampler<string>;
+  /**
    * 失败原因**持有档**（失败直呈律 V-0 注②）：agent_end failed 的 errorMessage
    * 存账（终态揭示延后——批 4 持有档），retry_wait_end {aborted|exhausted} 揭示
    * 时消费（任务行态④单源承载〔V-3 注⑧：footer 尾注腿已退役〕）；消费即清、
@@ -2797,6 +2810,13 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 在构造位消费，须先于 osc 构造赋值；tick 定时器摆/不摆与 taskLine 禁用
     // 形两消费位在 start/装配尾
     this.animationsEnabled = options.animations ?? true;
+    // 轨道 A 直通旗 + 活头覆盖采样位装配（流式节拍律批①）：节拍数值取参数表单源
+    // （设计初值——真终端标定后回填），窗长经采样位构造参注入
+    this.trackADirect = this.scheduleFn === null || !this.animationsEnabled;
+    this.headSampler = new OverlaySampler<string>({
+      windowMs: STREAM_PACING_PARAMS.headMinDwellMs,
+      passthrough: this.trackADirect,
+    });
     // 收尾行时制（R29/spec-95）：注入优先、缺席系统探测——构造期定格（同屏一致）
     this.hourCycle = options.hourCycle ?? detectHourCycle();
     this.osc = new OscDisplay(io, {
@@ -3065,7 +3085,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
             new InlineDriver(driverIo, {
               ...driverOptions,
               fixedHeight: 4,
-              streamReleasePacing: this.scheduleFn !== null && this.animationsEnabled,
+              streamReleasePacing: !this.trackADirect,
             }));
     this.driver = assembleDriver(io, {
       viewStack: this.stack,
@@ -5025,6 +5045,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     if (record === undefined && this.taskLine.taskState !== 'compacting') return; // 无记录且未呈⑤——无任务行义
     if (this.taskLine.taskState === 'error') return; // ④在屏——任务行不动（收态不改写最新态）
     this.taskLine.goIdle(); // 先离场（态⑤ 守卫下的态①②③写入须在离场后）
+    this.headSampler.reset(); // 记录在场期拦下的活头不承接——采样位随离场复位（下一活头重新领沿）
     if (record === undefined) {
       this.touchFixed();
       return;
@@ -5985,6 +6006,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     // 残留）；新焦在飞（trackProgress 按会话净计数——聚焦位不参账）重建忙态
     // （界面美化役批 4：忙态呈现归任务行——中途附着 elapsed 无起点诚实缺席）
     this.taskLine.goIdle();
+    this.headSampler.reset(); // 重画清账——活头采样位随任务行归闲复位（切焦不承接他会话暂存）
     if ((this.inFlightBySession.get(sessionId) ?? 0) > 0) {
       this.taskLine.enterWorking();
     } else {
@@ -6053,16 +6075,31 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
+   * 活头写口（轨道 A 领沿与窗满冲出的统一落位——07 篇 L220 ①；写位闭集登记在
+   * compaction-write-register「拦下」栏）：同值零通知由组件自带（setThinkingHeader 等值
+   * 短路——在屏值全等的冲出不触 touchFixed）。态⑤ 守恒闸在此一处拦下（记录在场期任务行
+   * 零写入——内部账照常）。
+   */
+  private applyThinkingHead(text: string): void {
+    if (!this.compactionHoldsTaskLine) this.taskLine.setThinkingHeader(text);
+  }
+
+  /**
    * 任务行动画推帧（自驱定时器内调；公开面留装配侧手动驱动——忙态外
    * 零开销）。界面美化役批 4：忙态呈现（转轮/速度/耗时）迁移至任务行——
    * 状态行专注 footer 常驻段 + 闲态尾注，忙态不再驱动故不推帧。
    * Phase 0 P0-C：删除末尾无条件 touchFixed()，恢复 task-status-line.ts R80 隐藏守卫
    * （streamTailHidden === false 时由 taskLine.tick() → onChange → touchFixed() 正常驱动）。
+   * 流式节拍律批①（轨道 A）：活头最小驻留窗的窗满冲出在本位执行——offer 永不自行冲出，
+   * 冲出恒在 tick 位（帧序可预测；冲出值与在屏值全等时组件零通知——零触帧）。
    */
   tick(): void {
     if (!this.animationsEnabled) return; // 禁用形零推帧零重绘（挖掘 35 轮 B2+B4）
     if (!this.taskLine.isBusy) return;
     this.taskLine.tick();
+    // 轨道 A 活头窗满冲出（驻留窗未满 / 无暂存 / 等值——due 返 null 零开销）
+    const headDue = this.headSampler.due(this.now());
+    if (headDue !== null) this.applyThinkingHead(headDue.value);
     // 溢出释放排空腿（挖掘 43 轮件 B——首例 tick 触转录面）：停流期
     //（message_update 静默）积压仍在——tick 读主屏帧末快照推帧续释放（释放
     // 步进按「目标−已释放」差值驱动非每 tick 定增；与 message_update 帧同窗
@@ -9950,6 +9987,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         // 呈现面专属；speedView 观测面保持 raw〕）：须在 goIdle 首帧前落位，防
         // 中途帧携带终态已废速度；completed 复位（成功形终值冻结进仪表）
         this.speedSuppressed = event.status === 'aborted';
+        this.headSampler.reset(); // 终态失效——活头暂存槽清（任务行随下方 goIdle 离场）
         // 终态帧无条件失效显示缓存（sweep23-件2）：末轮 message_end 中间帧可
         // 在 turn_end 落账前按旧 usageTotal 强刷缓存（相位翻转/空窗两路同险），
         // 终帧若同相位且在 500ms 窗内持旧，陈值即冻结为 run 终读数（run 后
@@ -10042,6 +10080,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           this.lastTailKind = null;
           if (!this.compactionHoldsTaskLine) this.taskLine.enterThinking();
           this.thinkingHeaderBlockIndex = null; // 新消息——块身份账重开（R29/spec-97 块界判据）
+          this.headSampler.reset(); // 新消息——活头采样位复位（暂存槽 / 窗 / 在屏值账同清）
           this.modelCallStartedAt = this.now(); // R99 模型调用起点
         }
         break; // 正文流式归直播路——固定区零扰动（任务行 onChange 自触重画）
@@ -10072,26 +10111,33 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           if (tail === 'thinking') {
             if (!holdsTaskLine && this.taskLine.taskState !== 'thinking') this.taskLine.enterThinking();
             // 活状态头（流式节拍律批①——07 篇 L220 ① 活头判定；翻档 R29/spec-97）：纯散文
-            // 不出头（兜底「思考中」恒定），仅末思考块末条同行闭合的粗体标题行替位；块界
-            // 判据 = 末块在 content 的下标——换块清头重建（新块暂无合法标题行即兜底
-            // 「思考中」）；同块无命中沿用上一活头（不闪回、不硬造）
+            // 不出头（兜底「思考中」恒定），仅末思考块末条同行闭合的粗体标题行进驻留窗；
+            // 块界判据 = 末块在 content 的下标——换块清头重建 + 采样位复位（新块暂无合法
+            // 标题行即兜底「思考中」；防旧块暂存活头在窗满时覆写新块兜底词——含同相位双
+            // 思考块直连）；同块无命中沿用上一活头（不闪回、不硬造）
             const partialContent = event.partial.content; // tailBlockKind 已判数组非空（tail === 'thinking'）
             const blockIndex = Array.isArray(partialContent) ? partialContent.length - 1 : null;
             if (blockIndex !== this.thinkingHeaderBlockIndex) {
               this.thinkingHeaderBlockIndex = blockIndex;
               if (!holdsTaskLine) this.taskLine.setThinkingHeader(null);
+              this.headSampler.reset(); // 换块清头——暂存槽 / 窗 / 在屏值账同清
             }
             const header = thinkingTailHeader(event.partial);
             if (header !== null && !holdsTaskLine) {
-              // 思考相位任务行稳定呈现律（2026-12-09——07 篇 L271 批注）：律一·思考相位只收
-              // 活头，详情行不供数（原 R78「后续句入详情行」供数位退役：详情行随句读与行界
-              // 逐 delta 翻转令固定区行数逐 delta 变化、主屏尾段逐 delta 重排——`思考中`
+              // 轨道 A 覆盖采样（L220 ①）：无窗即领沿生效并起窗（最小驻留窗长取参数表）；
+              // 窗内新头入覆盖暂存、窗满由 tick 冲出——至多每窗一换（活头宽不再逐 delta
+              // 伸缩：右侧括号段零横跳、扫光相位起点不再反复归零）。思考相位任务行稳定
+              // 呈现律（2026-12-09——07 篇 L271 批注）律一维持：只收活头、详情行不供数
+              // （原 R78「后续句入详情行」供数位退役——详情行逐 delta 翻转是 `思考中`
               // 标签行闪烁的根因）；活头取法见 extractThinkingHead（消毒 + 空白折叠单行化
               // 已在提取位收口，超宽由组件让位律收口）
-              this.taskLine.setThinkingHeader(header);
+              const emitted = this.headSampler.offer(header, this.now());
+              if (emitted !== null) this.applyThinkingHead(emitted.value);
             }
-          } else if (tail === 'text') {
-            if (!holdsTaskLine && this.taskLine.taskState !== 'generating') {
+          } else {
+            // 相位切换（尾块非思考）——活头采样位复位：窗内暂存活头作废，不跨相位冲出
+            this.headSampler.reset();
+            if (tail === 'text' && !holdsTaskLine && this.taskLine.taskState !== 'generating') {
               this.taskLine.enterGenerating(hideForStreamTail);
             }
           }
@@ -10148,6 +10194,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
               : (this.readLegacyQueuePreviews()?.length ?? 0) > 0;
           // 守恒闸：记录在场期态① 回场与 R80 恢复位拦下（收态复原律按事件账重算）
           if (!this.compactionHoldsTaskLine) this.taskLine.endStream(hasToolCall || hasQueued);
+          this.headSampler.reset(); // 终态失效——活头暂存槽 / 窗同清（不跨消息冲出）
           // R99 模型调用计一次 + 累计时长结差（起点缺席〔中途附着〕只计数不计时）
           this.runModelCallCount += 1;
           if (this.modelCallStartedAt !== null) {

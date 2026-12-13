@@ -193,7 +193,10 @@ const CALL_REGISTER: readonly CallRegisterRow[] = [
   { enclosing: 'applyFocusedEvent', member: 'setStreamTailHidden', column: '拦下', count: 2 },
   { enclosing: 'applyFocusedEvent', member: 'enterRetry', column: '拦下', count: 1 },
   { enclosing: 'applyFocusedEvent', member: 'enterThinking', column: '拦下', count: 2 },
-  { enclosing: 'applyFocusedEvent', member: 'setThinkingHeader', column: '拦下', count: 2 },
+  // 活头写口（流式节拍律批①轨道 A）：领沿与窗满冲出经私有写口 applyThinkingHead 落位——
+  // 块界清头的 setThinkingHeader(null) 留在 applyFocusedEvent（换块清头重建）
+  { enclosing: 'applyFocusedEvent', member: 'setThinkingHeader', column: '拦下', count: 1 },
+  { enclosing: 'applyThinkingHead', member: 'setThinkingHeader', column: '拦下', count: 1 },
   { enclosing: 'applyFocusedEvent', member: 'enterGenerating', column: '拦下', count: 1 },
   { enclosing: 'applyFocusedEvent', member: 'setTool', column: '拦下', count: 2 },
   { enclosing: 'applyFocusedEvent', member: 'setDetailsText', column: '拦下', count: 1 },
