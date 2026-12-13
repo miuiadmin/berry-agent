@@ -138,6 +138,8 @@ import {
   type ShortcutChord,
   ShortcutsOverlay,
   type SurfaceView,
+  type ViewFixedSlot,
+  viewFixedSlotOf,
 } from '../surface/index.js';
 import {
   dialogueBlockCount,
@@ -285,7 +287,6 @@ import { ModelPicker, type ModelPickEntry } from '../panels/model-picker.js';
 import { RewindPicker } from '../panels/rewind-picker.js';
 import { PermissionsPicker, type PermissionTierEntry } from '../panels/permissions-picker.js';
 import { TuiModePicker } from '../panels/tui-mode-picker.js';
-import { PickerOverlayHost } from '../panels/picker-surface.js';
 import { DangerTierConfirm, type DangerConfirmPolicyInput } from '../panels/danger-tier-confirm.js';
 import { DiffViewer, type DiffProjectionMessage } from '../panels/diff-viewer.js';
 import { MarketPicker, type MarketPanelActions, type MarketPanelModel } from '../panels/market-picker.js';
@@ -294,7 +295,7 @@ import { ApprovalFullscreenViewer } from '../panels/approval-fullscreen.js';
 import { buildApprovalOptions, classifyApprovalRequest, type ApprovalPanelRequest } from '../blocks/approval-rule.js';
 import type { WizardPrompter } from '../../wizard-prompter.js';
 import { MemoryViewer, type MemoryViewerDataDeps } from '../memory/memory-viewer.js';
-import { ApprovalPanel, ConfirmPanel, fixedSlotOf, SelectPanel } from '../overlay/select-confirm.js';
+import { ApprovalPanel, ConfirmPanel, SelectPanel } from '../overlay/select-confirm.js';
 import { QuestionsPanel } from '../overlay/questions-panel.js';
 import { AutocompletePopup } from '../autocomplete/popup.js';
 import { CombinedAutocompleteProvider, type AutocompleteSources } from '../autocomplete/autocomplete.js';
@@ -4163,70 +4164,64 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
     return true;
   }
 
-  /** 是否已有在场全屏面板或 owned 底部区 picker（双向互斥单源——乙 F2） */
+  /** 是否已有在场全屏面板或贴底设置面板（双向互斥单源——乙 F2） */
   private hasOpenPanel(): boolean {
     return this.altHandle !== null || this.pickerHandle !== null;
   }
 
   /**
-   * picker 可开判据（互斥位 + owned 运行态——`openPicker` 守卫与开窗前置落位决策共用单源）：
-   * 既有全屏面板 / 底部区 picker / 视图栈在场（审批·确认·选择浮层）时两模式均不可开；
-   * owned 另须驱动在 running 态。
+   * 设置面板可开判据（2026-12-13 设置选择器贴底化批——07 篇 L220 ② 双向互斥单源）：
+   * 既有全屏面板 / 贴底设置面板 / 视图栈待答浮层（审批·多问问答·选择确认）或自由文本应答窗
+   * `inputAsk` 在场时两模式均拒开返 false（确保设置面板在场期 `askRows` 恒为 0）；下线备用屏
+   * 分支后两模式统一要求驱动处于 `running` 态。
    */
   private canOpenPicker(): boolean {
-    if (this.hasOpenPanel() || this.stack.size > 0) return false;
-    return !this.driver.geometry.ownsScreen || this.driver.lifecycle === 'running';
+    if (this.hasOpenPanel() || this.stack.size > 0 || this.inputAsk !== null) return false;
+    return this.driver.lifecycle === 'running';
   }
 
   /**
-   * 五枚 picker（`/model` `/thinking` `/permissions` `/theme` `/tui`）双模式统一开层（B8/B10——设计稿 §5.4 / §6.1 / §7.4）：
-   * - owned 模式：推入底部区 `ViewStack`（`presentation(): 'inline'` 替换 composer、草稿保留、零 1049）；
-   * - inline 模式：维持 `driver.openFull` 1049 往返恰一次，经 `PickerOverlayHost` 呈现 Panel overlay 形。
+   * 五枚设置选择器（`/model` `/thinking` `/permissions` `/theme` `/tui`）双模式统一入栈
+   * （2026-12-13 设置选择器贴底化批——07 篇 L220 ①②⑤）：
+   * 两种转录模式走同一条底部视图栈入栈路径（占编辑器槽位、草稿保留、状态行留屏底、
+   * 按内容定高、零 1049 备用屏切换、不挂起主屏、关闭零清屏且不清终端滚动缓冲、不抓鼠标）。
    */
   private openPicker(createView: (onExit: () => void) => SurfaceView): boolean {
-    // 双向互斥判据单源 canOpenPicker
     if (!this.canOpenPicker()) return false;
-    if (this.driver.geometry.ownsScreen) {
-      this.driver.discardPendingInput('escape+preedit');
-      this.disarmBacktrack();
-      this.disarmLeaderWindow();
-      this.closeShortcuts(); // R158：开面板前收速查（面板拥有完整键面）
-      this.editor.cancelPendingJump();
-      this.editor.clearPendingPreedit();
-      this.autocompleteCompleter.cancel();
-      this.popup.applyResult(null);
-      const view = createView(() => this.closePicker());
-      const prevOnClosed = view.onClosed?.bind(view);
-      let handle: OverlayHandle | null = null;
-      // 在 stack.open(view) 之前包好 onClosed 并记录 pickerView（乙 F1 / S1）：
-      // 1) stack.onChange 同步回调 syncAttentionTitle 时即可排除用户主动 picker、不误触 `[ ! ] 待处置` 标题与闪烁；
-      // 2) stack.open 内部 onChange 已同步触发 touchFixed，此处免冗余二次调用；
-      // 3) 若 onChange 同步关层，!handle.closed 守卫不将已闭句柄赋回 pickerHandle
-      view.onClosed = () => {
-        if (this.pickerView === view) this.pickerView = null;
-        if (handle !== null && this.pickerHandle === handle) {
-          this.pickerHandle = null;
-          this.touchFixed();
-        }
-        prevOnClosed?.();
-      };
-      this.pickerView = view;
-      handle = this.stack.open(view);
-      if (!handle.closed) {
-        this.pickerHandle = handle;
-      } else if (this.pickerView === view) {
-        this.pickerView = null;
+    this.driver.discardPendingInput('escape+preedit');
+    this.disarmBacktrack();
+    this.disarmLeaderWindow();
+    this.closeShortcuts(); // R158：开面板前收速查（面板拥有完整键面）
+    this.editor.cancelPendingJump();
+    this.editor.clearPendingPreedit();
+    this.autocompleteCompleter.cancel();
+    this.popup.applyResult(null);
+    const view = createView(() => this.closePicker());
+    const prevOnClosed = view.onClosed?.bind(view);
+    let handle: OverlayHandle | null = null;
+    // 在 stack.open(view) 之前包好 onClosed 并记录 pickerView（乙 F1 / S1）：
+    // 1) stack.onChange 同步回调 syncAttentionTitle 时即可豁免双模式贴底设置面板、不误触 `[ ! ] 待处置`；
+    // 2) stack.open 内部 onChange 已同步触发 touchFixed，此处免冗余二次调用；
+    // 3) 若 onChange 同步关层，!handle.closed 守卫不将已闭句柄赋回 pickerHandle
+    view.onClosed = () => {
+      if (this.pickerView === view) this.pickerView = null;
+      if (handle !== null && this.pickerHandle === handle) {
+        this.pickerHandle = null;
+        this.touchFixed();
       }
-      return true;
+      prevOnClosed?.();
+    };
+    this.pickerView = view;
+    handle = this.stack.open(view);
+    if (!handle.closed) {
+      this.pickerHandle = handle;
+    } else if (this.pickerView === view) {
+      this.pickerView = null;
     }
-    const view = createView(() => this.closeAlt());
-    const handle = this.openFullView(new PickerOverlayHost(view));
-    if (handle === null) return false;
-    this.altHandle = handle;
     return true;
   }
 
-  /** 关闭 owned 模式底部区在场 picker（幂等——onExit / collapseAltScreen / stop 共用） */
+  /** 关闭底部视图栈在场贴底设置面板（幂等——onExit / collapseAltScreen / 待答到达 / stop 共用） */
   private closePicker(): void {
     const handle = this.pickerHandle;
     if (handle === null) return;
@@ -4308,6 +4303,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           onSelect,
           onSelectSession,
           notice,
+          viewportRows: this.driver.geometry.rows,
           sessionId: this.sessionId,
           theme: this.theme,
           onExit,
@@ -4344,26 +4340,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
   }
 
   /**
-   * 开 `/tui` 屏幕模式选择器（屏幕模型 B10 第二笔——设计稿 §7.4 L321 / §10 B10；
-   * 建在 `ListSelectionView` Panel 面之上——owned 入底部区替换 composer、零 1049，
-   * inline 经 `PickerOverlayHost` 走 1049 往返恰一次；返 boolean 与 `openThinking` 同律）。
-   *
-   * 可选 `notice`（cr2 MINOR-2——宿主在 `settings.json` 格式异常期注入的「本次选定不会保存」提示文案）：
-   * 同一文案按承载模式**单落位、恰一处可见**——
-   * - owned（底部区承载）：只发转录区 notify warn（选择器上方即可见），选择器不带帧内提示；
-   * - inline（1049 副屏承载）：只落选择器标题下的帧内提示行——notify 行须待收层复起才补吐，发了徒留一行。
-   * 提示随选择器开窗落位：占用拒开时不出现（占用回执归宿主位）。
+   * 开 `/tui` 屏幕模式选择器（屏幕模型 B10 第二笔 + 2026-12-13 设置选择器贴底化批——
+   * 07 篇 L220 ⑥ / L289 ②）：双转录模式同走贴底设置面板入栈路径（零 1049 往返）；
+   * 可选 `notice`（宿主在 `settings.json` 格式异常期注入的「本次选定不会保存」提示）
+   * 双模式统一落面板帧内副标题位，不再在全屏转录模式下分叉发往转录通知。
    */
   openTuiModePicker(
     currentFullscreen: boolean,
     onSelect: (fullscreenTranscript: boolean) => void,
     notice?: string,
   ): boolean {
-    const owned = this.driver.geometry.ownsScreen;
-    const frameNotice = notice !== undefined && !owned ? notice : undefined;
-    if (notice !== undefined && owned && this.canOpenPicker()) {
-      this.notify(notice, { level: 'warn' });
-    }
     return this.openPicker(
       (onExit) =>
         new TuiModePicker({
@@ -4372,7 +4358,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
           theme: this.theme,
           onExit,
           onQuit: this.quitFromOverlay(),
-          ...(frameNotice !== undefined ? { notice: frameNotice } : {}),
+          ...(notice !== undefined ? { notice } : {}),
         }),
     );
   }
@@ -6440,6 +6426,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 编辑器仍换稿为空给应答（应答车复用主编辑器），恢复归空队退役位。
    */
   private activateInputAsk(ask: InputAsk): void {
+    // 双向互斥（2026-12-13 设置选择器贴底化批——07 篇 L220 ②）：设置面板在场时待答
+    // 交互（含自由文本应答窗 `inputAsk`）到达一律先自动收设置面板再呈应答窗
+    this.closePicker();
     // 开窗位 lone-ESC 挂起隔离（39 池 P4 typeahead 竞窗批）：开窗前按下的
     // ESC 判定窗（30ms）定时器尚在飞——不隔离则窗到点 settle 成键落入新开
     // 窗的键面（应答车无层栈可让路，busy 时直落打断腿——陈键改写为打断意
@@ -9001,6 +8990,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    */
   private openExitConfirm(count: number, activationKey?: string): void {
     if (this.exitConfirmHandle !== null && !this.exitConfirmHandle.closed) return;
+    this.closePicker();
     this.driver.discardPendingInput('escape+preedit');
     this.disarmBacktrack();
     this.disarmLeaderWindow();
@@ -9498,6 +9488,9 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * 的落定执法位；持槽者比对守卫使释放幂等）。
    */
   private activateAskLayer(waiter: AskLayerWaiter): void {
+    // 双向互斥（2026-12-13 设置选择器贴底化批——07 篇 L220 ②）：任意运行期待答浮层到达
+    // 一律先自动收在场设置面板再入栈（幂等——若上游 collapseAltScreen 已收则零动作）
+    this.closePicker();
     // 开层位 lone-ESC 挂起隔离 + IME 组字同收（39 池 P4 typeahead 竞窗批 +
     // 56 轮件 ②）：经驱动 scope 面 `'escape+preedit'`——开层前按下的 ESC 判定
     // 窗定时器尚在飞，不隔离则窗到点 settle 成键经层②占焦面板裁决（SelectPanel
@@ -10429,11 +10422,11 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
    * stack.onChange〔浮层开/关两触点〕。首行停机闸：stop 后迟到 abort/接续
    * 事件不得重启注意针（终退后零写出——trackProgress 同闸）。
    */
-  /** 栈内是否存在非 full 且非用户主动 picker 的待处置视图（乙 F1） */
+  /** 栈内是否存在非 full 且非贴底设置面板的待处置视图（乙 F1 + 2026-12-13 双模式注意态豁免） */
   private hasPendingBottomView(): boolean {
     for (const view of this.stack.contents) {
       const pres = view.presentation?.() ?? 'inline';
-      if (pres !== 'full' && view !== this.pickerView) return true;
+      if (pres !== 'full' && view !== this.pickerView && viewFixedSlotOf(view) !== 'settings-panel') return true;
     }
     return false;
   }
@@ -10715,26 +10708,26 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
         ? layoutQueuePreviewGroups(fetchedGroups, columns)
         : [];
     const contents = this.stack.contents;
-    // 审批组与常规组分带测量（件 B——2026-10-16 用户三反馈：审批面板迁底栈
-    // 带，量高仍入 overlay 预算单源）：审批组先量占满帽、常规组以残余帽再量
-    // ——两组之和 ≤ overlayCap（R69 四勘：帽式 = 预算 − 状态行 − ask − 编辑器保底槽，
-    // 让位腿不入预留）。ask 单槽律保证两组至多一组非空。
-    // 分组判据 = 视图槽位声明（B7——设计稿 §5.3「`instanceof ApprovalPanel` 分组退役，
-    // 改声明位」：`fixedSlot(): 'approval'` 即底栈带，未声明者归 overlay 常规段）
-    const approvalContents = contents.filter((c) => fixedSlotOf(c) === 'approval');
-    const regularContents = contents.filter((c) => fixedSlotOf(c) !== 'approval');
-    // B6 owned：视图承载段按栈序（非 full 视图——冷读接线对端 a「同序同长」）；composer 是否被
-    // Inline 视图替换（栈顶 Inline，或 Centered 对话框之下的前序 Inline——R-b / R-c）决定编辑器出流
-    const ownedTop = contents.filter((view) => (view.presentation?.() ?? 'inline') !== 'full');
-    const topPresentation = ownedTop.length > 0 ? (ownedTop[ownedTop.length - 1]!.presentation?.() ?? 'inline') : null;
+    // B6 / 2026-12-13 设置选择器贴底化批：非 full 底部视图栈（与承载段按序拉链）先同步终端总行数
+    // 给支持动态行帽的视图（如 /model 随 resize 重算 clamp(floor(rows × 0.4), 8, 16)）
+    const bottomViews = contents.filter((view) => (view.presentation?.() ?? 'inline') !== 'full');
+    for (const view of bottomViews) view.setViewportRows?.(rows);
+    // 槽位分诊单源 = `viewFixedSlotOf`（surface 层声明位——`settings-panel` 贴底设置面板 /
+    // `approval` 审批底栈带 / `overlay` 常规模态；零反向依赖 `panels/`）
+    const settingsPanelContents = bottomViews.filter((c) => viewFixedSlotOf(c) === 'settings-panel');
+    const approvalContents = bottomViews.filter((c) => viewFixedSlotOf(c) === 'approval');
+    const regularContents = bottomViews.filter((c) => viewFixedSlotOf(c) === 'overlay');
+    const hasSettingsPanel = settingsPanelContents.length > 0;
+    // B6 owned：composer 是否被 Inline 视图替换（栈顶 Inline，或 Centered 对话框之下的前序 Inline——R-b / R-c）决定编辑器出流
+    const topPresentation =
+      bottomViews.length > 0 ? (bottomViews[bottomViews.length - 1]!.presentation?.() ?? 'inline') : null;
     const belowPresentation =
-      ownedTop.length >= 2 ? (ownedTop[ownedTop.length - 2]!.presentation?.() ?? 'inline') : null;
+      bottomViews.length >= 2 ? (bottomViews[bottomViews.length - 2]!.presentation?.() ?? 'inline') : null;
     const ownedEditorReplaced =
       topPresentation === 'inline' || (topPresentation === 'centered' && belowPresentation === 'inline');
-    // 槽位判据同取 B7 声明位（`fixedSlotOf`——`instanceof` 分组已退役）
-    const ownedViews = ownedTop.map((view) => ({
+    const ownedViews = bottomViews.map((view) => ({
       content: view,
-      slot: fixedSlotOf(view) === 'approval' ? ('approval' as const) : ('overlay' as const),
+      slot: viewFixedSlotOf(view),
     }));
     // 编辑器聚焦 / 只读态在量高落位前同步（R70 失焦整块降档 + 失焦不画占位符；
     // R36 受控子代理只读态禁用占位同组）——量高先于态同步（measure 幂等无帧账
@@ -10776,9 +10769,16 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       editorSearchRows,
       // 上帧夹高（跨帧态输入——R69 夹高迟滞；null = 上帧非夹态）
       prevClampHeight: this.editorClampHeight ?? undefined,
-      // owned 接线（B6）：段序 / 预算上限 / 视图承载段——inline 分支不带本位（逐字节等价）
+      // owned 接线（B6 + 2026-12-13 设置选择器贴底化批）：仅五枚贴底设置面板在场时解除
+      // ownedCap（终端高三分之二）二次夹紧（总高上限同 inline 取 rows − 1）；编辑器与运行期模态维持 ownedCap
       ...(ownsScreen
-        ? { owned: { views: ownedViews, editorReplaced: ownedEditorReplaced, maxTotalRows: ownedCap } }
+        ? {
+            owned: {
+              views: ownedViews,
+              editorReplaced: ownedEditorReplaced,
+              ...(hasSettingsPanel ? {} : { maxTotalRows: ownedCap }),
+            },
+          }
         : {}),
       todo: this.todoPanel.measure(columns),
       // 任务行想占行数（R78 详情行起 measure 可为 2..4 = header + 内联溢出行 / 详情行；
@@ -10797,6 +10797,7 @@ export class TuiBackend implements UiBackend<AgentMessage>, AltScreenPrimary {
       popup: this.popup.visible && this.stack.size === 0 ? this.popup.measure(columns) : 0,
       overlayRegular: regularContents,
       overlayApproval: approvalContents,
+      settingsPanels: settingsPanelContents,
       askRows:
         this.inputAsk === null
           ? 0
@@ -10922,6 +10923,8 @@ export interface FixedLayoutMeasure {
   /** overlay 常规组（confirm / select——R29 编辑器上方段）与审批组（R29 底栈带） */
   readonly overlayRegular: readonly OverlayContent[];
   readonly overlayApproval: readonly OverlayContent[];
+  /** 贴底设置面板组（2026-12-13 设置选择器贴底化批——inline 占编辑器槽位替换编辑器；缺席视为空） */
+  readonly settingsPanels?: readonly SurfaceView[];
   /** ask 提示行想占行数（1 / 0） */
   readonly askRows: number;
   readonly tool: number;
@@ -10942,12 +10945,12 @@ export interface FixedLayoutMeasure {
    * `editor.setMaxHeight` 同值）。缺席 = inline 段序（逐字节等价）。
    */
   readonly owned?: {
-    /** 视图栈承载段（栈序；槽位 overlay / approval） */
-    readonly views: readonly { readonly content: SurfaceView; readonly slot: 'overlay' | 'approval' }[];
+    /** 视图栈承载段（栈序；槽位 overlay / approval / settings-panel） */
+    readonly views: readonly { readonly content: SurfaceView; readonly slot: ViewFixedSlot }[];
     /** 编辑器是否被 Inline 视图替换（出流——草稿不销毁只不呈现） */
     readonly editorReplaced: boolean;
-    /** 底部区预算上限（`composer_height_limit` 对偶） */
-    readonly maxTotalRows: number;
+    /** 底部区预算上限（`composer_height_limit` 对偶；贴底设置面板在场时缺席即解除三分之二二次夹紧） */
+    readonly maxTotalRows?: number;
   };
   /** 各段直渲回调（纯函数不自持组件——由编排层注入闭包） */
   readonly renderSegments: {
@@ -11003,6 +11006,16 @@ function measureOverlayStack(contents: readonly OverlayContent[], columns: numbe
     remaining = Math.max(0, remaining - capped);
   }
   return heights;
+}
+
+/**
+ * 贴底设置面板外硬帽（2026-12-13 设置选择器贴底化批——07 篇 L220 ①，双模式同式）：
+ * `max(1, 预算行 − 状态行保底 1 行)`——低段 `jobs` / `tool` 与 `todo` / `task` / `queue` 同属
+ * 让位腿不入外硬帽预扣（消除先算帽后算实占高的循环依赖、防低段反噬设置面板）；面板量高
+ * 得出后计入 `overlaySum`，余段按既有余量式与牺牲梯分行或让位。
+ */
+function settingsPanelCap(budgetRows: number): number {
+  return Math.max(1, budgetRows - 1);
 }
 
 /** 可见排队段渲染（R58 两组形 + 旧单组兼容形——按预算钳幅逐行写出，部分呈现退化） */
@@ -11080,9 +11093,13 @@ function renderQueueSegment(
 export function layoutFixed(m: FixedLayoutMeasure): FixedLayoutResult {
   if (m.owned !== undefined) return layoutOwnedFixed(m);
   const { columns, rows } = m;
+  const settingsPanels = m.settingsPanels ?? [];
+  const hasSettingsPanel = settingsPanels.length > 0;
   const usingGroupedQueue = m.groupedQueueLines.length > 0;
-  // 编辑器必保下限（让位腿占行判定式——内容地板：空稿形 = 1、多行稿保帽内内容行〔含回搜行〕）
-  const editorFloor = Math.min(m.editorMeasure, Math.max(EDITOR_MIN_HEIGHT, m.editorContentRows));
+  // 贴底设置面板在场时编辑器隐藏、占高与内容地板归 0（07 篇 L220 ①——草稿保留在编辑器模型）
+  const editorFloor = hasSettingsPanel
+    ? 0
+    : Math.min(m.editorMeasure, Math.max(EDITOR_MIN_HEIGHT, m.editorContentRows));
   const queuePresent = usingGroupedQueue || (m.queueLegacyEnabled && m.queuePreviews.length > 0);
   // 排队清单想占行数：分组形取分组排版总行数，旧单组形取帽内条数 + 超帽折行 1
   const queueWantedRows = usingGroupedQueue
@@ -11093,20 +11110,33 @@ export function layoutFixed(m: FixedLayoutMeasure): FixedLayoutResult {
   const budgetRows = fixedBudgetRows(rows);
   // 任务行 header 占位（在场 = 想占行数 > 0——详情行最低优先让位腿不参与帽与三外挂腿先占，R78 × B4）
   const taskHeaderRows = m.taskWanted > 0 ? 1 : 0;
-  // overlay 视口帽（fx2-B → R69 四勘）：max(0, 预算 − 状态行想占高 − ask 行 − 编辑器保底槽
-  // min(内容行数, EDITOR_RESERVE_ROWS)）——恒满高族先取满高；任务行 / 排队行 / JobPanel 是让位腿
-  // 不入预留。帽式单源 = `overlayCapRows`（fixed-budget.ts——B6 冷读乙路 F2：owned 分支同引、
-  // 两分支不得各写一份；弹层余量式在 allocateFixedBudget 同取保底槽）
-  const overlayCap = overlayCapRows({
-    budgetRows,
-    statusWanted: m.statusWanted,
-    askRows: m.askRows,
-    editorContentRows: m.editorContentRows,
-  });
-  const approvalHeights = measureOverlayStack(m.overlayApproval, columns, overlayCap);
-  const approvalSum = approvalHeights.reduce((sum, h) => sum + h, 0);
-  const overlayHeights = measureOverlayStack(m.overlayRegular, columns, Math.max(0, overlayCap - approvalSum));
-  const overlaySum = approvalSum + overlayHeights.reduce((sum, h) => sum + h, 0);
+  // 视图帽：贴底设置面板外硬帽 = max(1, 预算行 − 状态行保底 1 行)（低段 jobs/tool 不入预扣，
+  // 矮屏空间紧时 tool → todo → 状态行行 2 先于设置面板收缩）；运行期模态沿用 overlayCapRows
+  let settingsHeights: number[] = [];
+  let approvalHeights: number[];
+  let overlayHeights: number[];
+  let overlaySum: number;
+  if (hasSettingsPanel) {
+    const cap = settingsPanelCap(budgetRows);
+    settingsHeights = measureOverlayStack(settingsPanels, columns, cap);
+    const settingsSum = settingsHeights.reduce((sum, h) => sum + h, 0);
+    const remain = Math.max(0, cap - settingsSum);
+    approvalHeights = measureOverlayStack(m.overlayApproval, columns, remain);
+    const approvalSum = approvalHeights.reduce((sum, h) => sum + h, 0);
+    overlayHeights = measureOverlayStack(m.overlayRegular, columns, Math.max(0, remain - approvalSum));
+    overlaySum = settingsSum + approvalSum + overlayHeights.reduce((sum, h) => sum + h, 0);
+  } else {
+    const overlayCap = overlayCapRows({
+      budgetRows,
+      statusWanted: m.statusWanted,
+      askRows: m.askRows,
+      editorContentRows: m.editorContentRows,
+    });
+    approvalHeights = measureOverlayStack(m.overlayApproval, columns, overlayCap);
+    const approvalSum = approvalHeights.reduce((sum, h) => sum + h, 0);
+    overlayHeights = measureOverlayStack(m.overlayRegular, columns, Math.max(0, overlayCap - approvalSum));
+    overlaySum = approvalSum + overlayHeights.reduce((sum, h) => sum + h, 0);
+  }
   // 任务行 / 排队行 / 后台任务行三外挂腿占行裁决（最小必保段超截断预算时整段隐——
   // 「先缩后隐」梯末位语义；任务行优先于排队行）。任务行 header 行沿本律恒先保
   // （R78 × B4 让位律：header 行沿既有「最小必保段超截断预算时整段隐」律）
@@ -11150,13 +11180,13 @@ export function layoutFixed(m: FixedLayoutMeasure): FixedLayoutResult {
     overlay: overlaySum,
     ask: m.askRows,
     popup: m.popup,
-    editor: m.editorMeasure,
-    editorContent: m.editorContentRows,
-    editorSearchRows: m.editorSearchRows,
+    editor: hasSettingsPanel ? 0 : m.editorMeasure,
+    editorContent: hasSettingsPanel ? 0 : m.editorContentRows,
+    editorSearchRows: hasSettingsPanel ? 0 : m.editorSearchRows,
     todo: m.todo,
     tool: m.tool,
     statusWanted: m.statusWanted,
-    prevClampHeight: m.prevClampHeight,
+    prevClampHeight: hasSettingsPanel ? undefined : m.prevClampHeight,
     // 速查只在直渲闭包在场时入预算（段不出则高不占——预算与段列表同账）
     shortcuts: m.renderSegments.shortcuts !== undefined ? m.shortcuts : undefined,
   });
@@ -11203,8 +11233,19 @@ export function layoutFixed(m: FixedLayoutMeasure): FixedLayoutResult {
     if (height > 0)
       segments.push({ id: 'overlay', height, render: (buffer, region) => content.render(buffer, region) });
   }
-  // 段六：编辑器（光标声明经 EditorView setCursor → 驱动 setFixedLayout 声明位落 cup）
-  segments.push({ id: 'editor', height: budget.editor, render: r.editor, cursorOwner: true });
+  // 段六：贴底设置面板（设置选择器在场时占编辑器槽位、编辑器隐藏但草稿保留——07 篇 L220 ① / L279）
+  // 或常规编辑器（光标声明经 EditorView setCursor → 驱动 setFixedLayout 声明位落 cup）
+  if (hasSettingsPanel) {
+    for (let i = 0; i < settingsPanels.length; i++) {
+      const content = settingsPanels[i]!;
+      const height = settingsHeights[i]!;
+      if (height > 0) {
+        segments.push({ id: 'settings-panel', height, render: (buffer, region) => content.render(buffer, region) });
+      }
+    }
+  } else {
+    segments.push({ id: 'editor', height: budget.editor, render: r.editor, cursorOwner: true });
+  }
   // 段七：input-ask 提示行（3a R62 inline 例外——维持编辑器下方、不占 above 槽位；恒保不截；R148(a) 异会话 sourceLabel 占 3 行）
   if (m.askRows > 0) segments.push({ id: 'ask', height: m.askRows, render: r.ask });
   // 段八：状态行底栏三行栈（V-4 注⑪① 笔3——行1 仪表 + 行2 环境；极小终端行2 让位可 1）
@@ -11278,6 +11319,7 @@ function measureOwnedViews(
 function layoutOwnedFixed(m: FixedLayoutMeasure): FixedLayoutResult {
   const owned = m.owned!;
   const { columns, rows } = m;
+  const hasSettingsPanel = owned.views.some((view) => view.slot === 'settings-panel');
   const usingGroupedQueue = m.groupedQueueLines.length > 0;
   const editorFloor = owned.editorReplaced
     ? 0
@@ -11288,18 +11330,19 @@ function layoutOwnedFixed(m: FixedLayoutMeasure): FixedLayoutResult {
     : queuePresent
       ? Math.min(m.queuePreviews.length, QUEUE_PREVIEW_LIMIT) + (m.queuePreviews.length > QUEUE_PREVIEW_LIMIT ? 1 : 0)
       : 0;
-  const budgetRows = fixedBudgetRows(rows, owned.maxTotalRows);
-  // 视图帽式并入 R69 四勘（B6 冷读乙路 F2——修前仍是泳线基线旧式：扣任务行 / 排队行 + 编辑器内容地板
-  // editorFloor，令 24 行屏帽 16 配 10 行稿时 8 行对话框只剩 5 行、14 行稿只剩 1 行）：帽 =
-  // `overlayCapRows` 单源——预算 − 状态行想占高 − ask 行 − 编辑器保底槽 min(内容行数, 3)；让位腿
-  //（任务行 / 排队行 / JobPanel）不入帽式、按余量让位（下方 taskRows / queueRows / jobRows 判定式）。
-  // 编辑器被 Inline 视图替换时内容行数供 0（保底槽 0——帽只扣状态行与 ask）
-  const overlayCap = overlayCapRows({
-    budgetRows,
-    statusWanted: m.statusWanted,
-    askRows: m.askRows,
-    editorContentRows: owned.editorReplaced ? 0 : m.editorContentRows,
-  });
+  // 贴底设置面板在场时解除 ownedCap 二次夹紧，总高上限取 rows − 1（与 inline 同式——07 篇 L220 ①）；
+  // 编辑器与运行期模态维持 owned.maxTotalRows 既有夹紧
+  const budgetRows = hasSettingsPanel ? fixedBudgetRows(rows) : fixedBudgetRows(rows, owned.maxTotalRows);
+  // 贴底设置面板外硬帽 = max(1, 预算行 − 状态行保底 1 行)（低段让位腿不入预扣，tool → todo → 状态行行 2
+  // 先于设置面板收缩）；运行期模态沿用 R69 四勘 overlayCapRows
+  const overlayCap = hasSettingsPanel
+    ? settingsPanelCap(budgetRows)
+    : overlayCapRows({
+        budgetRows,
+        statusWanted: m.statusWanted,
+        askRows: m.askRows,
+        editorContentRows: owned.editorReplaced ? 0 : m.editorContentRows,
+      });
   const viewHeights = measureOwnedViews(owned.views, columns, overlayCap);
   const overlaySum = viewHeights.reduce((sum, h) => sum + h, 0);
   const taskHeaderRows = m.taskWanted > 0 ? 1 : 0;
@@ -11335,6 +11378,8 @@ function layoutOwnedFixed(m: FixedLayoutMeasure): FixedLayoutResult {
   const externalRows = taskRows + queueRows + jobRows;
   // PR-B 甲 F3 = 乙 F1：传给 allocateFixedBudget 的 maxTotalRows 须扣除三外挂腿高度（下界安全至少 1），
   // 守「梯总额 + 三外挂腿 ≤ owned.maxTotalRows」不变式（修前传未扣减的 owned.maxTotalRows 致总高越帽）
+  const ownedBudgetCap =
+    hasSettingsPanel || owned.maxTotalRows === undefined ? undefined : Math.max(1, owned.maxTotalRows - externalRows);
   const budget = allocateFixedBudget(
     {
       viewportRows: rows - externalRows,
@@ -11356,7 +11401,7 @@ function layoutOwnedFixed(m: FixedLayoutMeasure): FixedLayoutResult {
       prevClampHeight: owned.editorReplaced ? undefined : m.prevClampHeight,
       shortcuts: m.renderSegments.shortcuts !== undefined ? m.shortcuts : undefined,
     },
-    Math.max(1, owned.maxTotalRows - externalRows),
+    ownedBudgetCap,
   );
   const r = m.renderSegments;
   const segments: FixedSegment[] = [];

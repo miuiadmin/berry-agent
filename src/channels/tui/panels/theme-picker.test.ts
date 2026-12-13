@@ -16,7 +16,6 @@ import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
 import { CellGrid, color256, colorRgb, colorRgbOf, stringWidth, type ColorValue } from '../../engine/index.js';
 import { bandSwatchOf, previewThemeOf, swatchOf, ThemePicker } from './theme-picker.js';
 import type { ThemePickEntry, ThemePickerOptions } from './theme-picker.js';
-import { PickerOverlayHost } from './picker-surface.js';
 import { displayLabel } from '../keys/hint.js';
 import { builtinPalette, DARK_PALETTE, resolveTheme } from '../theme/index.js';
 import { overlayBoard } from '../theme/custom.js';
@@ -478,19 +477,5 @@ describe('previewThemeOf / swatchOf / bandSwatchOf 纯函数色深同源锁（�
     expect(footer60).toContain('enter 选定（立即生效并保存）');
     expect(footer60).toContain('esc 返回');
     expect(footer60).toContain('复制名');
-  });
-});
-
-describe('PickerOverlayHost 转发 setMaxHeight 与 completion（甲 N3）', () => {
-  it('render 向内层同步 setMaxHeight(region.height)，并转发 completion()', () => {
-    const { picker } = makePicker({ current: 'dark' });
-    const spy = vi.spyOn(picker, 'setMaxHeight');
-    const host = new PickerOverlayHost(picker);
-    expect(host.completion()).toBe('active');
-    const grid = new CellGrid(100, 12);
-    host.render(grid, { row: 0, col: 0, width: 100, height: 12 });
-    expect(spy).toHaveBeenCalledWith(12);
-    host.handleEvent(k('escape'));
-    expect(host.completion()).toBe('cancelled');
   });
 });
