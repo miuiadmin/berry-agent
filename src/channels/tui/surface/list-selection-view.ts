@@ -17,10 +17,14 @@
  *   `fitDescColumn`（max 名称宽 + 2、帽 70%、`AutoAllRows` 列宽模式）——`fitRowSegments`
  *   右对齐制在选择器位退役；`SelectionRowDisplay` 缺省 `Wrapped`（描述续行对齐描述列）、
  *   `SingleLine` 供大清单；`SelectionDescriptionLayout` 三档 `Columns` /
- *   `HideWhenNarrow{24}` / `SelectedBelowWhenNarrow{24}`；
+ *   `HideWhenNarrow{24}` / `SelectedBelowWhenNarrow{24}`（末档窄窗命中时所选条目描述落
+ *   页脚说明位、与视图 `footerNote` 上下并显——2026-12-13 设置选择器贴底化批）；
+ *   `hideNumberingOverNine`（仅五枚贴底设置面板启用）——可编号启用项数 `> 9` 时全表
+ *   去编号、不留槽宽、数字直达关闭；
  * - **R166 搜索三分与粘贴规范化**：`searchMode: 'none' | 'immediate' | { onDemand }`；
  *   搜索激活后才去编号；搜索行恒占列表上方 1 行；OnDemand 态 Esc 仅退搜索、Enter 接受
  *   当前行；过滤保留原选中、空结果 Enter 取消；`normalizePastedQuery` 接入 paste 事件轨；
+ *   查询非空时仅保留其下有命中条目的所属最近前序分组头（零命中零分组头）；
  * - **R168 Chrome、8 行帽与让位序**：`headerGap` 缺省 1、标题与条目 2 列缩进（panel
  *   surface 在场时的 inset）、头部裁切留 1 行 `[… N 行]` dim；条目超视口时上下指示位
  *   各 1 行恒预留（滚动高度稳定——仅画隐藏侧 `↑`／`↓`，accent 派生，`moreHint` 计数文案
@@ -207,7 +211,7 @@ export interface ListSelectionViewOptions {
   readonly headerGap?: number;
   /** 页脚键位提示（两段着色 + 整段让位；tab / 行级提示在场时被替代或追加） */
   readonly footerHint?: readonly HintSegment[];
-  /** 页脚说明（dim；`selectedBelowWhenNarrow` 命中时让位给选中项描述） */
+  /** 页脚说明（dim；`selectedBelowWhenNarrow` 命中时所选条目描述在上、本说明在下紧邻并显） */
   readonly footerNote?: string;
   /** Tab 条（R170） */
   readonly tabs?: readonly SelectionTab[];
@@ -223,6 +227,13 @@ export interface ListSelectionViewOptions {
   readonly initialSearchQuery?: string;
   /** 行前自动编号与数字直达（缺省 true） */
   readonly autoNumberShortcuts?: boolean;
+  /**
+   * 整表超 9 项去编号律（2026-12-13 设置选择器贴底化批——仅五枚贴底设置面板启用；缺省 false =
+   * 内联运行期模态消费方零回归）：可编号启用项数（启用、非 `childLabel` 子项、非 `sectionHeader`
+   * 分组头）`> 9` 时全表所有行不显示数字直达编号、不留编号槽宽（前缀统一 `{›|空格} `），
+   * 且数字键 `1`–`9` 直达同步关闭；`≤ 9` 维持编号与禁用／子项既有对齐。
+   */
+  readonly hideNumberingOverNine?: boolean;
   /** 可见行帽（缺省 8；`null` = 不设帽——`full` 长清单查看器声明位） */
   readonly maxVisibleRows?: number | null;
   /** 过滤收缩后仍保结果区行预算（大清单查看器） */
@@ -773,8 +784,10 @@ export class ListSelectionView implements SurfaceView {
   private readonly searchMode: ListSearchMode;
   private readonly searchPlaceholder: string | undefined;
   private readonly autoNumberShortcuts: boolean;
+  /** 整表超 9 项去编号律开关（仅五枚贴底设置面板启用） */
+  private readonly hideNumberingOverNine: boolean;
   /** 可见行帽（null = 不设帽——`full` 长清单查看器声明位） */
-  private readonly maxVisibleRows: number | null;
+  private maxVisibleRows: number | null;
   private readonly reserveResultRows: boolean;
   private readonly columnConfig: ColumnConfig;
   private readonly rowDisplay: ListRowDisplay;
@@ -842,6 +855,7 @@ export class ListSelectionView implements SurfaceView {
     this.searchMode = options.searchMode ?? 'none';
     this.searchPlaceholder = this.searchMode === 'none' ? undefined : options.searchPlaceholder;
     this.autoNumberShortcuts = options.autoNumberShortcuts ?? true;
+    this.hideNumberingOverNine = options.hideNumberingOverNine === true;
     this.maxVisibleRows =
       options.maxVisibleRows === null
         ? null
@@ -1019,6 +1033,39 @@ export class ListSelectionView implements SurfaceView {
     this.maxHeight = Math.max(0, Math.floor(maxHeight));
   }
 
+  /**
+   * 内可见行帽外部重设（2026-12-13 设置选择器贴底化批——`/model` 行帽随终端高度
+   * `clamp(floor(行数 × 0.4), 8, 16)` 在场期动态重算的落位）：同值早退零扰动；
+   * 变更即清上帧实显行数（翻页步幅 / 取景窗随新帽即时收敛——否则旧帽下的实显数
+   * 会把新帽压回旧窗）、保留选中并按新帽重校取景窗。`null` = 不设帽。
+   */
+  setMaxVisibleRows(rows: number | null): void {
+    const next = rows === null ? null : Math.max(1, Math.floor(rows));
+    if (next === this.maxVisibleRows) return;
+    this.maxVisibleRows = next;
+    this.renderedItems = 0;
+    const len = this.visibleLength();
+    const visible = this.scrollWindow(len);
+    // 帽增大时窗顶先回拉（2026-12-13 冷读第 1 轮清偿）：`ensureVisible` 只保证选中行
+    // 落窗内、从不回拉——选中停在列表尾段（窗顶停在旧帽的末尾窗）时终端增高令行帽
+    // 8 → 16，窗顶不回拉则实显仍只有旧帽的尾段条目、上方照挂「↑ N 更多」，行帽随
+    // 终端高度动态扩容形同失效；`null`（不设帽）同路——窗顶归零全显
+    this.scrollTop = Math.min(this.scrollTop, Math.max(0, len - visible));
+    this.ensureVisible(len, visible);
+  }
+
+  /**
+   * 页脚占行数只读量（2026-12-13 冷读第 1 轮清偿）：底部说明行集（视图 `footerNote`
+   * 折行 + `selectedBelowWhenNarrow` 命中时所选条目描述折行）+ 键位提示行数——与
+   * `measure` / `render` 同一 `frame` 账。供带并排侧栏的宿主视图（`ThemePicker`
+   * 宽屏并排态）按同一宽算「侧栏共享内容区 = 总高 − 页脚」的扣减位：`measure` 既有
+   * 「并排侧栏不计高」契约不变，侧栏量高由宿主自取。
+   */
+  measureFooterRows(width: number): number {
+    const f = this.frame(width);
+    return f.noteLines.length + f.hintHeight;
+  }
+
   /** 取最近一次接受的行（父视图重建时续接——`take_last_selected_index` 对位） */
   takeLastSelectedIndex(): number | null {
     const value = this.lastSelectedActual;
@@ -1088,9 +1135,25 @@ export class ListSelectionView implements SurfaceView {
     if (this.searchFieldVisible && this.query !== '') {
       const query = this.query.toLowerCase();
       this.filteredIndices = [];
+      // 搜索态分组头保留（2026-12-13 设置选择器贴底化批——补齐 R166）：普通条目按子串
+      // 不区分大小写匹配；分组头（`sectionHeader`——不要求自填 `searchValue`）不独立成行，
+      // 仅当其下出现命中条目时把该条目**所属最近前序分组头**一并纳入（头纳入即清位——
+      // 同组多条命中只纳一次，去重保序）；全表零命中时零分组头、正常呈空态文案
+      let pendingHeader: number | null = null;
       for (let i = 0; i < items.length; i++) {
-        const value = items[i]!.searchValue;
-        if (value !== undefined && value.toLowerCase().includes(query)) this.filteredIndices.push(i);
+        const item = items[i]!;
+        if (item.sectionHeader === true) {
+          pendingHeader = i;
+          continue;
+        }
+        const value = item.searchValue;
+        if (value !== undefined && value.toLowerCase().includes(query)) {
+          if (pendingHeader !== null) {
+            this.filteredIndices.push(pendingHeader);
+            pendingHeader = null;
+          }
+          this.filteredIndices.push(i);
+        }
       }
     } else {
       this.filteredIndices = items.map((_, i) => i);
@@ -1561,7 +1624,8 @@ export class ListSelectionView implements SurfaceView {
       this.selectShortcut(hit);
       return;
     }
-    if (this.autoNumberShortcuts && ch >= '1' && ch <= '9') {
+    // 整表超 9 项去编号态下数字直达关闭（编号不在场——数字键不劫）
+    if (this.autoNumberShortcuts && !this.numberingSuppressed() && ch >= '1' && ch <= '9') {
       const target = this.actualIndexForNumber(Number(ch));
       if (target !== null) this.selectShortcut(target);
     }
@@ -1643,16 +1707,22 @@ export class ListSelectionView implements SurfaceView {
     return shouldShowSelectedBelow(this.columnConfig.descriptionLayout, Math.max(1, width), descCol);
   }
 
-  /** 页脚说明行集（选中项描述落页脚时替代视图级 note——dim） */
+  /**
+   * 页脚说明行集（`selectedBelowWhenNarrow` 命中时所选条目描述与视图级 note 上下并显
+   * ——2026-12-13 设置选择器贴底化批：所选条目描述在上、视图 `footerNote` 在下，均 dim、
+   * 紧邻堆叠不插空行、不覆盖 note；描述取值与行内同源 `selectedDescription ?? description`；
+   * 无选中或选中项无描述时仅呈 note）。
+   */
   private footerNoteLines(width: number, showSelected: boolean): string[] {
-    let note = this.footerNote;
-    if (showSelected) {
-      const selected = this.selectedIndex === null ? undefined : this.activeItems()[this.selectedIndex];
-      if (selected?.description !== undefined) note = selected.description;
-    }
-    const lines = note === undefined ? [] : wrapText(note, Math.max(1, width), { hangingIndent: false });
-    if (!this.reserveResultRows || !showSelected) return lines;
-    let height = lines.length;
+    const wrap = (text: string): string[] => wrapText(text, Math.max(1, width), { hangingIndent: false });
+    const noteLines = this.footerNote === undefined ? [] : wrap(this.footerNote);
+    if (!showSelected) return noteLines;
+    const selected = this.selectedIndex === null ? undefined : this.activeItems()[this.selectedIndex];
+    const description = selected?.selectedDescription ?? selected?.description;
+    const lines = description === undefined ? [...noteLines] : [...wrap(description), ...noteLines];
+    if (!this.reserveResultRows) return lines;
+    // 保高口径 = max(各条目描述折行数) + footerNote 折行数（两者上下并显，逐条目切换不跳高）
+    let maxDescription = 0;
     const lists: readonly (readonly SelectionItem[])[] = [
       this.items,
       this.searchItems,
@@ -1660,12 +1730,11 @@ export class ListSelectionView implements SurfaceView {
     ];
     for (const list of lists) {
       for (const item of list) {
-        if (item.description !== undefined)
-          height = Math.max(height, wrapText(item.description, Math.max(1, width), { hangingIndent: false }).length);
+        const text = item.selectedDescription ?? item.description;
+        if (text !== undefined) maxDescription = Math.max(maxDescription, wrap(text).length);
       }
     }
-    if (this.footerNote !== undefined)
-      height = Math.max(height, wrapText(this.footerNote, Math.max(1, width), { hangingIndent: false }).length);
+    const height = maxDescription + noteLines.length;
     return lines.concat(Array.from({ length: Math.max(0, height - lines.length) }, () => ''));
   }
 
@@ -1683,11 +1752,10 @@ export class ListSelectionView implements SurfaceView {
   }
 
   /**
-   * 排版行集（R165 行形成形位）：沟槽 `{›|空格} {n}. `——n 仅对启用非子项递增，禁用 /
-   * 节头 / 子项与第 10 行起等宽空槽；搜索在场即去编号（R166）；` (current)` 并入名称；
-   * 编号面 `displayShortcut` 以 `(键)` 缀名、不编号面替代数字位。
+   * 可编号启用项数（启用、非 `childLabel` 子项、非 `sectionHeader` 分组头——当前过滤集内）：
+   * 行沟槽数字位宽与整表超 9 项去编号律的判据。
    */
-  private buildRows(): DisplayRow[] {
+  private numberableEnabledCount(): number {
     const items = this.activeItems();
     let enabledCount = 0;
     for (const actual of this.filteredIndices) {
@@ -1700,7 +1768,26 @@ export class ListSelectionView implements SurfaceView {
       )
         enabledCount += 1;
     }
+    return enabledCount;
+  }
+
+  /** 整表去编号态（`hideNumberingOverNine` 在场 ∧ 搜索未激活 ∧ 可编号启用项数 > 9） */
+  private numberingSuppressed(): boolean {
+    return this.hideNumberingOverNine && !this.searchFieldVisible && this.numberableEnabledCount() > 9;
+  }
+
+  /**
+   * 排版行集（R165 行形成形位）：沟槽 `{›|空格} {n}. `——n 仅对启用非子项递增，禁用 /
+   * 节头 / 子项与第 10 行起等宽空槽；搜索在场即去编号（R166）；` (current)` 并入名称；
+   * 编号面 `displayShortcut` 以 `(键)` 缀名、不编号面替代数字位。
+   * 整表超 9 项去编号律（`hideNumberingOverNine`——仅五枚贴底设置面板启用）：命中时全表
+   * 前缀统一 `{›|空格} `，不留编号槽宽。
+   */
+  private buildRows(): DisplayRow[] {
+    const items = this.activeItems();
+    const enabledCount = this.numberableEnabledCount();
     const numberWidth = String(Math.max(1, enabledCount)).length;
+    const suppressNumbering = this.hideNumberingOverNine && !this.searchFieldVisible && enabledCount > 9;
     let enabledRowNumber = 0;
     const rows: DisplayRow[] = [];
     for (let visible = 0; visible < this.filteredIndices.length; visible++) {
@@ -1714,6 +1801,8 @@ export class ListSelectionView implements SurfaceView {
       let prefix: string;
       if (this.searchFieldVisible) {
         prefix = `${mark} `; // 搜索激活后才去编号（数字键归查询）
+      } else if (suppressNumbering) {
+        prefix = `${mark} `; // 整表超 9 项：全表不编号、不留槽宽（数字直达同步关闭）
       } else if (item.sectionHeader === true) {
         prefix = `${mark} ${' '.repeat(numberWidth + 2)}`;
       } else if (!this.autoNumberShortcuts) {

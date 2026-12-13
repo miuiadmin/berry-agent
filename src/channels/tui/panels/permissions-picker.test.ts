@@ -185,12 +185,16 @@ describe('PermissionsPicker 呈现（B8 迁建 ListSelectionView）', () => {
     expect(onSelect).toHaveBeenCalledWith('danger');
   });
 
-  it('极窄窗 SelectedBelowWhenNarrow{24}：档名完整保留、选中项警示语落页脚 note 位且不越窗', () => {
+  it('极窄窗 SelectedBelowWhenNarrow{24}：档名完整保留、选中项警示语落页脚说明位且与视图 note 并显、不越窗', () => {
     const { picker } = makePicker({ current: 'danger' });
+    expect(picker.fixedSlot()).toBe('settings-panel');
     const width = 26;
     const { lines } = dumpLines(picker, width);
     expect(lines.some((l) => l.startsWith('› 3. danger (current)'))).toBe(true);
-    expect(lines.some((l) => l.includes('直跑宿主'))).toBe(true);
+    const descIdx = lines.findIndex((l) => l.includes('直跑宿主'));
+    const noteIdx = lines.findIndex((l) => l.includes('即刻生效于后续工具调用'));
+    expect(descIdx).toBeGreaterThan(0);
+    expect(noteIdx).toBeGreaterThan(descIdx);
     for (const line of lines) expect(stringWidth(line)).toBeLessThanOrEqual(width);
   });
 });

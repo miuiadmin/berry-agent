@@ -161,6 +161,15 @@ export interface ScreenDriver {
   handleResize(rows: TranscriptRowSource): void;
   /** 几何收敛（resize 事件帧即刻重取几何——R19 之一） */
   retakeGeometry(): void;
+  /**
+   * 权威重建前固定区几何预置（零写出——2026-12-13 冷读第 3 轮清偿；inline 实装、owned 缺席）：
+   * 编排层在 `repaint` / `handleResize` **之前**把量得的固定区总高与间隔让出态先行落到驱动的
+   * 主屏几何账上，令权威重建按收敛后几何落滚动区与行集（停屏期缩窗 / 同步收层未落帧即挂起
+   * 两路的陈旧几何形自此结构性不可达）。本面只置几何不写出——不画固定区、不重设滚动区、
+   * 不触发收层回填（这些随即被权威重建的清屏覆盖）；调用契约 = 同帧内紧随权威重建并以
+   * `setFixedLayout` 收尾。
+   */
+  presetFixedGeometry?(geometry: { readonly fixedHeight: number; readonly suppressGap: boolean }): void;
   /** 排空 stdin 缓冲（终退回 shell / ctrl+z 交出前——未启或已停 no-op） */
   drainInput(maxMs?: number, idleMs?: number): Promise<void>;
   /**

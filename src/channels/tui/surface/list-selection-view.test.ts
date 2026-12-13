@@ -2135,3 +2135,199 @@ describe('PR-B 首轮冷读甲路清偿回归锁（F1 / F2 / F4 / N5）', () => 
     expect(vUpperSpace.searchQuery).toBe('a');
   });
 });
+
+/* ==================================================================================================
+ * 2026-12-13 设置选择器贴底化批——组件几何锁（整表超 9 项去编号律 / 窄窗描述与 note 并显 /
+ * 搜索态分组头 / 内行帽外部重设；07 篇 L212 同日批注）
+ * ================================================================================================== */
+describe('设置选择器贴底化批：整表超 9 项去编号律 / 窄窗描述与 note 并显 / 搜索态分组头 / 内行帽外部重设', () => {
+  it('hideNumberingOverNine：可编号启用项数 > 9 时全表不编号、不留编号槽宽（含第 1–9 项与分组头），数字直达关闭', () => {
+    const list: SelectionItem[] = [
+      { name: '── alpha ──', sectionHeader: true },
+      ...Array.from({ length: 12 }, (_, i) => ({ name: `m-${i}`, searchValue: `m-${i}` })),
+    ];
+    const calls: string[] = [];
+    const v = new ListSelectionView({
+      items: list,
+      maxVisibleRows: null,
+      hideNumberingOverNine: true,
+      onSelect: (item) => calls.push(item.name),
+    });
+    const { lines } = renderView(v, 60);
+    expect(lines[0]!).toBe('  ── alpha ──'); // 分组头不留槽（修前：等宽空槽）
+    expect(lines[1]!).toBe('› m-0'); // 第 1 项亦不编号（修前 `› 1. m-0`）
+    expect(lines[9]!).toBe('  m-8');
+    expect(lines[12]!).toBe('  m-11');
+    expect(lines.some((line) => /^\s*\d+\.\s/.test(line))).toBe(false);
+    // 数字直达同步关闭：按 3 不选定、面板不收
+    v.handleEvent(text('3'));
+    expect(calls).toEqual([]);
+    expect(v.completion()).toBe('active');
+  });
+
+  it('hideNumberingOverNine：可编号启用项数 ≤ 9 维持编号与禁用／分组头等宽对齐；未启用位（缺省）第 10 行起空槽律零回归', () => {
+    const v = new ListSelectionView({
+      items: [
+        { name: '── g ──', sectionHeader: true },
+        ...Array.from({ length: 9 }, (_, i) => ({ name: `m-${i}` })),
+        { name: 'off', disabled: true },
+      ],
+      maxVisibleRows: null,
+      hideNumberingOverNine: true,
+    });
+    const { lines } = renderView(v, 60);
+    expect(lines[0]!).toBe('     ── g ──'); // numberWidth 1 + 2 = 3 空槽
+    expect(lines[1]!).toBe('› 1. m-0');
+    expect(lines[9]!).toBe('  9. m-8');
+    expect(lines[10]!).toBe('     off'); // 禁用行等宽空槽
+    // 缺省未启用：12 项仍第 10 行起等宽空槽（内联运行期模态消费方零回归）
+    const legacy = new ListSelectionView({ items: items(12), maxVisibleRows: null });
+    expect(renderView(legacy, 60).lines[11]!).toBe('      opt-11');
+  });
+
+  it('selectedBelowWhenNarrow + footerNote：窄窗所选条目描述在上、视图 note 在下紧邻并显（不覆盖）；宽屏回双列仅 note', () => {
+    const v = new ListSelectionView({
+      items: [
+        { name: 'x'.repeat(30), description: 'about x', selectedDescription: 'picked x' },
+        { name: 'y', description: 'about y' },
+      ],
+      columnWidthMode: 'auto-all-rows',
+      descriptionLayout: { selectedBelowWhenNarrow: 24 },
+      footerNote: 'NOTE-LINE',
+    });
+    expect(v.measure(40)).toBe(4); // 行 2 + 所选描述 1 + note 1（修前 3：note 被覆盖）
+    const { lines, grid } = renderView(v, 40);
+    expect(lines[2]!).toBe('picked x'); // 取值与行内同源：selectedDescription 优先
+    expect(lines[3]!).toBe('NOTE-LINE');
+    expect(grid.getCell(2, 0)?.style?.dim).toBe(true);
+    expect(grid.getCell(3, 0)?.style?.dim).toBe(true);
+    v.handleEvent(key('down'));
+    expect(renderView(v, 40).lines.slice(2)).toEqual(['about y', 'NOTE-LINE']);
+    v.handleEvent(key('up'));
+    expect(v.measure(120)).toBe(3); // 宽屏双列：行 2 + note 1
+    const wide = renderView(v, 120);
+    expect(wide.lines[0]!.endsWith('picked x')).toBe(true);
+    expect(wide.lines[2]!).toBe('NOTE-LINE');
+  });
+
+  it('selectedBelowWhenNarrow + footerNote：无选中描述时仅呈 note；reserveResultRows 保高 = max(各条目描述折行数) + note 折行数', () => {
+    const v = new ListSelectionView({
+      items: [
+        { name: 'x'.repeat(30), description: 'about x' },
+        { name: 'y', description: 'about y that is long enough to wrap twice at forty columns wide' },
+      ],
+      maxVisibleRows: 2,
+      descriptionLayout: { selectedBelowWhenNarrow: 24 },
+      footerNote: 'NOTE-LINE',
+      reserveResultRows: true,
+    });
+    // 所选描述最长 2 行 + note 1 行 + 条目保高 2 行 = 5（首帧选 x 描述 1 行，保高补 1 空行）
+    expect(v.measure(40)).toBe(5);
+    v.handleEvent(key('down'));
+    expect(v.measure(40)).toBe(5);
+    const noDescription = new ListSelectionView({
+      items: [{ name: 'x'.repeat(30) }, { name: 'y' }],
+      descriptionLayout: { selectedBelowWhenNarrow: 24 },
+      footerNote: 'NOTE-LINE',
+    });
+    expect(noDescription.measure(40)).toBe(3);
+    expect(renderView(noDescription, 40).lines[2]!).toBe('NOTE-LINE');
+  });
+
+  it('搜索态分组头：仅保留其下有命中条目的所属最近前序分组头（去重保序）；零命中零分组头呈空态；清空查询全头回场', () => {
+    const list: SelectionItem[] = [
+      { name: '── alpha ──', sectionHeader: true },
+      { name: 'a-1', searchValue: 'a-1' },
+      { name: 'a-2', searchValue: 'a-2' },
+      { name: '── beta ──', sectionHeader: true },
+      { name: 'b-1', searchValue: 'b-1' },
+      { name: 'b-2', searchValue: 'b-2' },
+      { name: '── gamma ──', sectionHeader: true },
+      { name: 'c-1', searchValue: 'c-1' },
+    ];
+    const v = new ListSelectionView({ items: list, maxVisibleRows: null, searchMode: { onDemand: '/' } });
+    v.setSearchQuery('b-');
+    const hit = renderView(v, 60).lines;
+    expect(hit.filter((line) => line.includes('──'))).toEqual(['  ── beta ──']); // 修前：分组头全消失
+    expect(hit.some((line) => line.includes('b-1'))).toBe(true);
+    expect(hit.some((line) => line.includes('a-1') || line.includes('c-1'))).toBe(false);
+    v.setSearchQuery('zzz');
+    const empty = renderView(v, 60).lines;
+    expect(empty.some((line) => line.includes('──'))).toBe(false);
+    expect(empty.some((line) => line.includes('无匹配'))).toBe(true);
+    v.setSearchQuery('');
+    expect(renderView(v, 60).lines.filter((line) => line.includes('──'))).toHaveLength(3);
+  });
+
+  it('setMaxVisibleRows：内行帽外部重设即时收敛（量高随帽变、同值早退、实显行数随新帽）；null = 不设帽', () => {
+    const v = new ListSelectionView({ items: items(30) });
+    const base = v.measure(60); // 缺省 8 行帽 + 指示位 2
+    v.setMaxVisibleRows(12);
+    expect(v.measure(60)).toBe(base + 4);
+    expect(renderView(v, 60).lines.filter((line) => line.includes('opt-')).length).toBe(12); // 旧帽实显数不压新窗
+    expect(v.setMaxVisibleRows(12)).toBeUndefined(); // 同值早退（无抛错无扰动）
+    expect(v.measure(60)).toBe(base + 4);
+    v.setMaxVisibleRows(null);
+    expect(v.measure(60)).toBe(base + 22 - 2); // 30 行全显、无指示位
+    // 内行帽 8 缺省值不变（R168——其余四枚设置选择器维持）
+    expect(DEFAULT_MAX_VISIBLE_ROWS).toBe(8);
+  });
+
+  it('setMaxVisibleRows 帽增大时窗顶回拉：选中末项（窗停尾段）后帽 8 → 16，量高与实显行数实际扩为 16；null 全显窗顶归零（冷读第 1 轮清偿）', () => {
+    const v = new ListSelectionView({ items: items(30) });
+    const base = v.measure(60); // 缺省 8 行帽 + 指示位 2
+    v.handleEvent(key('end')); // 选中末项 opt-29 → 窗顶停在 22、实显末尾 8 条
+    const tail = renderView(v, 60).lines.filter((line) => line.includes('opt-'));
+    expect(tail).toHaveLength(8);
+    expect(tail[0]).toContain('opt-22');
+    expect(tail.at(-1)).toContain('opt-29');
+    // 帽 8 → 16（终端 20 行 → 45 行的 /model 行帽重算）：窗顶回拉至 len − 帽，尾段 16 条实显
+    v.setMaxVisibleRows(16);
+    expect(v.measure(60)).toBe(base + 8); // 修前：窗顶不回拉、行高仍按末尾 8 条计
+    const grown = renderView(v, 60).lines;
+    const shown = grown.filter((line) => line.includes('opt-'));
+    expect(shown).toHaveLength(16); // 修前：仍只有末尾 8 条、上方照挂「↑ 22 更多」
+    expect(shown[0]).toContain('opt-14');
+    expect(shown.at(-1)).toContain('opt-29');
+    expect(v.selectedIndex).toBe(29);
+    expect(grown.some((line) => line.includes('↑') && line.includes('14'))).toBe(true);
+    // null = 不设帽 → 窗顶归零、30 条全显
+    v.setMaxVisibleRows(null);
+    expect(v.measure(60)).toBe(base + 22 - 2);
+    const all = renderView(v, 60).lines.filter((line) => line.includes('opt-'));
+    expect(all).toHaveLength(30);
+    expect(all[0]).toContain('opt-0');
+  });
+
+  it('measureFooterRows：底部说明行集 + 键位提示行按同宽实算（selectedBelowWhenNarrow 命中随宽翻转，与落位页脚同一账）', () => {
+    const v = new ListSelectionView({
+      items: [
+        { name: 'very-long-entry-name-that-forces-narrow', description: '条目说明文字' },
+        { name: 'short', description: '短说明' },
+      ],
+      footerHint: FOOTER,
+      footerNote: '视图级说明',
+      descriptionLayout: { selectedBelowWhenNarrow: 24 },
+    });
+    // 60 列：描述余宽 < 24 → 所选条目描述落底部说明位，与视图说明上下叠放（2 行）+ 键位提示 1 行
+    expect(v.measureFooterRows(60)).toBe(3);
+    const narrow = renderView(v, 60).lines;
+    expect(narrow.slice(-3)[0]).toContain('条目说明文字');
+    expect(narrow.slice(-3)[1]).toContain('视图级说明');
+    expect(narrow.slice(-3)[2]).toContain('选定');
+    // 100 列：描述回行内 → 仅视图说明 1 行 + 键位提示 1 行
+    expect(v.measureFooterRows(100)).toBe(2);
+    const wide = renderView(v, 100).lines;
+    expect(wide.slice(-2)[0]).toContain('视图级说明');
+    expect(wide.slice(-2)[1]).toContain('选定');
+    expect(wide.slice(0, -2).some((line) => line.includes('条目说明文字'))).toBe(true);
+    // 视图说明缺席时只剩所选条目描述（窄）/ 零说明行（宽）
+    const bare = new ListSelectionView({
+      items: [{ name: 'very-long-entry-name-that-forces-narrow', description: '条目说明文字' }],
+      footerHint: FOOTER,
+      descriptionLayout: { selectedBelowWhenNarrow: 24 },
+    });
+    expect(bare.measureFooterRows(60)).toBe(2);
+    expect(bare.measureFooterRows(100)).toBe(1);
+  });
+});

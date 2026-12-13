@@ -18,6 +18,7 @@ import {
   parseAnsiRuns,
   renderFixedRegionDiff,
   styledLineToAnsi,
+  terminalWrapTailRow,
   type StyledLine,
 } from './ansi-rows.js';
 
@@ -523,6 +524,39 @@ describe('Wave 2 第二轮冷读 N2：measureTerminalWrap 终端软折物理行�
         6,
       ),
     ).toEqual({ plain: '  \t', runs: [] });
+  });
+});
+
+describe('冷读第 3 轮清偿：terminalWrapTailRow 终端软折末物理行片段（单行正文区可变尾窗行截段单源）', () => {
+  it('多物理行取末物理行承载的字素段；单物理行原样返回（与 measureTerminalWrap 同一模拟）', () => {
+    const url = 'https://example.test/' + 'a'.repeat(60) + '-END'; // 84 列 @56 = 2 物理行
+    expect(measureTerminalWrap(url, 56).rows).toBe(2);
+    expect(terminalWrapTailRow(url, 56)).toBe(url.slice(56));
+    // 恰满列后 pending-wrap 进位：末物理行 = 进位后的字素
+    expect(terminalWrapTailRow('a'.repeat(56) + 'bcd', 56)).toBe('bcd');
+    // 单物理行同引用原样返回（零改写）
+    const one = '单行原样';
+    expect(terminalWrapTailRow(one, 56)).toBe(one);
+  });
+
+  it('宽字在列缘早折按模拟落位：尾段 = 末物理行实际承载的字素（非线性除法切片）', () => {
+    // 'aa' + '中'×18 @19：行 0 = aa + 8 中、行 1 = 9 中、行 2 = 末 1 中（上组同形断言 rows = 3）
+    expect(terminalWrapTailRow('aa' + '中'.repeat(18), 19)).toBe('中');
+    // 三物理行纯 ASCII：取第三行
+    expect(terminalWrapTailRow('x'.repeat(56) + 'y'.repeat(56) + 'z'.repeat(10), 56)).toBe('z'.repeat(10));
+    // tab 后软折：末物理行片段自折行后首个可见字素起（折行前的 tab 归前一物理行）
+    expect(terminalWrapTailRow('\t' + 'a'.repeat(73), 80)).toBe('a');
+  });
+
+  it('零宽状态序列原序前置重放：SGR 与 OSC-8 态在片段起点与整行一致，行尾闭合序列随片段保留', () => {
+    const osc8OpenSeq = '\x1b]8;;https://x\x1b\\';
+    const line = osc8OpenSeq + '\x1b[2m' + 'a'.repeat(56) + '\x1b[1mbcd\x1b[0m';
+    // 行 1 = 'bcd'（折行后的 \x1b[1m 在首个可见字素之前 → 归前缀）；行尾 SGR 复位随片段保留
+    expect(terminalWrapTailRow(line, 56)).toBe(osc8OpenSeq + '\x1b[2m\x1b[1mbcd\x1b[0m');
+    // 中途复位原序重放：折行点之前的 \x1b[0m 之后无新着色 → 片段起点为素态
+    expect(terminalWrapTailRow('\x1b[31m' + 'a'.repeat(30) + '\x1b[0m' + 'a'.repeat(26) + 'bcd', 56)).toBe(
+      '\x1b[31m\x1b[0mbcd',
+    );
   });
 });
 

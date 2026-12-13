@@ -10,16 +10,17 @@
  *   审批策略三值、来源与预设全清单完整可见不被截断；
  * - **R149 红线维持**：仅列注入的三档权限条目，无自动审批行；danger 档确认闸（R03）仍
  *   内聚于宿主 `selectSandbox` 闭包；
- * - **双模式承载**：声明 `presentation(): 'inline'`（owned 入底部区替换 composer、草稿保留；
- *   inline 仍由编排层经 `openFull` + `PickerOverlayHost` 1049 承载）。
+ * - **双模式贴底设置面板**：声明 `presentation(): 'inline'` + `fixedSlot(): 'settings-panel'`
+ *   （双转录模式统一入底部视图栈占编辑器槽位、草稿保留、不切备用屏、不抓鼠标；进 `danger`
+ *   仍先收贴底面板再开整屏 R03 确认闸）。
  */
 import type { CellBuffer, InputEvent, Region, Renderable } from '../../engine/index.js';
 import { DIM_STYLE, ellipsize } from '../../engine/index.js';
 import type { HintSegment } from '../keys/hint.js';
 import { ListSelectionView, type SelectionItem } from '../surface/list-selection-view.js';
-import type { SurfaceView, ViewCompletion, ViewPresentation } from '../surface/types.js';
+import type { SurfaceView, ViewCompletion, ViewFixedSlot, ViewPresentation } from '../surface/types.js';
 import { DEFAULT_THEME, type ResolvedTheme } from '../theme/index.js';
-import { handlePickerWheel, isPlainSingleCharEvent } from './picker-surface.js';
+import { isPlainSingleCharEvent, SETTINGS_PANEL_SLOT } from './picker-surface.js';
 
 /** 标题式头行文案（07 §4.1 L288 R39 批注钉死句——host 测试断言同引） */
 export const PERMISSIONS_PICKER_TITLE = '更新模型权限';
@@ -58,17 +59,19 @@ export interface PermissionsPickerOptions {
   readonly theme?: ResolvedTheme;
 }
 
-/** 页脚键位提示（非空表） */
+/** 页脚键位提示（非空表——enter / 返回标记 essential，窄窗先保住） */
 const PERMISSIONS_FOOTER_HINT: readonly HintSegment[] = Object.freeze([
   { keys: '↑↓', label: '移动' },
-  { keys: 'enter', label: '选定' },
-  { keys: 'q/esc', label: '返回' },
+  { keys: 'enter', label: '选定', priority: 'essential' },
+  { keys: 'q/esc', label: '返回', priority: 'essential' },
 ]);
 
 /** 页脚键位提示（空表） */
-const EMPTY_FOOTER_HINT: readonly HintSegment[] = Object.freeze([{ keys: 'q/esc', label: '返回' }]);
+const EMPTY_FOOTER_HINT: readonly HintSegment[] = Object.freeze([
+  { keys: 'q/esc', label: '返回', priority: 'essential' },
+]);
 
-/** 页脚语义说明（宽屏常态呈现；窄屏由 `SelectedBelowWhenNarrow` 让位给选中项描述） */
+/** 页脚语义说明（宽屏常态呈现；窄屏与选中项描述上下并显不覆盖） */
 const PERMISSIONS_FOOTER_NOTE = '即刻生效于后续工具调用';
 
 /**
@@ -149,6 +152,7 @@ export class PermissionsPicker implements SurfaceView {
       surface: 'panel',
       searchMode: 'none',
       autoNumberShortcuts: true,
+      hideNumberingOverNine: true,
       descriptionLayout: { selectedBelowWhenNarrow: 24 },
       stackedSideContent: approvalLines.length > 0 ? new ApprovalSummaryRenderable(approvalLines) : undefined,
       footerNote: options.entries.length > 0 ? PERMISSIONS_FOOTER_NOTE : undefined,
@@ -169,6 +173,10 @@ export class PermissionsPicker implements SurfaceView {
 
   presentation(): ViewPresentation {
     return 'inline';
+  }
+
+  fixedSlot(): ViewFixedSlot {
+    return SETTINGS_PANEL_SLOT;
   }
 
   completion(): ViewCompletion {
@@ -194,9 +202,6 @@ export class PermissionsPicker implements SurfaceView {
 
   handleEvent(event: InputEvent): boolean {
     if (this.exited || this.completion() !== 'active') return true;
-    if (event.kind === 'mouse') {
-      return handlePickerWheel(this.list, event);
-    }
     if (isPlainSingleCharEvent(event, 'q')) {
       this.completionOverride = 'cancelled';
       this.exit();

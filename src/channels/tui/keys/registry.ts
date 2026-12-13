@@ -401,7 +401,7 @@ export const ACTION_CATALOG: readonly ActionDef[] = [
   {
     id: 'global.model-picker',
     scope: 'global',
-    label: '打开模型选择页',
+    label: '打开模型选择面板',
     keys: ['ctrl+x m'],
     overridable: false,
   },

@@ -1166,3 +1166,86 @@ describe('BottomArea PR-B 首轮冷读乙路 F2：owned 上方 ask 的 pendingRe
     expect(plan.footer).toBeNull(); // 修前红：{ row: 5, col: 0, width: 40, height: 1 }
   });
 });
+
+/* ============================================================================
+ * 11. 2026-12-13 设置选择器贴底化批：inline/owned 双模式 settings-panel 槽位
+ * ============================================================================ */
+
+describe('BottomArea 贴底设置面板（settings-panel 槽位——双模式替换编辑器，运行期模态维持现状）', () => {
+  const W = 60;
+
+  it('inline（ownsScreen=false）下 fixedSlot="settings-panel" 替换编辑器：editor 出流、面板落 composer 位、status/jobs/tool 保底原位', () => {
+    const stack = new ViewStack();
+    const picker: SurfaceView = {
+      ...makeView('inline', 'picker', { cursor: { rowOff: 1, col: 4 } }),
+      fixedSlot: () => 'settings-panel',
+    };
+    stack.push(picker);
+    const fixed = createFixedLayout(W, [
+      textSeg('task', 1, 'task'),
+      { id: 'settings-panel', height: 5, render: (b, r) => picker.render(b, r) },
+      textSeg('editor', 3, 'ed'), // 即使上游保留 editor 段，BottomArea 亦令其出流不占位
+      textSeg('status', 2, 'st'),
+      textSeg('jobs', 1, 'jb'),
+      textSeg('tool', 1, 'tl'),
+    ]);
+    const input = { layout: fixed, options: inlineOptions(), stack };
+    expect(bottomFlowHeight(input)).toBe(10); // task(1) + picker(5) + status(2) + jobs(1) + tool(1)，editor(3) 出流
+    const grid = new CellGrid(W, 10);
+    const plan = new BottomArea(input).render(grid, { row: 0, col: 0, width: W, height: 10 });
+    expect(plan.above).toEqual({ row: 0, col: 0, width: W, height: 1 });
+    expect(plan.composer).toEqual({ row: 1, col: 0, width: W, height: 5 });
+    expect(plan.status).toEqual({ row: 6, col: 0, width: W, height: 2 });
+    expect(plan.footer).toEqual({ row: 9, col: 0, width: W, height: 1 }); // tool 最底
+    expect(plan.cursorHost).toBe('view');
+    expect(plan.effectivePopupPlacement).toBe('hidden');
+    expect(plan.placements.some((p) => p.segment.id === 'editor')).toBe(false);
+    expect(readRow(grid, 1)).toBe('picker-0');
+    expect(grid.cursor).toEqual({ row: 2, col: 4, visible: true });
+  });
+
+  it('inline（ownsScreen=false）下运行期模态（overlay / approval）仍不替换编辑器（零回归）', () => {
+    const stack = new ViewStack();
+    const modal = makeView('inline', 'modal');
+    stack.push(modal);
+    const fixed = createFixedLayout(W, [
+      { id: 'overlay', height: 4, render: (b, r) => modal.render(b, r) },
+      textSeg('editor', 3, 'ed'),
+      textSeg('status', 1, 'st'),
+    ]);
+    const plan = new BottomArea({ layout: fixed, options: inlineOptions(), stack }).layout({
+      row: 0,
+      col: 0,
+      width: W,
+      height: 8,
+    });
+    expect(plan.above).toEqual({ row: 0, col: 0, width: W, height: 4 });
+    expect(plan.composer).toEqual({ row: 4, col: 0, width: W, height: 3 });
+    expect(plan.placements.some((p) => p.segment.id === 'editor')).toBe(true);
+  });
+
+  it('owned（ownsScreen=true）下 settings-panel 同替换 composer、status 锚底、低段空间不足按序先让', () => {
+    const stack = new ViewStack();
+    const picker: SurfaceView = {
+      ...makeView('inline', 'picker'),
+      fixedSlot: () => 'settings-panel',
+    };
+    stack.push(picker);
+    const fixed = createFixedLayout(W, [
+      { id: 'settings-panel', height: 10, render: (b, r) => picker.render(b, r) },
+      textSeg('status', 2, 'st'),
+      textSeg('jobs', 2, 'jb'),
+      textSeg('tool', 2, 'tl'),
+    ]);
+    // 空间紧（area 12 < 流高 16）：低段 tool(2) + jobs(2) 逆序先让，settings-panel(10) + status(2) 保全
+    const plan = new BottomArea({ layout: fixed, options: ownedOptions(20), stack }).layout({
+      row: 8,
+      col: 0,
+      width: W,
+      height: 12,
+    });
+    expect(plan.composer).toEqual({ row: 8, col: 0, width: W, height: 10 });
+    expect(plan.status).toEqual({ row: 18, col: 0, width: W, height: 2 });
+    expect(plan.placements.some((p) => p.segment.id === 'tool' || p.segment.id === 'jobs')).toBe(false);
+  });
+});

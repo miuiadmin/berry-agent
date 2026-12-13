@@ -865,13 +865,3 @@ export class ApprovalPanel extends SelectPanel {
     return super.handleEvent(event);
   }
 }
-
-/**
- * 读视图的固定区槽位声明（声明位分诊单源）：声明 `fixedSlot()` 返 `'approval'` 即
- * 底栈带，其余（含未声明者）归 `overlay` 常规段。`renderFixed` 以本函数取代
- * `instanceof ApprovalPanel` 判据——零逻辑子类之外任何视图声明同位即同带。
- */
-export function fixedSlotOf(view: SurfaceView): 'overlay' | 'approval' {
-  const declared = (view as { fixedSlot?: () => unknown }).fixedSlot;
-  return typeof declared === 'function' && declared.call(view) === APPROVAL_SLOT ? 'approval' : 'overlay';
-}

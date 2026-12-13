@@ -8,7 +8,7 @@
  *   滚轮夹取、窄宽帧渲染与 `presentation(): 'inline'`。
  */
 import { describe, expect, it, vi } from 'vitest';
-import type { InputEvent, KeyEvent, MouseEvent } from '../../engine/index.js';
+import type { InputEvent, KeyEvent } from '../../engine/index.js';
 import { CellGrid } from '../../engine/index.js';
 import { DARK_PALETTE, resolveTheme } from '../theme/index.js';
 import {
@@ -27,18 +27,6 @@ const k = (key: string, mods: Partial<KeyEvent> = {}): KeyEvent => ({
   meta: false,
   phase: 'press',
   ...mods,
-});
-
-const wheel = (dir: 'wheel-up' | 'wheel-down'): MouseEvent => ({
-  kind: 'mouse',
-  phase: 'press',
-  button: dir,
-  col: 0,
-  row: 1,
-  ctrl: false,
-  alt: false,
-  shift: false,
-  meta: false,
 });
 
 function readRow(grid: CellGrid, row: number, width: number): string {
@@ -148,13 +136,9 @@ describe('TuiModePicker（屏幕模型 B10——/tui 选择器）', () => {
     expect(onQuit).toHaveBeenCalledTimes(1);
   });
 
-  it('滚轮夹取步进与窄宽（40 列）安全渲染不崩', () => {
+  it('窄宽（40 列）安全渲染不崩并保留两项与脚注', () => {
     const picker = new TuiModePicker({ currentFullscreen: false, onSelect: () => {}, onExit: () => {} });
     picker.setMaxHeight(12);
-    picker.handleEvent(wheel('wheel-down'));
-    expect(dumpLines(picker, 96).lines.join('\n')).toMatch(/›\s*2\.\s*fullscreen/);
-    picker.handleEvent(wheel('wheel-up'));
-    expect(dumpLines(picker, 96).lines.join('\n')).toMatch(/›\s*1\.\s*scrollback/);
     // 窄宽不抛错且保留两项与脚注
     const narrow = dumpLines(picker, 40).lines.join('\n');
     expect(narrow).toContain('scrollback');
@@ -257,5 +241,25 @@ describe('TuiModePicker（屏幕模型 B10——/tui 选择器）', () => {
     const narrow = dumpLines(withNotice, 40).lines.join('');
     expect(narrow.replace(/\s+/g, '')).toContain(NOTICE.replace(/\s+/g, ''));
     expect(withNotice.completion()).toBe('active');
+  });
+
+  it('贴底设置面板新契约：fixedSlot="settings-panel"；窄窗 SelectedBelowWhenNarrow{24} 所选描述与脚注并显不覆盖', () => {
+    const picker = new TuiModePicker({ currentFullscreen: false, onSelect: () => {}, onExit: () => {} });
+    expect(picker.presentation()).toBe('inline');
+    expect(picker.fixedSlot()).toBe('settings-panel');
+    // 40 列窄窗下描述余宽 < 24：所选条目描述折至列表下方说明位，紧邻 TUI_MODE_FOOTER_NOTE 之上并显
+    const { lines } = dumpLines(picker, 40);
+    const joined = lines.join('\n');
+    const descIdx = lines.findIndex((l) => l.includes('终端原生复制'));
+    const noteIdx = lines.findIndex((l) => l.includes('重启后生效'));
+    expect(descIdx).toBeGreaterThan(0);
+    expect(noteIdx).toBeGreaterThan(descIdx);
+    expect(joined.replace(/\s+/g, '')).toContain('屏幕阅读器与终端原生查找用户的正式退路');
+    expect(joined).toContain(TUI_MODE_FOOTER_NOTE);
+    // 切换选中项到 fullscreen 后下方说明位随动
+    picker.handleEvent(k('down'));
+    const after = dumpLines(picker, 40).lines;
+    expect(after.some((l) => l.includes('在 berry 的全屏视图内滚动'))).toBe(true);
+    expect(after.some((l) => l.includes(TUI_MODE_FOOTER_NOTE))).toBe(true);
   });
 });
