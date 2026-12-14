@@ -1366,10 +1366,10 @@ describe('runTuiEntry 装配序', () => {
     await until(() => io.output.includes('工作区写 · ')); // footer 就绪门
     // 沙箱段 = 短词表单源直出（分隔形锚——装配闭包传垃圾词/两表错配即红）
     expect(io.output).toContain('工作区写 · '); // 沙箱段居首（界面美化役批6 段序——前无分隔符）
-    // thinking 无锚缩位：七档短词「思考X」形零出现（footer 段位只可能来自
-    // THINKING_LEVEL_SHORT——本测不开 /thinking 面无 detail 词族混入）
-    expect(io.output).not.toContain('思考关');
-    expect(io.output).not.toContain('思考高');
+    // thinking 无锚缩位：七档英文短词零出现（footer 段位只可能来自 THINKING_LEVEL_SHORT）
+    expect(io.output).not.toContain(' · Off · ');
+    expect(io.output).not.toContain(' · High · ');
+    expect(io.output).not.toContain(' · Max · ');
     // 选定切换即时刷：/permissions → End(danger) → Enter → R03 确认闸 → ↓ Enter →
     // 回执落定 + footer 段翻「无沙箱」（' · ' 分隔形 = footer 段独有锚——面板 detail
     // 行是「无沙箱——」连缀形不撞此锚）
@@ -2934,8 +2934,8 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
     expect(panel).not.toContain('无沙箱（ask）'); // 模式对修前红锚：R03 确认只切沙箱轴、策略仍 boot ask
     expect(panel).not.toContain('工作区写（ask）'); // 修前红锚：boot 档位词
     // 模型行括号段思考级别 = 会话 fold 现值（R87 ①「当前思考级别」= 会话生效级别；
-    // 短词表单源 THINKING_LEVEL_SHORT[max]「思考满」去「思考」前缀 → 裸档词「满」）
-    expect(panel).toContain('（可用 1 档 · 思考 满）');
+    // 短词表单源 THINKING_LEVEL_SHORT[max] 英文等级词「Max」）
+    expect(panel).toContain('（可用 1 档 · 思考 Max）');
     expect(panel).not.toContain('（可用 1 档）'); // 修前红锚：boot 值缺席不出思考位
     io.send('q');
     await until(() => io.output.includes('\x1b[?1049l'));
@@ -3021,7 +3021,7 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
       });
       try {
         await until(() => io.output.includes('工作区写 · '));
-        // 进 danger（shift+tab 循环 + R03 确认）+ 思考 max——footer 行 1「YOLO · 思考满」、行 2「无沙箱」
+        // 进 danger（shift+tab 循环 + R03 确认）+ 思考 max——footer 行 1「YOLO · Max」、行 2「无沙箱」
         io.send('\x1b[Z');
         await until(() => stripAnsi(io.output).includes('启用无沙箱模式？'));
         io.send('\x1b[B');
@@ -3038,7 +3038,7 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
         stack.driverOf(sid)!.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
         const frame = await reselectThinkingMax(io);
         // 刷新帧（贴底设置面板收层不触发全屏 repaint，固定区行 1 在上、行 2 在下）：danger 原词与思考词照取、模式词已缩
-        expect(frame).toContain('思考满');
+        expect(frame).toContain('Max');
         expect(frame).toContain('无沙箱 · ? 快捷键');
         expect(frame).not.toContain('YOLO'); // 策略 fold 抛只缩模式词（修前红锚：刷新行仍出「YOLO」）
         io.send('\x04');
@@ -3056,7 +3056,7 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
       });
       try {
         await until(() => io.output.includes('工作区写 · '));
-        // 进 danger（R03 确认）+ 思考 max + 切 read-only——三步皆合法，缓存 footer 行 1「计划 · 思考满」、行 2「只读」
+        // 进 danger（R03 确认）+ 思考 max + 切 read-only——三步皆合法，缓存 footer 行 1「计划 · Max」、行 2「只读」
         io.send('\x1b[Z');
         await until(() => stripAnsi(io.output).includes('启用无沙箱模式？'));
         io.send('\x1b[B');
@@ -3076,7 +3076,7 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
         stack.driverOf(sid)!.session.append('session/approval-policy', { policy: 'SUPER', source: 'explicit' });
         const frame = await reselectThinkingMax(io);
         // 刷新帧：行 2 原词「只读」与思考词照取、模式词「计划」已缩
-        expect(frame).toContain('思考满');
+        expect(frame).toContain('Max');
         expect(frame).toContain('只读 · ? 快捷键');
         expect(frame).not.toContain('计划'); // 修前红锚：策略 fold 抛须缩去模式词
         // 既有律零变：档位 fold 抛 → 整段缩位（模式词 / 思考词 / 沙箱原词全缩）——footer 重读由等值再选
@@ -3105,7 +3105,7 @@ describe('零事件会话锚活体镜像（三消费位——@ 补全 / /rewind 
         ).toHaveLength(modeEventsBefore);
         const shrunkFrame = await reselectThinkingMax(io);
         expect(shrunkFrame).not.toContain('计划');
-        expect(shrunkFrame).not.toContain('思考满');
+        expect(shrunkFrame).not.toContain('Max');
         expect(shrunkFrame).not.toContain('只读 ·');
         io.send('\x04');
         expect(await entry).toBe(0);
@@ -5593,7 +5593,7 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       await until(() => io.output.includes(FOOTER_READY));
       const stack = stacks[0]!;
       const sid = stack.channels.focusedId!;
-      // 思考 max——footer 行 1「Auto · 思考满」、行 2「工作区写」
+      // 思考 max——footer 行 1「Auto · Max」、行 2「工作区写」
       io.send('/thinking\r');
       await until(() => stripAnsi(io.output).includes('7 级'));
       io.send('\x1b[4~');
@@ -5609,7 +5609,7 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
       const frame = stripAnsi(io.output.slice(mark));
       expect(frame).toContain(squash(sandboxModeReceipt('read-only'))); // 切档回执照出
       expect(frame).toContain('只读 · '); // 行 2 原词照取
-      expect(frame).toContain('思考满'); // 思考词照取
+      expect(frame).toContain('Max'); // 思考词照取（英文等级词）
       expect(frame).not.toContain('计划'); // 行 1 模式词缩位
       expect(frame).not.toContain('Auto'); // 缓存行的原模式词不在刷新帧
       io.send('\x04');
@@ -5772,26 +5772,17 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     expect(usageFrame).toContain(squash('本进程写入的条目即刻生效，手编文件的改动须重启生效'));
     expect(usageFrame).not.toContain('下次启动/新装配生效');
     expect(usageFrame).not.toContain('启动时加载副本');
-    // /help 命令册：/approval 词条描述 = 同一单源（多行描述逐行直出——终端拉高整册一屏可见；长行词优先折行）
+    // /help 命令册（07 L289 2026-12-14 精简律）：命令菜单仅呈简洁短语「管理审批策略」，完整参数用法保留在上方用法错回执中
     io.rows = 120;
     io.emitResize();
     await tick();
     mark = io.output.length;
     io.send('/help\r');
     await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
-    // 词优先折行的续行之间夹着滚动条字形「┃」——比对前剥掉（squash 只剥空白）
     const helpText = squash(io.output.slice(mark)).replaceAll('┃', '');
-    expect(helpText).toContain(
-      squash(
-        'preset<名>预设写盘（conservative|balanced|open——sandbox模式与审批策略写入settings.json，作为以后启动的默认值',
-      ),
-    );
-    expect(helpText).toContain(
-      squash(
-        'entries策略表全列（立即读取tool-policy.json的当前内容——本进程写入的条目即刻生效，手编文件的改动须重启生效）',
-      ),
-    );
-    expect(helpText).toContain(squash('默认值；当前会话不变（会话内经/permissions切换）；建议集追加的条目即刻生效'));
+    expect(helpText).toContain('/approval管理审批策略');
+    expect(helpText).not.toContain('下次启动/新装配生效');
+    expect(helpText).not.toContain('启动时加载副本');
     expect(helpText).not.toContain(squash('默认值，当前会话不变'));
     expect(helpText).not.toContain('下次启动/新装配生效');
     expect(helpText).not.toContain('启动时加载副本');
@@ -6930,7 +6921,14 @@ describe('Wave 7 泳道 1——会话命令族（07 L288 R27 映射 + R179 /fork
     expect(pwd?.aliases).toContain('cwd');
     const newCmd = local.find((c) => c.name === 'new');
     expect(newCmd?.availableDuringTask).not.toBe(false); // 切焦类例外维持 true（既有有意偏离不动）
-    expect(newCmd?.description).toContain('/new <名>'); // 命令册类消费面（/help 描述）含名参
+    expect(newCmd?.description).toBe('新建会话'); // 07 L289 2026-12-14 精简短语
+    // 斜杠菜单命令说明精简卫生锁（07 L289 2026-12-14）：全量本地命令均须单行无换行、无长括注、长度 ≤ 14 字
+    for (const cmd of local) {
+      expect(cmd.description, `/${cmd.name} 缺说明`).toBeTruthy();
+      expect(cmd.description, `/${cmd.name} 说明含换行`).not.toContain('\n');
+      expect(cmd.description, `/${cmd.name} 说明含长括号或破折号`).not.toMatch(/[（(]|——|用法：/);
+      expect([...(cmd.description ?? '')].length, `/${cmd.name} 说明过长：${cmd.description}`).toBeLessThanOrEqual(14);
+    }
     await quitAndRead(rig, rigDir('w7-roster-data-'));
   });
 
@@ -7034,7 +7032,7 @@ describe('Wave 7 泳道 1——会话命令族（07 L288 R27 映射 + R179 /fork
     await until(() => rig.io.output.includes(FOOTER_READY));
     rig.io.send('/help\r');
     await until(() => plain(rig.io.output).includes('/new')); // 命令册开屏
-    expect(plain(rig.io.output)).toContain('/new <名>');
+    expect(plain(rig.io.output)).toContain('新建会话');
     rig.io.send('q');
     await until(() => rig.io.output.includes('\x1b[?1049l'));
     rig.io.send('/new 命名会话\r');
@@ -8405,7 +8403,7 @@ describe('footerTiersOf / headerTierOf 纯函数——三轴取数与读失败�
   it('三轴各读会话 fold 现值 ?? 栈基线；driver 缺席（events undefined）三轴全取 boot', () => {
     expect(footerTiersOf({ events: undefined, ...BOOT })).toEqual({
       mode: 'Auto',
-      thinking: '思考中',
+      thinking: 'Medium',
       sandbox: '工作区写',
       sandboxDanger: false,
     });
@@ -8418,7 +8416,23 @@ describe('footerTiersOf / headerTierOf 纯函数——三轴取数与读失败�
         }),
         ...BOOT,
       }),
-    ).toEqual({ mode: '计划', thinking: '思考满', sandbox: '只读', sandboxDanger: false });
+    ).toEqual({ mode: '计划', thinking: 'Max', sandbox: '只读', sandboxDanger: false });
+    // 七档英文短词逐档映射锁（07 篇 L279 2026-12-14 翻档——不显中文「思考满 / 思考中」等）
+    const expectedByLevel = {
+      off: 'Off',
+      minimal: 'Minimal',
+      low: 'Low',
+      medium: 'Medium',
+      high: 'High',
+      xhigh: 'XHigh',
+      max: 'Max',
+    } as const;
+    for (const [level, label] of Object.entries(expectedByLevel)) {
+      const evs = eventsOf((log) => {
+        setSessionThinkingLevel(log, level as keyof typeof expectedByLevel);
+      });
+      expect(footerTiersOf({ events: evs, ...BOOT }).thinking).toBe(label);
+    }
   });
 
   it('【修前红】策略 fold 抛只缩模式词——思考词与沙箱原词 / danger 警示位照取（两轴独立读位）', () => {
@@ -8430,7 +8444,7 @@ describe('footerTiersOf / headerTierOf 纯函数——三轴取数与读失败�
     });
     expect(footerTiersOf({ events, ...BOOT })).toEqual({
       mode: null, // 只缩模式词
-      thinking: '思考满', // 思考词照取
+      thinking: 'Max', // 思考词照取（英文等级词）
       sandbox: '无沙箱', // 沙箱原词照取
       sandboxDanger: true, // danger 警示位照取
     });
@@ -8922,7 +8936,7 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       const localCommands = commandSurfaceCapture.localCommands ?? [];
       const tuiCmd = localCommands.find((cmd) => cmd.name === 'tui');
       expect(tuiCmd).toBeDefined();
-      expect(tuiCmd?.description).toContain('下次启动的 TUI 模式');
+      expect(tuiCmd?.description).toBe('切换终端显示模式');
       expect(tuiCmd?.aliases).toBeUndefined();
       expect(tuiCmd?.availableDuringTask).toBe(false);
       expect(tuiCmd?.inlineArgs).toBeUndefined();

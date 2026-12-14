@@ -1869,9 +1869,9 @@ describe('/compact TUI 命令面 e2e（宿主级直注册 + 五档回执 + /help
     try {
       const notified: string[] = [];
       assembly.stack.channels.addBackend(captureBackend(notified));
-      // /help 投影自动进：description 位注册即收（list 面 = /help 与补全消费源）
+      // /help 投影自动进：description 位注册即收（07 L289 2026-12-14 精简为单行短语）
       const rows = assembly.stack.channels.commands.list();
-      expect(rows.some((r) => r.name === 'compact' && r.description?.includes('手动压缩早期对话为摘要'))).toBe(true);
+      expect(rows.some((r) => r.name === 'compact' && r.description === '压缩上下文')).toBe(true);
       // 焦点空悬 + 无锚：无参形（= 焦点会话）诚实拒
       expect(await assembly.stack.channels.dispatchCommand('/compact')).toBe(true);
       expect(notified.some((t) => t.includes('当前没有可压缩的会话'))).toBe(true);
@@ -1974,9 +1974,9 @@ describe('/calls TUI 命令面 e2e（通道核条件注册 + 双事实源折叠 
       const notified: string[] = [];
       const callsOpens: Array<{ sessionId: string; entries: readonly UiCallLedgerEntry[]; totalCount?: number }> = [];
       assembly.stack.channels.addBackend(captureBackend(notified, callsOpens));
-      // 注册律 + /help 投影自动进（list 面 = /help 与补全消费源——completion 零新位）
+      // 注册律 + /help 投影自动进（07 L289 2026-12-14 精简为单行短语）
       const rows = assembly.stack.channels.commands.list();
-      expect(rows.some((r) => r.name === 'calls' && r.description?.includes('会话调用台账'))).toBe(true);
+      expect(rows.some((r) => r.name === 'calls' && r.description === '查看模型调用记录')).toBe(true);
       // 焦点空悬：dispatch 受理但静默返回（无台账对象不虚报——零 openCalls 零 notify）
       expect(await assembly.stack.channels.dispatchCommand('/calls')).toBe(true);
       expect(callsOpens).toEqual([]);
@@ -4446,12 +4446,21 @@ describe('命令面任务门位装配（2026-12-02 TUI 对标 Codex 批 R27—�
       ]) {
         expect(bits[name], name).toBe(true);
       }
-      // 说明句同步（纪律 8：不留与新行为矛盾的头注/说明）——聚焦会话在飞时任务门先拒，
-      // handler 层 busy 自排队（/compact）让位、/reload 的排队只剩他会话运行中一形
-      expect(byName.reload?.description).toContain('聚焦会话回复中不可用');
-      expect(byName.reload?.description).not.toContain('挂载态（会话运行中自动排队'); // 旧句（聚焦在飞亦排队的承诺）退役
+      // 说明句同步（07 L289 2026-12-14 精简为单行短语——不留与任务门矛盾的旧自排队承诺）
+      expect(byName.reload?.description).toBe('重载插件');
+      expect(byName.reload?.description).not.toContain('挂载态（会话运行中自动排队');
+      expect(byName.compact?.description).toBe('压缩上下文');
       expect(byName.compact?.description).not.toContain('回复进行中会自动排队');
-      expect(byName.compact?.description).toContain('回复进行中不可用');
+      // 全量内置与核心插件通道命令精简卫生锁（排除 skill:* 技能描述）
+      for (const cmd of assembly.stack.channels.commands.list()) {
+        if (cmd.name.startsWith('skill:')) continue;
+        expect(cmd.description, `/${cmd.name} 缺说明`).toBeTruthy();
+        expect(cmd.description, `/${cmd.name} 说明含换行`).not.toContain('\n');
+        expect(cmd.description, `/${cmd.name} 说明含长括号或破折号`).not.toMatch(/[（(]|——|用法：/);
+        expect([...(cmd.description ?? '')].length, `/${cmd.name} 说明过长：${cmd.description}`).toBeLessThanOrEqual(
+          14,
+        );
+      }
     } finally {
       await assembly.runtime.shutdown();
     }

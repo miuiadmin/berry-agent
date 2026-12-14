@@ -24,7 +24,7 @@ import type {
   SessionEvent,
 } from '../contracts/index.js';
 import { CLOSURE_WORD_STATUSES } from '../contracts/index.js';
-import { occludedSeqs } from '../session/index.js';
+import { lastAssistantReplyOf, occludedSeqs } from '../session/index.js';
 
 /**
  * 收口指令瞬态提示词（经 preModelRequest 提醒槽注入消息尾，不落 durable、不破缓存前缀）。
@@ -118,25 +118,6 @@ export function createDisabledFinishGateReport(): FinishGateReport {
     closure: [],
     gaps: [],
   };
-}
-
-/** 从 assistant/message 的 content 块中拼接纯文本 */
-function extractAssistantText(data: unknown): string {
-  const content = (data as { content?: unknown } | undefined)?.content;
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  const parts: string[] = [];
-  for (const block of content) {
-    if (
-      typeof block === 'object' &&
-      block !== null &&
-      (block as { type?: unknown }).type === 'text' &&
-      typeof (block as { text?: unknown }).text === 'string'
-    ) {
-      parts.push((block as { text: string }).text);
-    }
-  }
-  return parts.join('');
 }
 
 /** 从 tool/result 的 content 块中拼接纯文本（供核验 bash 非零退出码行） */
@@ -307,7 +288,8 @@ function collectRunObservations(
   readonly orderedTools: readonly ObservedToolRecord[];
 } {
   const occluded = occludedSeqs(events);
-  let lastAssistantText = '';
+  // 本轮末条可见 assistant 回复（04 §2 L86 ④ 单源：减 occludedSeqs + 拼接 length-continuation 续写链）
+  const lastAssistantText = lastAssistantReplyOf(events, { sinceSeq: seqAtLaunch + 1 })?.text ?? '';
   const calls = new Map<string, { name: string; command?: string; inCurrentRun: boolean }>();
   const toolByCallId = new Map<string, ObservedToolRecord>();
   const orderedTools: ObservedToolRecord[] = [];
@@ -316,11 +298,6 @@ function collectRunObservations(
     const inCurrentRun = event.seq > seqAtLaunch;
     // 本轮之前的已遮蔽事件不纳入历史证据面；本轮真实发生的事件恒纳入
     if (!inCurrentRun && occluded.has(event.seq)) continue;
-
-    if (event.type === 'assistant/message' && inCurrentRun) {
-      lastAssistantText = extractAssistantText(event.data);
-      continue;
-    }
 
     if (event.type === 'tool/call') {
       const data = event.data as { toolCallId?: unknown; name?: unknown; arguments?: unknown } | undefined;

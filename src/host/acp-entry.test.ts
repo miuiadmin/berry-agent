@@ -2185,18 +2185,18 @@ describe('ACP 入口·审批与受理边界勘正（真组合根——03 §10.6 
     }
   });
 
-  it('批丁：faux stopReason=length → stopReason: "max_tokens" 成功回执（非 -32603 错误）', async () => {
+  it('批丁：faux stopReason=length 耗尽 3 次自动续写后 → stopReason: "max_tokens" 成功回执（非 -32603 错误）', async () => {
     const faux = fauxProvider({ provider: 'faux-maxlen', models: [{ id: 'm1' }] });
-    faux.setResponses([
-      () =>
-        ({
-          role: 'assistant',
-          content: [{ type: 'text', text: '被上限截断' }],
-          usage: NO_USAGE,
-          stopReason: 'length',
-          timestamp: 1,
-        }) as unknown as PiAssistantMessage,
-    ]);
+    const makeLength = (n: number) => () =>
+      ({
+        role: 'assistant',
+        content: [{ type: 'text', text: `被上限截断-${n}` }],
+        usage: NO_USAGE,
+        stopReason: 'length',
+        timestamp: n,
+      }) as unknown as PiAssistantMessage;
+    // 默认单 run 最多自动续写 3 次：连续 4 次 length 耗尽上限后仍按 max_tokens 诚实回执
+    faux.setResponses([makeLength(1), makeLength(2), makeLength(3), makeLength(4)]);
     const ws = tmpDir('acp-maxlen-ws-');
     const dataDir = tmpDir('acp-maxlen-data-');
     const rig = bootAcp({ faux, model: 'faux-maxlen/m1', ws, dataDir });

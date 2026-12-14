@@ -8,11 +8,17 @@
 
 import { BaseError } from '../contracts/index.js';
 import type { AgentMessage } from '../contracts/index.js';
-import type { AssistantMessage, StopReason, ToolResultMessage } from '../contracts/index.js';
+import type { AssistantMessage, StopReason } from '../contracts/index.js';
 import type { AgentToolCall } from '../contracts/index.js';
 import type { RunStatus } from './events.js';
 import type { AgentContext, AgentLoopConfig, EmitFn, RunResult } from './types.js';
-import { contextUsageEventOf, LENGTH_TRUNCATED_MESSAGE, streamAssistantResponse } from './stream.js';
+import {
+  buildLengthContinuationUserMessage,
+  buildTruncatedToolResults,
+  contextUsageEventOf,
+  LENGTH_TRUNCATED_MESSAGE,
+  streamAssistantResponse,
+} from './stream.js';
 import { executeToolBatch } from './tools-batch.js';
 
 /** 种子/续跑消息入列（steering 顶注与 followUp 续跑共用——channel 随事件披露） */
@@ -64,6 +70,7 @@ export function continueRun(context: AgentContext, config: AgentLoopConfig): Pro
 async function runLoop(context: AgentContext, config: AgentLoopConfig, emit: EmitFn): Promise<RunResult> {
   emit({ type: 'agent_start' });
   let turn = 0;
+  let lengthContinuations = 0;
   let stopReason: StopReason | undefined;
   let errorMessage: string | undefined;
   while (true) {
@@ -81,7 +88,7 @@ async function runLoop(context: AgentContext, config: AgentLoopConfig, emit: Emi
     }
     turn += 1;
     emit({ type: 'turn_start', turn });
-    const assistant = await streamAssistantResponse(config, context, emit);
+    const { assistant, willContinueLength } = await streamAssistantResponse(config, context, emit, lengthContinuations);
     stopReason = assistant.stopReason;
     errorMessage = assistant.errorMessage;
     // 中止竞速败者形重归因：pi-ai 层 response promise 与 abort 信号竞速——败者形 =
@@ -103,35 +110,38 @@ async function runLoop(context: AgentContext, config: AgentLoopConfig, emit: Emi
     emit({ type: 'turn_end', turn, stopReason });
     // 终态短路：error/aborted → run 收场（status 映射见函数尾）
     if (assistant.stopReason === 'error' || assistant.stopReason === 'aborted') break;
-    // 截断防御：length → 整批配对 isError 后收 failed（残缺批不进下一轮）
+    // 截断防御与有界自动续写（04 §2 L86 2026-12-14 批）：
+    // - 裁决允许续写：含 toolCall 时安全配对 isError 指引拆小块重调，纯思考/纯文本注入
+    //   source='length-continuation' 续写引导，跳过 followUp 直接落入下方 prepareNextTurn；
+    // - 不续写（达上限/空输出/被溢出腿拦下/禁用）：配对残缺调用并收 failed。
     if (assistant.stopReason === 'length') {
-      errorMessage = assistant.errorMessage ?? LENGTH_TRUNCATED_MESSAGE;
-      pushAll(
-        context,
-        toolCallsOf(assistant).map((call): ToolResultMessage => ({
-          role: 'toolResult',
-          toolCallId: call.id,
-          toolName: call.name,
-          content: [{ type: 'text', text: '输出被上下文窗口截断——整批配对收口，不进下一轮' }],
-          isError: true,
-          timestamp: Date.now(),
-        })),
-        emit,
-      );
-      break;
-    }
-    if (assistant.stopReason === 'toolUse') {
-      const outcome = await executeToolBatch(config, context, toolCallsOf(assistant), emit);
-      pushAll(context, outcome.results, emit);
-      if (outcome.terminate) break; // 批内一致 terminate → 优雅停
-    }
-    // turn 终止裁决（停止词/预算尽/打断）——先于 followUp 消费：停则留在驱动侧队列不入列
-    if (await config.shouldStopAfterTurn?.(context, assistant)) break;
-    if (assistant.stopReason !== 'toolUse') {
-      // stop/deferred：followUp 是 idle 起跑通道——空即自然停 completed
-      const followUps = config.getFollowUpMessages?.() ?? [];
-      if (followUps.length === 0) break;
-      pushAll(context, followUps, emit, 'followUp');
+      const calls = toolCallsOf(assistant);
+      if (willContinueLength) {
+        lengthContinuations += 1;
+        pushAll(
+          context,
+          calls.length > 0 ? buildTruncatedToolResults(calls, true) : [buildLengthContinuationUserMessage(assistant)],
+          emit,
+        );
+      } else {
+        errorMessage = assistant.errorMessage ?? LENGTH_TRUNCATED_MESSAGE;
+        pushAll(context, buildTruncatedToolResults(calls, false), emit);
+        break;
+      }
+    } else {
+      if (assistant.stopReason === 'toolUse') {
+        const outcome = await executeToolBatch(config, context, toolCallsOf(assistant), emit);
+        pushAll(context, outcome.results, emit);
+        if (outcome.terminate) break; // 批内一致 terminate → 优雅停
+      }
+      // turn 终止裁决（停止词/预算尽/打断）——先于 followUp 消费：停则留在驱动侧队列不入列
+      if (await config.shouldStopAfterTurn?.(context, assistant)) break;
+      if (assistant.stopReason !== 'toolUse') {
+        // stop/deferred：followUp 是 idle 起跑通道——空即自然停 completed
+        const followUps = config.getFollowUpMessages?.() ?? [];
+        if (followUps.length === 0) break;
+        pushAll(context, followUps, emit, 'followUp');
+      }
     }
     // turn 间准备窗（prepareNextTurn = agent 件通用缝，非档位切换专用）：
     // adjustment 消费位在此（todo/goal 注入同窗）。档位切换面 2026-09-17 已落：

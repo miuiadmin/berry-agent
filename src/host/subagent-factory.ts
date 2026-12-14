@@ -18,11 +18,13 @@
 import type {
   AgentTool,
   ApprovalAskRequest,
+  SessionEvent,
   SubagentProvider,
   SubagentRequest,
   SubagentResult,
   Usage,
 } from '../contracts/index.js';
+import { lastAssistantReplyOf } from '../session/index.js';
 import { EXCLUDED_FROM_DERIVED_SURFACE, IN_PROCESS_CAPABILITIES } from '../../plugins/subagent/index.js';
 import type { SubagentMachineAccount } from '../../plugins/subagent/index.js';
 import { formatSkillBlock, validateSkillRefList } from '../../plugins/skills/index.js';
@@ -80,21 +82,10 @@ export function shapeDerivedTools(
 }
 
 /**
- * 尾扫末条 assistant 消息文本（黑盒输出面——子会话事件流的最后一条
- * assistant/message 的 text 块拼接；缺席 = 空串诚实回执）。
+ * 末条可见 assistant 回复文本（04 §2 L86 ④ 单源 lastAssistantReplyOf：减 occludedSeqs + 拼接续写链；缺席 = 空串）。
  */
-function lastAssistantText(events: readonly { type: string; data?: unknown }[]): string {
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const event = events[i];
-    if (event === undefined || event.type !== 'assistant/message') continue;
-    const blocks = (event.data as { content?: readonly { type: string; text?: string }[] } | undefined)?.content;
-    if (!Array.isArray(blocks)) return '';
-    return blocks
-      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
-      .map((block) => block.text)
-      .join('');
-  }
-  return '';
+function lastAssistantText(events: readonly SessionEvent[]): string {
+  return lastAssistantReplyOf(events)?.text ?? '';
 }
 
 /** RunResult 终态 → SubagentStopReason 映射（completed→stop/aborted→aborted/failed→error） */

@@ -327,4 +327,20 @@ describe('Transcript 附件图渲染（剪贴板附件批——image-ref 块 img
     expect(screen.getByText('[图片已不可用]')).toBeTruthy(); // 修前红：无降级编舞——占位恒不出现
     expect(screen.queryByRole('img')).toBeNull(); // 坏图退场（不留破图符）
   });
+
+  it('length-continuation 机器续写引导在 WebUI 零用户气泡渲染（05 §3.1 2026-12-14 批）', () => {
+    render(
+      <Transcript
+        messages={[
+          msg({ key: 'm-1', role: 'user', text: '真实提问' }),
+          msg({ key: 'm-2', role: 'user', text: '[自动续写] 请继续', source: 'length-continuation' }),
+        ]}
+        status={null}
+        preview={null}
+        bottomRef={createRef<HTMLDivElement>()}
+      />,
+    );
+    expect(screen.getByText('真实提问')).toBeTruthy();
+    expect(screen.queryByText('[自动续写] 请继续')).toBeNull();
+  });
 });

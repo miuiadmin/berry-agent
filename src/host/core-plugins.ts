@@ -73,7 +73,6 @@ import {
   createGoalTodoTool,
   createGoalUpdateTool,
   runGoalCommand,
-  GOAL_USAGE,
 } from '../../plugins/goal/index.js';
 import type {
   GateExecSeam,
@@ -102,7 +101,6 @@ import {
   createSchedulerEngine,
   createSchedulerService,
   runTickCommand,
-  TICK_USAGE,
 } from '../../plugins/scheduler/index.js';
 import type {
   GateFacts,
@@ -146,8 +144,6 @@ import {
   ensureRecallRole,
   faceOf,
   MEMORY_DIFF_EVENT_META,
-  MEMORY_EXPORT_USAGE,
-  MEMORY_IMPORT_USAGE,
   recallForQuery,
   recallInjectionMessage,
   runMemoryExportCommand,
@@ -192,7 +188,6 @@ import { createWorktreeService } from '../tools/index.js';
 import type { WorktreeService } from '../tools/index.js';
 // c 批 credentials 件（c-3 席占位入册 / c-5 人面命令注册——03 §10.9）
 import {
-  CREDENTIALS_USAGE,
   parseCredentialsArgv,
   runCredentialsCommand,
   runDeviceCodeFlow,
@@ -969,7 +964,10 @@ function lastUserQueryText(
     for (let i = events.length - 1; i >= 0; i--) {
       const event = events[i]!;
       if (event.type !== 'user/message') continue;
-      const content = (event.data as { content?: unknown } | null)?.content;
+      const data = event.data as { content?: unknown; source?: unknown } | null;
+      // 跳过截断自动续写引导（04 §2 L86 ④ 2026-12-14 批）：续写引导文不作记忆检索 query
+      if (data?.source === 'length-continuation') continue;
+      const content = data?.content;
       if (typeof content === 'string') return content;
       if (Array.isArray(content)) {
         const parts: string[] = [];
@@ -1264,7 +1262,7 @@ function makeMemoryPlugin(deps: CorePluginHostDeps): CorePluginReference {
               now,
             }),
           ),
-        MEMORY_EXPORT_USAGE,
+        '导出记忆',
         // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 L288：/memory-export ↔
         // Memories 族取 false；执法位在 TUI 提交路由、注册面只承载位）
         { availableDuringTask: false },
@@ -1272,7 +1270,7 @@ function makeMemoryPlugin(deps: CorePluginHostDeps): CorePluginReference {
       const disposeImport = context.channels.registerCommand(
         'memory-import',
         (args) => runCommand(() => runMemoryImportCommand(args.argv, { dao })),
-        MEMORY_IMPORT_USAGE,
+        '导入记忆',
         // 任务门位（R27——/memory-import ↔ Import 取 false）
         { availableDuringTask: false },
       );
@@ -1602,7 +1600,7 @@ function makeSchedulerPlugin(deps: CorePluginHostDeps): CorePluginReference {
           const text = await runTickCommand(args.argv, { service, engine }, args.raw);
           deps.notify?.('tick', text);
         },
-        TICK_USAGE,
+        '管理定时任务',
       );
 
       context.provide('scheduler', { service, goalJobs, engine, dao } satisfies SchedulerFace);
@@ -1983,7 +1981,7 @@ function makeGoalPlugin(deps: CorePluginHostDeps): CorePluginReference {
           );
           deps.notify?.('goal', text);
         },
-        GOAL_USAGE,
+        '管理长期目标',
       );
 
       // 挂钟迟到注入先行腿（scheduler 先装载 = 即挂即用；disposer 对称回卷）
@@ -2469,7 +2467,7 @@ function makeCheckpointPlugin(deps: CorePluginHostDeps): CorePluginReference {
           const text = await runRewindCommand(args.argv, rewindDeps);
           deps.notify?.('checkpoint', text);
         },
-        REWIND_USAGE,
+        '回退到历史检查点',
       );
 
       return () => {
@@ -2952,7 +2950,7 @@ function makeIssuePlugin(deps: CorePluginHostDeps): CorePluginReference {
               deps.notify?.('issue', `未知动词——${DANGER_CMD_USAGE}`);
             }
           },
-          DANGER_CMD_USAGE,
+          '管理高危授权',
           // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 L288：/danger 无 Codex
           // 对位、主控裁取 false——安全面：在飞 run 期越档避开；进档确认闸另归 R03）
           { availableDuringTask: false },
@@ -3332,7 +3330,7 @@ function makeBrowserPlugin(deps: CorePluginHostDeps): CorePluginReference {
             deps.notify?.('browser', err instanceof Error ? err.message : String(err));
           }
         },
-        BROWSER_CMD_USAGE,
+        '安装浏览器引擎',
       );
 
       context.provide('browser', service);
@@ -3502,7 +3500,7 @@ function makeCredentialsPlugin(deps: CorePluginHostDeps): CorePluginReference {
               }).text,
           );
         },
-        CREDENTIALS_USAGE,
+        '管理凭证',
         // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 L288：/credentials ↔
         // Logout 凭证面同族取 false；执法位在 TUI 提交路由、注册面只承载位）
         { availableDuringTask: false },

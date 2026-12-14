@@ -345,4 +345,20 @@ describe('collectTodoSnapshots', () => {
       { seq: 2, items: [] },
     ]);
   });
+
+  it('无 goal 的 run-scoped todo 在 length-continuation 自动续写期间不清空，真用户消息照常清空（05 §3.1 2026-12-14 批）', () => {
+    const kept = foldTodoTable([
+      ev('user/message', { content: '开始任务', source: 'user' }),
+      ev('todo/write', { items: [item({ content: '步骤一', status: 'in-progress' })] }),
+      ev('user/message', { content: '[自动续写] 请继续', source: 'length-continuation' }),
+    ]);
+    expect(kept).toEqual([item({ content: '步骤一', status: 'in-progress' })]);
+
+    const cleared = foldTodoTable([
+      ev('user/message', { content: '开始任务', source: 'user' }),
+      ev('todo/write', { items: [item({ content: '步骤一', status: 'in-progress' })] }),
+      ev('user/message', { content: '新一轮用户输入', source: 'user' }),
+    ]);
+    expect(cleared).toEqual([]);
+  });
 });

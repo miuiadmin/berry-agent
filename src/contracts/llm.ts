@@ -170,13 +170,12 @@ export type StopReason = 'pending' | 'stop' | 'length' | 'toolUse' | 'error' | '
 export type ErrorBucket = 'transient' | 'non-retryable' | 'quota' | 'overflow';
 
 /**
- * length 截断宿主兜底文案（单源）：供应商 stopReason=length 且 errorMessage 缺席时
- * 写进消息本体，使 durable 落库 / 投影拉取 / message_end 事件三路同源可见。写入位
- * 在 agent（流终值落位与 loop 截断防御腿），判读位在 llm（错误桶判定的宿主补丁
- * 正则须显式排除本串——length 终值进判桶后它会进文案正则面，普通 max_tokens
- * 截断不得被判溢出）。agent 与 llm 无相互边，故居契约面单源（ccr-marker 同律）。
+ * length 截断宿主兜底文案（单源——04 §2 L86 2026-12-14 批纠偏：取代旧「输出被上下文窗口截断」）：
+ * 供应商 stopReason=length 且进入终态收口（不续写）而 errorMessage 缺席时写进消息本体，
+ * 使 durable 落库 / 投影拉取 / message_end 事件三路同源可见。写入位在 agent，判读位在 llm
+ * （错误桶判定的宿主补丁正则须显式排除本串——普通 max_tokens 截断不得被判溢出）。
  */
-export const LENGTH_TRUNCATED_MESSAGE = '输出被上下文窗口截断（stopReason=length）';
+export const LENGTH_TRUNCATED_MESSAGE = '单次回复达到输出上限（stopReason=length）';
 
 /* ---------------- 三角色消息 ---------------- */
 

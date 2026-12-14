@@ -56,6 +56,7 @@ import type { Provider } from '../llm/index.js';
 import { FIRE_WALL_TIMEOUT_MS, nextFireAt, realIsPidAlive } from '../../plugins/scheduler/index.js';
 import type { JobRow, RunOutcome } from '../../plugins/scheduler/index.js';
 import { resolveDataDir } from '../persist/index.js';
+import { lastAssistantReplyOf } from '../session/index.js';
 import type { SandboxMode } from '../safety/index.js';
 import { approvalPresetOf } from '../safety/index.js';
 
@@ -706,11 +707,6 @@ async function executeRun(ctx: ExecuteContext): Promise<number> {
   // —— ⑤ 事件消费位聚合态（onEnvelope 回调写、settle 段读——单后端单 run 单线程）——
   let turnsEnded = 0;
   let truncated = false; // --max-turns 到帽收场语义位（CLI 级——run 本体仍 aborted）
-  let lastAssistantText: string | undefined;
-  // 末条 assistant 消息是否含 ≥1 个 text 块（零 text 块收场 = 仅 thinking 块——
-  // --output-schema 校验靶不存在的判据位：文本过滤产物为空串 ''（非 undefined），
-  // 不能用 lastAssistantText !== undefined 简化判——07 §5 定形注④）
-  let lastAssistantHadText = false;
   const usageSum: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
   // A2 逐模型 usage 分解（07 §5——CLI/SDK 进化批）：键 = `<provider>/<model>`
   //（实录源 = assistant/message 响应实录位〔05 §1.1〕；实录缺席归
@@ -791,14 +787,6 @@ async function executeRun(ctx: ExecuteContext): Promise<number> {
       if (event.type === 'turn_end') turnsEnded += 1;
       if (event.type === 'message_end' && isStandardMessage(event.message) && event.message.role === 'assistant') {
         const assistant = event.message;
-        // 末条 assistant 文本（text 块拼接——thinking 不入人读产物）；hadText 位
-        // 独立记「块在场」（空 text 块形块在而文本空——校验靶仍在场走 PARSE_FAILED，
-        // 与零 text 块的「靶不存在」分立——07 §5 定形注④）
-        const textBlocks = assistant.content.filter(
-          (block): block is { type: 'text'; text: string } => block.type === 'text',
-        );
-        lastAssistantHadText = textBlocks.length > 0;
-        lastAssistantText = textBlocks.map((block) => block.text).join('');
         addUsageInto(usageSum, assistant.usage);
         // A2：逐模型分解累加（与上方汇总同拍同 accumulate——两口径恒等律的落码位）
         const modelKey = `${assistant.provider ?? '<unknown>'}/${assistant.model ?? '<unknown>'}`;
@@ -848,6 +836,7 @@ async function executeRun(ctx: ExecuteContext): Promise<number> {
 ${schemaRaw}
 \`\`\``
       : message;
+  const seqBeforeRun = stack.driverOf(sessionId)?.session.events().length ?? 0;
   const runPromise = stack.submitText(sessionId, submitMessage, {
     source,
     ...(flags.background ? { backgroundLane: true } : {}),
@@ -875,7 +864,15 @@ ${schemaRaw}
     err.write(`提交回执异常（${result.status}）——run 未起跑\n`);
     return 1;
   }
-  // 此后 result 收窄为 RunResult（completed/aborted/failed 三终态）
+  // 此后 result 收窄为 RunResult（completed/aborted/failed 三终态）。
+  // 从 durable 事件流（减 occludedSeqs，自 seqBeforeRun 起）单源推导末条可见回复（04 §2 L86 ④）：
+  // 自动免疫瞬态/刷新重试失败尾遮蔽与 overflow 压缩遮蔽，同时完整拼接 length-continuation 续写链，
+  // 并保留 hadText 区分「空 text 块」与「零 text 块（纯思考/工具轮）」（07 §5 定形注④）
+  const finalReply = lastAssistantReplyOf(stack.driverOf(sessionId)?.session.events() ?? [], {
+    sinceSeq: seqBeforeRun,
+  });
+  const lastAssistantText = finalReply?.text;
+  const lastAssistantHadText = finalReply?.hadText ?? false;
 
   // —— ⑦ --background 记账：已上移组合根 settled 桥接单点（04 §5 2026-09-13
   // #41/#44 定形——五入口 run 路统一〔run/tick/TUI/webui/issue 前后台全入账〕，

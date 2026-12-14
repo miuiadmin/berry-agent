@@ -167,6 +167,32 @@ function hostOverflowText(message: AssistantMessage): boolean {
 }
 
 /**
+ * 上下文压力缩帽截断护栏判据（04 §3.5 L137 2026-12-14 批补注）：
+ * 仅在同时具备正有限 contextWindow 与 desiredMaxOutput 且 usage 在场时启用。
+ * 引入 25% 窗口护栏 `effectiveFloor = min(desiredMaxOutput, floor(contextWindow * 0.25))`，
+ * 避免 `out >= ctx`（如知识表 13 行推导值）及 GLM-5.1（64%）/ GLM-4.5（75%）等高 `out/ctx`
+ * 比例模型在上下文尚宽松（< 75%）时误判为溢出并抢杀自动续写；仅当上下文剩余窗口与本次实际
+ * 输出双双低于 `effectiveFloor` 时，确诊为上下文逼近满载导致输出空间被压窄，判归 overflow。
+ */
+const CONTEXT_PRESSURE_FLOOR_RATIO = 0.25;
+
+function isContextPressuredLength(
+  message: AssistantMessage,
+  contextWindow: number | undefined,
+  desiredMaxOutput: number | undefined,
+): boolean {
+  if (message.stopReason !== 'length') return false;
+  const window = effectiveWindowFor(message, contextWindow);
+  const desired = normalizedWindow(desiredMaxOutput);
+  if (window === undefined || desired === undefined) return false;
+  const effectiveFloor = Math.min(desired, Math.floor(window * CONTEXT_PRESSURE_FLOOR_RATIO));
+  if (effectiveFloor <= 0) return false;
+  const inputTokens = (message.usage.input ?? 0) + (message.usage.cacheRead ?? 0);
+  const remaining = window - inputTokens;
+  return remaining < effectiveFloor && piIsRecoverableLength(toPi(message), effectiveFloor);
+}
+
+/**
  * 错误桶判定（04 §3.5——单源纯函数表，llm 适配层唯一分类点，全仓无第二
  * 分类处；判定序 2026-09-05 llm 落码批定序）：errorCode 在场码优先、文案
  * 正则兜底。判定步：
@@ -179,20 +205,22 @@ function hostOverflowText(message: AssistantMessage): boolean {
  *    hostOverflowText；步骤②之前）；
  * ② isContextOverflow → overflow（分类不消费；携窗后静默溢出 / length 零输出
  *    两路可达）；
+ * ②' isContextPressuredLength → overflow（04 §3.5 2026-12-14 批——携窗且携期望输出
+ *    上限时，仅在上下文占用 ≥ 75% 且剩余窗口与实际输出均低于 25% 护栏底线时判溢出）；
  * ③ 配额文案族 → quota（429/rate limit 不在此族——归 transient 桶；
  *    provider 真错误码归一挂 provider 钩子纵切，落码前 errorCode 无 provider
  *    写点、文案正则是唯一现实路）；
  * ④ pi-ai isRetryable 正则（网络/5xx/429/overloaded/流早断）→ transient；
  * ⑤ 其余 → non-retryable（保守：未知错误不重试）。
  *
- * 第二参 `contextWindow`（批 C·③——04 §3.5 批注【批 C·③】判桶位携窗）：透传
- * pi-ai isContextOverflow 的窗口门——「静默溢出」（stop 且 input+cacheRead 大于窗）
- * 与「length 零输出」（length 且 output 0 且 input+cacheRead 不小于窗 × 0.99）两路
- * 以窗为门；修前判桶调上游不传窗，两路结构性关闭（只有显式报错正则一路）。窗口
- * 由宿主装配闭包携入（取窗以失败消息自带的 model 实录位为准——04 §3.5 主控补充注 ①；
- * 驱动侧注入签名不变）；本函数仍是全仓唯一分类点，不另立第二套判定式。
+ * 第二参 `contextWindow`（批 C·③）与第三参 `desiredMaxOutput`（2026-12-14 批）：
+ * 缺席或非正有限数时对应门控关闭，与既有不传参形完全兼容。
  */
-export function classifyError(message: AssistantMessage, contextWindow?: number): ErrorBucket {
+export function classifyError(
+  message: AssistantMessage,
+  contextWindow?: number,
+  desiredMaxOutput?: number,
+): ErrorBucket {
   // ① 宿主合成码优先（errorCode 是机器判定位，摆脱 [CODE] 文本前缀约定）
   if (message.errorCode === 'LLM_INFLIGHT_LIMIT') return 'transient';
   // ①' 流停滞超帽（04 §3.8）——同 transient 桶：停滞是瞬态，换新连接即恢复
@@ -201,6 +229,8 @@ export function classifyError(message: AssistantMessage, contextWindow?: number)
   if (hostOverflowText(message)) return 'overflow';
   // ② 溢出分类位（provider 正则 + 静默溢出 + length 零输出——后两路以窗为门）
   if (piIsContextOverflow(toPi(message), effectiveWindowFor(message, contextWindow))) return 'overflow';
+  // ②' 上下文压力缩帽截断（25% 窗口护栏 + pi-ai isRecoverableLength）
+  if (isContextPressuredLength(message, contextWindow, desiredMaxOutput)) return 'overflow';
   // ③ 配额族文案 → quota（在 isRetryable 之前测：insufficient_quota 在 pi-ai
   //    归 non-retryable，此处细分到 quota 桶供诊断面区分）
   if (QUOTA_TEXT_PATTERN.test(errorText(message))) return 'quota';

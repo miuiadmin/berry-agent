@@ -154,6 +154,11 @@ export interface ConversationDriverOptions {
    */
   readonly contextWindowOf?: (model: string) => number | undefined;
   /**
+   * 单 run 内 `stopReason === 'length'` 有界自动续写上限（04 §2 L86 2026-12-14 批）：
+   * 缺省 3；传 0 关闭自动续写（测试测终态截断或调用方显式禁用）。
+   */
+  readonly maxLengthContinuations?: number;
+  /**
    * 标准三角色 + 自定义角色的 LLM 降写器（loop 必填回调）：装配根从
    * contracts 角色注册表（registerMessageRole）组装供入——标准消息直通、
    * 自定义角色分派定义的 toLlm。

@@ -357,9 +357,9 @@
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "user/message 的 source 归因词汇闭集（05 §3.1 表全列）：七字面量 ∪ 三前缀模板串",
+      "desc": "user/message 的 source 归因词汇闭集（05 §3.1 表全列）：八字面量（另两枚侧边对话字面量随 3d 落码入代码）∪ 三前缀模板串",
       "kind": "type",
-      "sig": "4033977388cc5f18"
+      "sig": "7f2fe00e271003e5"
     },
     {
       "symbol": "EventSourceKind",
@@ -368,7 +368,7 @@
       "since": "1.0",
       "desc": "source 归一化种类（前缀型归并到 kind；字面量一一对应）",
       "kind": "type",
-      "sig": "49d22de4a588b33b"
+      "sig": "a6caeac76f1b79be"
     },
     {
       "symbol": "EventTypeMeta",
@@ -690,9 +690,9 @@
       "module": "berry-agent",
       "tier": "stable",
       "since": "1.0",
-      "desc": "length 截断宿主兜底文案（单源）：供应商 stopReason=length 且 errorMessage 缺席时写进消息本体，使 durable 落库 / 投影拉取 / message_end 事件三路同源可见",
+      "desc": "length 截断宿主兜底文案（单源——04 §2 L86 2026-12-14 批纠偏：取代旧「输出被上下文窗口截断」）：供应商 stopReason=length 且进入终态收口（不续写）而 errorMessage 缺席时写进消息本体，使 durable 落库 / 投影拉取 / message_end 事件三路同源可见",
       "kind": "const",
-      "sig": "b9f7859ba973fd47"
+      "sig": "6ac8e45d354407e1"
     },
     {
       "symbol": "LlmContext",

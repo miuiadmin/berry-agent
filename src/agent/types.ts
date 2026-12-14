@@ -126,6 +126,19 @@ export interface AgentLoopConfig {
    * DEFAULT_MAX_TOOL_CALLS_PER_RESPONSE（32）；负值按 0 处理（0 = 拒全批）。
    */
   maxToolCallsPerResponse?: number;
+  /**
+   * 单 run 内 `stopReason === 'length'` 有界自动续写上限（04 §2 L86 2026-12-14 批）：
+   * 纯内核缺省 0（显式关闭）；`ConversationDriver` 默认装配为 3。非溢出且有实质产出的
+   * 截断响应在预算内不写合成 errorMessage，按工具调用截断配对自愈 / 纯思考引导 / 纯文本续写
+   * 三态自动续跑；负值按 0 处理。
+   */
+  maxLengthContinuations?: number;
+  /**
+   * `stopReason === 'length'` 自动续写拦截门（04 §2 L86 2026-12-14 批）：
+   * 返回 `false` 表示拦截自动续写（如驱动侧判定属上下文溢出或压力缩帽，转交 §3.4 压缩自愈腿）；
+   * 返回 `true` 或未注入允许在预算内自动续写。
+   */
+  shouldContinueOnLength?: (assistant: AssistantMessage) => boolean;
 }
 
 /** run 结算（终态恰三值——Job 结算、审批对收口、预算记账截断的锚） */

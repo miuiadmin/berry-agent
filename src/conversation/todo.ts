@@ -107,8 +107,12 @@ export function foldTodoTable(events: readonly SessionEvent[], scope?: TodoGoalS
     // 下标即 seq——「seq = 写入时 log.length」不变式下单源）
     if (scope !== undefined && seq < scope.activatedSeq) return [];
     if (event.type === 'todo/write') return validateTodoItems((event.data as { items?: unknown }).items);
-    // goal 段内 user/message 不重置（跨轮存活）；无 scope 保持 run-scoped 重置
-    if (scope === undefined && event.type === 'user/message') return [];
+    // goal 段内 user/message 不重置（跨轮存活）；无 scope 保持 run-scoped 重置，
+    // 唯独跳过 source='length-continuation'（05 §3.1 2026-12-14 批：单轮截断自动续写不清空待办表）
+    if (scope === undefined && event.type === 'user/message') {
+      const source = (event.data as { source?: unknown } | null)?.source;
+      if (source !== 'length-continuation') return [];
+    }
   }
   return [];
 }

@@ -74,7 +74,7 @@ import { appendToolPolicyEntry, readToolPolicy, toolPolicyEntryOf } from './tool
 // 会话内审批策略来源词表（/approval status 来源词——04 §9 L352 ①；两装配面同源）
 import { APPROVAL_POLICY_SESSION_SOURCE_WORDS } from './session-tier-copy.js';
 import { readHostSettings } from './settings-store.js';
-import { APPROVAL_USAGE, parseApprovalArgv, runApprovalCommand, type ApprovalStatusFace } from './approval-cmd.js';
+import { parseApprovalArgv, runApprovalCommand, type ApprovalStatusFace } from './approval-cmd.js';
 import { createCorePlugins, startSchedulerClock } from './core-plugins.js';
 import type { GoalFace, SubagentLayerResyncHook } from './core-plugins.js';
 // crash-loop 守卫判定件（04 §5 无人值守深化批——boot 史单键判序 + clean 退出标记）
@@ -108,12 +108,12 @@ import type { PluginBootHandle, PluginUnloadReceipt } from './plugin-boot.js';
 import { bootPlugins, defaultFs, readEnabledRows } from './plugin-boot.js';
 import { createPluginReloader, emptyRollbackReceipt, rollbackFromReport } from './plugin-reload.js';
 import type { PluginReloader } from './plugin-reload.js';
-import { PLUGINS_CMD_USAGE, runPluginsCommand } from './plugins-command.js';
+import { runPluginsCommand } from './plugins-command.js';
 import { lastResponseMarkdownOf, runSessionExportCommand, SESSION_EXPORT_USAGE } from './session-export.js';
-import { COMPACT_USAGE, runCompactCommand } from './compact-cmd.js';
-import { PLAN_USAGE, runPlanCommand } from './plan-cmd.js';
+import { runCompactCommand } from './compact-cmd.js';
+import { runPlanCommand } from './plan-cmd.js';
 import { runPluginConfigForm } from './plugins-config.js';
-import { DOORS_USAGE, parseDoorsArgv, runDoorsCommand } from './doors-cmd.js';
+import { parseDoorsArgv, runDoorsCommand } from './doors-cmd.js';
 import { createDefaultSpawnRunner, createPluginLifecycleTools } from './plugin-tools.js';
 import { createPluginStoreFs } from './plugin-store.js';
 import type { HostRuntime, HostRuntimeOptions } from './runtime.js';
@@ -2146,12 +2146,9 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
     // 对位、主控裁取 false——安全面：在飞 run 期重载插件避开）：聚焦会话 run
     // 在飞时 TUI 提交路由报错留稿不派发；reloader 的排队编舞只剩「他会话
     // 运行中」一形（isBusy = anyRunning——多会话语义），说明句随之同步
-    stack.channels.commands.register(
-      'reload',
-      async () => reloader.request(),
-      '重载插件挂载态（聚焦会话回复中不可用；其他会话运行中自动排队、其回复结束后执行）',
-      { availableDuringTask: false },
-    );
+    stack.channels.commands.register('reload', async () => reloader.request(), '重载插件', {
+      availableDuringTask: false,
+    });
 
     // —— /plugins TUI 命令面（03 §5.8 三面同源之 TUI 面——task #88 笔二）：
     // 宿主级命令直注册（与 /reload 同位——非插件自带命令，不随换代卸除）；
@@ -2209,7 +2206,7 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
         });
         void stack.channels.notify('plugins', outcome.text);
       },
-      PLUGINS_CMD_USAGE,
+      '管理插件',
     );
 
     // —— /doors TUI 命令面（03 §4.6 doors 段编辑腿的人面动词——g-2；07 §5
@@ -2244,7 +2241,7 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
         });
         void stack.channels.notify('doors', outcome.text);
       },
-      DOORS_USAGE,
+      '管理对外服务端口',
     );
 
     // —— /approval TUI 命令面（04 §9 定形块⑤⑥——ap-3）：宿主级直注册
@@ -2319,7 +2316,7 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
         });
         void stack.channels.notify('approval', outcome.text);
       },
-      APPROVAL_USAGE,
+      '管理审批策略',
     );
 
     // —— /export TUI 命令面（07 §4.1 命令面增补批 C2——I/O 族一件）：宿主级
@@ -2369,7 +2366,7 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
         });
         void stack.channels.notify('export', outcome.text);
       },
-      SESSION_EXPORT_USAGE,
+      '导出当前会话',
       // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 L288 映射 /export ↔ Export
       // 取 false）：聚焦会话 run 在飞时 TUI 提交路由报错留稿不派发
       { availableDuringTask: false },
@@ -2408,7 +2405,7 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
         });
         void stack.channels.notify('compact', outcome.text);
       },
-      COMPACT_USAGE,
+      '压缩上下文',
       // 任务门位（R27——/compact ↔ Compact 取 false；handler 层 busy 自排队让位）
       { availableDuringTask: false },
     );
@@ -2444,7 +2441,7 @@ export async function assembleHostStack(options: AssembleHostOptions): Promise<A
             },
           });
         },
-        PLAN_USAGE,
+        '切换计划模式',
         { availableDuringTask: true },
       );
     }

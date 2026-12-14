@@ -117,15 +117,33 @@ describe('classifyErrorWithWindowOf（判桶携窗闭包本体——批 C·③�
 });
 
 describe('装配位词法锁：驱动注入自直通改携窗闭包、驱动侧签名不变', () => {
-  it('conversation-stack 装配位：classifyError 注入 = classifyErrorWithWindowOf(失败消息, 会话当前模型, contextWindowOfModel)（修前红：`classifyError,` 直通行在场）', () => {
+  it('conversation-stack 装配位：classifyError 注入 = classifyErrorWithWindowOf(失败消息, 会话当前模型, contextWindowOfModel, maxTokensOfModel)（修前红：`classifyError,` 直通行在场）', () => {
     const source = readFileSync(new URL('./conversation-stack.ts', import.meta.url), 'utf8');
-    // 空白容忍（prettier 折行不破锁）：装配位恰一处携三实参的闭包调用
+    // 空白容忍（prettier 折行不破锁）：装配位恰一处携四实参的闭包调用（窗口 + 模型输出上限双供源）
     const injected = source.match(
-      /classifyErrorWithWindowOf\(\s*message,\s*sessionModel \?\? resolveSessionModelOrBaseline\(session\),\s*contextWindowOfModel,?\s*\)/g,
+      /classifyErrorWithWindowOf\(\s*message,\s*sessionModel \?\? resolveSessionModelOrBaseline\(session\),\s*contextWindowOfModel,\s*maxTokensOfModel,?\s*\)/g,
     );
     expect(injected).toHaveLength(1);
     // 直通行退役（独占一行的 `classifyError,` 注入形不再出现）
     expect(/\n {4,}classifyError,\n/.test(source)).toBe(false); //（import 成员行缩进 2 格不入判）
+  });
+
+  it('classifyErrorWithWindowOf 四参透传：按失败消息实录模型取 maxTokensOfModel 并经 25% 护栏区分上下文压力与宽松截断', () => {
+    const msg = (input: number, output: number): AssistantMessage => ({
+      role: 'assistant',
+      content: [{ type: 'text', text: '半截' }],
+      usage: { input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output },
+      stopReason: 'length',
+      provider: 'p',
+      model: 'm1',
+      timestamp: 1,
+    });
+    const winOf = () => 128_000;
+    const outOf = (spec: string) => (spec === 'p/m1' ? 32_768 : undefined);
+    // 124K / 128K 逼近满载且输出 2K < effectiveFloor 32K → overflow
+    expect(classifyErrorWithWindowOf(msg(124_000, 2_000), 'fallback/m', winOf, outOf)).toBe('overflow');
+    // 40K / 128K 上下文尚宽松 → non-retryable（交由自动续写而非压缩）
+    expect(classifyErrorWithWindowOf(msg(40_000, 2_000), 'fallback/m', winOf, outOf)).toBe('non-retryable');
   });
 
   it('驱动侧注入签名不变（04 §3.5 批注——「下消费通路段的驱动侧注入签名不变」）', () => {

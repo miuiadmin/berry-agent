@@ -744,4 +744,31 @@ describe('批 C·③ 宿主自持溢出文案补丁：无单位 of N 形 / 无�
       classifyError(messageOf({ content: [{ type: 'text', text: '输入长度超出模型最大上下文长度 (128000 tokens)' }] })),
     ).toBe('overflow');
   });
+
+  it('上下文压力缩帽 25% 护栏（04 §3.5 L137 2026-12-14 批）：高 out/ctx 比例与网关硬限不误判 overflow，真逼近满载（≥75%）才判 overflow', () => {
+    const lengthMsg = (input: number, output: number, cacheRead = 0) =>
+      messageOf({
+        stopReason: 'length',
+        errorMessage: LENGTH_TRUNCATED_MESSAGE,
+        usage: { input, output, cacheRead, cacheWrite: 0, totalTokens: input + output + cacheRead },
+      });
+
+    // ① 知识表 out === ctx（如 200K / 200K）在 50% 上下文撞 length：不得误判 overflow（留给自动续写）
+    expect(classifyError(lengthMsg(100_000, 16_000), 200_000, 200_000)).toBe('non-retryable');
+    // ② GLM-5.1（204,800 / 131,072 = 64%）在 40% 上下文（82K）撞 length：effectiveFloor = 51,200，剩余 122K ≥ 51.2K → 不判 overflow
+    expect(classifyError(lengthMsg(82_000, 16_000), 204_800, 131_072)).toBe('non-retryable');
+    // ③ GLM-4.5（131,072 / 98,304 = 75%）在 30% 上下文（40K）撞 length：effectiveFloor = 32,768，剩余 91K ≥ 32.8K → 不判 overflow
+    expect(classifyError(lengthMsg(40_000, 8_192), 131_072, 98_304)).toBe('non-retryable');
+    // ④ 上游网关硬限（1M 窗仅用 10K，模型名义 131K 输出，网关 8K 截断）：剩余 990K >> 131K → 不判 overflow
+    expect(classifyError(lengthMsg(10_000, 8_192), 1_048_576, 131_072)).toBe('non-retryable');
+    // ⑤ 真上下文逼近满载（128K 窗已占 124K，剩 4K < effectiveFloor 32K，且实际输出 2K < 32K）→ 确诊 overflow
+    expect(classifyError(lengthMsg(100_000, 2_000, 24_000), 128_000, 32_768)).toBe('overflow');
+    // ⑥ GLM-5.1 真正逼近满载（204,800 已占 180K，剩 24.8K < 51.2K，输出 10K < 51.2K）→ 确诊 overflow
+    expect(classifyError(lengthMsg(180_000, 10_000), 204_800, 131_072)).toBe('overflow');
+    // ⑦ 边界：已占 ≥ 75% 但本次输出达到 effectiveFloor（无压窄迹象）→ 不判 overflow
+    expect(classifyError(lengthMsg(180_000, 51_200), 204_800, 131_072)).toBe('non-retryable');
+    // ⑧ 兼容：不传 desiredMaxOutput（二参形）或传非法值，判据关闭、与既有行为全等
+    expect(classifyError(lengthMsg(100_000, 2_000, 24_000), 128_000)).toBe('non-retryable');
+    expect(classifyError(lengthMsg(100_000, 2_000, 24_000), 128_000, 0)).toBe('non-retryable');
+  });
 });

@@ -1768,10 +1768,20 @@ describe('createCorePlugins 注册表单源（批 19a/19b-1）', () => {
       { cwd: workspace, homeDir: home },
       {
         sqlite: () => persistence.store.sqlite(),
-        // durable 读脸：recall query 尾扫形（最后一条 user/message string content；
-        // search 短语包裹防 MATCH 注入——query 须为 summary 连续子串）
+        // durable 读脸：recall query 尾扫形——尾条为 source='length-continuation' 自动续写引导时
+        // 须跳过它、继续命中前一条真用户消息 'npm test'（04 §2 L86 ④ 2026-12-14 批）
         fetchEvents: (sid) =>
-          sid === 's-inj' ? [{ type: 'user/message', seq: 0, time: 0, data: { content: 'npm test' } }] : [],
+          sid === 's-inj'
+            ? [
+                { type: 'user/message', seq: 0, time: 0, data: { content: 'npm test', source: 'user' } },
+                {
+                  type: 'user/message',
+                  seq: 1,
+                  time: 1,
+                  data: { content: '[自动续写] 请紧接截断处继续', source: 'length-continuation' },
+                },
+              ]
+            : [],
         llm: () => ({ complete: async () => ({ message: { content: '' } }), canAfford: () => false }),
         sessionsFace: sessionsFaceFor((sid) => (sid === 's-inj' ? { session: log } : undefined)),
       },

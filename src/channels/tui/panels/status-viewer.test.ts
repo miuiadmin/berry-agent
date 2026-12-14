@@ -223,7 +223,7 @@ describe('R87 行集增六行 + 模型行思考档（07 篇 L293 批注——Cod
   it('【修前红】模型行括号段附当前思考级别 dim（「（可用 3 档 · 思考 高）」——note 尾段）；缺席不出思考位', () => {
     const fields = buildStatusFields({ ...DATA, thinkingLevel: '高' });
     const modelLine = rowOf(fields.lines, '模型')!;
-    expect(valueOf(modelLine)).toBe('faux/test-model（可用 3 档 · 思考 高）'); // 装配位自 THINKING_LEVEL_SHORT 铸裸档词「高」
+    expect(valueOf(modelLine)).toBe('faux/test-model（可用 3 档 · 思考 高）'); // 面板直测注入词原样拼装（宿主装配位现传英文等级词）
     const geometry = fields.fieldAt(fields.lines.indexOf(modelLine))!;
     expect(geometry.noteStart).not.toBeUndefined();
     expect(fields.lines[fields.lines.indexOf(modelLine)]!.slice(geometry.noteStart)).toBe('（可用 3 档 · 思考 高）');

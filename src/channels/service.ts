@@ -252,7 +252,7 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
                   });
         for (const b of allBackends()) b.openHistory?.(sessionId, messages, onForkEdit);
       },
-      '全屏回看会话历史',
+      '回看会话历史',
     );
   }
 
@@ -274,7 +274,7 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
           uiCore.notify('当前界面不支持记忆管理页（或 memory 插件未安装）', { level: 'warn' });
         }
       },
-      '记忆管理页（冻结/忘掉/恢复/导出）',
+      '管理会话记忆',
       // 任务门位（2026-12-02 TUI 对标 Codex 批 R27——07 L288 映射 /memory ↔
       // Memories 取 false）：执法位在 TUI 提交路由（注册面只承载位）
       { availableDuringTask: false },
@@ -635,7 +635,7 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
       async () => {
         await openSessionsPicker?.();
       },
-      '会话切换器（打开清单页——选定即切换）',
+      '切换会话',
     );
   }
 
@@ -688,7 +688,7 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
           uiCore.notify(`会话不存在：${sessionId}——改名未保存`, { level: 'warn' });
         }
       },
-      '会话改名（无参弹输入框；带参 /rename <新名> 直通）',
+      '重命名当前会话',
     );
   }
 
@@ -745,7 +745,7 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
           uiCore.notify(`会话不存在：${id}——输入 /sessions 查看会话列表`, { level: 'warn' });
         }
       },
-      '会话续接（无参开清单选定续接；带参 /resume <id|名> 直达——名须唯一，多名请用 id）',
+      '恢复指定会话',
     );
   }
 
@@ -769,7 +769,7 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
           uiCore.notify('当前界面不支持用量面板', { level: 'warn' });
         }
       },
-      '会话用量面板（全 run 累计分表）',
+      '查看用量统计',
     );
   }
 
@@ -794,11 +794,7 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
           uiCore.notify('当前界面不支持调用台账', { level: 'warn' });
         }
       },
-      // 「最近 50 条」= conversation CALL_LEDGER_LIMIT（src/conversation/calls.ts）
-      // 定值镜像（B3 钉 50），值动两处同笔——DAG 禁 channels→conversation 边使
-      // import 单源不可达，值拷贝以注记镜像代位（与 persist/input-history.ts
-      // INPUT_HISTORY_CAP 双镜像注同律）
-      '会话调用台账（模型调用明细·最近 50 条）',
+      '查看模型调用记录',
     );
   }
 
@@ -841,7 +837,7 @@ export function createChannels<TProjection>(opts: ChannelsOptions<TProjection> =
           uiCore.notify('当前界面不支持剪贴板复制', { level: 'warn' });
         }
       },
-      '复制最近一条回复到系统剪贴板',
+      '复制最新回复',
     );
   }
 
