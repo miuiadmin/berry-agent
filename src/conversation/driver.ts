@@ -316,11 +316,17 @@ export class ConversationDriver {
     // model 取值器恒返 string 无此顾虑故构造期求值）。run 级真值由 launch
     // 钉定 runThinkingValue——enterRun 覆盖位，见下
     const baseThinking = typeof options.thinkingLevel === 'function' ? undefined : options.thinkingLevel;
+    // 04 §2 L86 2026-12-14 批：驱动默认启用有界自动续写（单 run 最多 3 次），
+    // 并经 shouldContinueOnLength 将 overflow（真溢出与上下文压力 25% 护栏缩帽）拦截交 §3.4 压缩自愈腿
+    const maxLengthContinuations = options.maxLengthContinuations ?? 3;
     this.baseConfig = {
       streamFn: options.streamFn,
       // E-4 context_usage 供源透传（04 §2 E-4 批——07 §4.1 注⑪⑥b；缺席 =
       // 事件不带 maxTokens，装配注入面 JSDoc 同源）
       ...(options.contextWindowOf !== undefined ? { contextWindowOf: options.contextWindowOf } : {}),
+      maxLengthContinuations,
+      shouldContinueOnLength: (assistant) =>
+        (this.options.classifyError?.(assistant) ?? 'non-retryable') !== 'overflow',
       // 定值形态直接快照；取值器形态构造期求值一次作基座缺省（run 级真值
       // 由 launch 钉定 runModelValue——enterRun 覆盖位，见下）
       model: typeof options.model === 'function' ? options.model() : options.model,

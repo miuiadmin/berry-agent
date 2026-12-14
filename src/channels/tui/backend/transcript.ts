@@ -2403,6 +2403,7 @@ const MACHINE_INJECTED_USER_SOURCES: ReadonlySet<string> = new Set([
   'subagent-settled',
   'subagent-approval-pending',
   'compaction',
+  'length-continuation',
 ]);
 
 /** user 消息呈现判据（直播/投影两路单源——机器注入族滤除） */

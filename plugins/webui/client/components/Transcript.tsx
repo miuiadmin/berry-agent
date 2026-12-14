@@ -90,6 +90,11 @@ const MessageView = memo(function MessageView({ message }: { message: ViewMessag
       </p>
     );
   }
+  // 单次回复达到输出上限后的有界自动续写引导（05 §3.1 length-continuation）：模型面按 user 展开，
+  // 用户面零 DOM 节点（与 TUI MACHINE_INJECTED_USER_SOURCES 同律）
+  if (message.role === 'user' && message.source === 'length-continuation') {
+    return <></>;
+  }
   const isAssistant = message.role === 'assistant';
   const body = isAssistant ? (
     // .md-body：手写 prose 刻度（app.css——标题梯度/列表/代码块/表格全族），

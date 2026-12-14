@@ -287,7 +287,166 @@ describe('run 终态三值', () => {
     const messageEnd = events.find(
       (e) => e.type === 'message_end' && (e.message as { role?: string }).role === 'assistant',
     ) as { message: { errorMessage?: string } } | undefined;
-    expect(messageEnd?.message.errorMessage).toBe('输出被上下文窗口截断（stopReason=length）');
+    expect(messageEnd?.message.errorMessage).toBe('单次回复达到输出上限（stopReason=length）');
+  });
+
+  it('有界自动续写（纯文本截断）：中途不写合成 errorMessage、注入 source=length-continuation、跳过 followUp 直续并最终 completed', async () => {
+    const followUpsUsed: string[] = [];
+    let followUpPulled = 0;
+    let turnSeen = 0;
+    const { context, config, events } = rig({
+      maxLengthContinuations: 3,
+      getFollowUpMessages: () => {
+        followUpPulled += 1;
+        if (followUpPulled === 1) {
+          followUpsUsed.push('queued-next');
+          return [user('排队后续')];
+        }
+        return [];
+      },
+      streamFn: scriptedStreamFn([
+        assistant({ stopReason: 'length', content: [{ type: 'text', text: '前半段内容' }] }),
+        assistant({ stopReason: 'stop', content: [{ type: 'text', text: '后半段内容' }] }),
+        assistant({ stopReason: 'stop', content: [{ type: 'text', text: '处理完排队后续' }] }),
+      ]),
+      prepareNextTurn: () => {
+        turnSeen += 1;
+      },
+    });
+    const result = await startRun(context, config, [user('写长文')]);
+    expect(result.status).toBe('completed');
+    expect(result.stopReason).toBe('stop');
+    // 第一条 length 消息不带合成 errorMessage（TUI 中途零红叉错误块）
+    const assistantEnds = events
+      .filter((e) => e.type === 'message_end' && (e.message as { role?: string }).role === 'assistant')
+      .map((e) => (e as { message: AssistantMessage }).message);
+    expect(assistantEnds[0]?.stopReason).toBe('length');
+    expect(assistantEnds[0]?.errorMessage).toBeUndefined();
+    // 紧随第一条 length 的续写 user 消息必带 source='length-continuation'，且早于 followUp
+    const userEnds = events
+      .filter((e) => e.type === 'message_end' && (e.message as { role?: string }).role === 'user')
+      .map((e) => (e as { message: { source?: string; content: unknown } }).message);
+    expect(userEnds[1]?.source).toBe('length-continuation');
+    expect(String(userEnds[1]?.content)).toContain('紧接截断处继续');
+    expect(userEnds[2]?.content).toBe('排队后续'); // followUp 仅在首轮回复 stop 之后才消费，未被续写中途抢吞
+    expect(followUpsUsed).toEqual(['queued-next']);
+    expect(turnSeen).toBeGreaterThanOrEqual(2);
+  });
+
+  it('有界自动续写（纯思考吃光预算）：无正文仅思考非空时注入思考专用续写引导并完成回复', async () => {
+    const { context, config, events } = rig({
+      maxLengthContinuations: 3,
+      streamFn: scriptedStreamFn([
+        assistant({ stopReason: 'length', content: [{ type: 'thinking', thinking: '冗长推理过程...' }] }),
+        assistant({ stopReason: 'stop', content: [{ type: 'text', text: '直接给出结论' }] }),
+      ]),
+    });
+    const result = await startRun(context, config, [user('深度分析')]);
+    expect(result.status).toBe('completed');
+    const contMsg = events.find(
+      (e) => e.type === 'message_end' && (e.message as { source?: string }).source === 'length-continuation',
+    ) as { message: { content: string } } | undefined;
+    expect(contMsg?.message.content).toContain('思考阶段达到单次输出上限');
+  });
+
+  it('有界自动续写（残缺 toolCall 截断）：不执行坏参数、配对 isError 自愈指引后自动续跑成功', async () => {
+    let executed = 0;
+    const probeTool = {
+      name: 'write',
+      description: '写入',
+      parameters: { type: 'object' },
+      execute: async () => {
+        executed += 1;
+        return { content: [{ type: 'text' as const, text: 'ok' }] };
+      },
+    };
+    const { context, config, events } = rig({
+      maxLengthContinuations: 3,
+      streamFn: scriptedStreamFn([
+        assistant({
+          stopReason: 'length',
+          content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.ts' } }],
+        }),
+        assistant({
+          stopReason: 'toolUse',
+          content: [{ type: 'toolCall', id: 'c2', name: 'write', arguments: { path: 'a.ts', content: 'small' } }],
+        }),
+        assistant({ stopReason: 'stop', content: [{ type: 'text', text: '分段写入完成' }] }),
+      ]),
+    });
+    context.tools = [probeTool];
+    const result = await startRun(context, config, [user('写大文件')]);
+    expect(result.status).toBe('completed');
+    expect(executed).toBe(1); // 残缺 c1 绝不执行，重调 c2 正常执行
+    const c1Res = events.find(
+      (e) => e.type === 'message_end' && (e.message as { toolCallId?: string }).toolCallId === 'c1',
+    ) as { message: ToolResultMessage } | undefined;
+    expect(c1Res?.message.isError).toBe(true);
+    expect(JSON.stringify(c1Res?.message.content)).toContain('缩减单次输出体量');
+  });
+
+  it('有界自动续写达上限 / 空输出 / 拦截门与 shouldStopAfterTurn：裁决先于 message_end 补写终态 errorMessage 且不二次求值', async () => {
+    // ① 达上限（maxLengthContinuations = 2，连撞 3 次 length）：第 3 次落终态 errorMessage 含续写次数提示
+    const r1 = rig({
+      maxLengthContinuations: 2,
+      streamFn: scriptedStreamFn([
+        assistant({ stopReason: 'length', content: [{ type: 'text', text: 'p1' }] }),
+        assistant({ stopReason: 'length', content: [{ type: 'text', text: 'p2' }] }),
+        assistant({ stopReason: 'length', content: [{ type: 'text', text: 'p3' }] }),
+      ]),
+    });
+    const res1 = await startRun(r1.context, r1.config, [user('超长')]);
+    expect(res1.status).toBe('failed');
+    expect(res1.stopReason).toBe('length');
+    expect(res1.errorMessage).toContain('单次回复达到输出上限（stopReason=length）');
+    expect(res1.errorMessage).toContain('已自动续写 2 次');
+    const ends1 = r1.events
+      .filter((e) => e.type === 'message_end' && (e.message as { role?: string }).role === 'assistant')
+      .map((e) => (e as { message: AssistantMessage }).message);
+    expect(ends1).toHaveLength(3);
+    expect(ends1[0]?.errorMessage).toBeUndefined();
+    expect(ends1[1]?.errorMessage).toBeUndefined();
+    expect(ends1[2]?.errorMessage).toBe(res1.errorMessage);
+
+    // ② 纯空输出（满窗零输出形）：不续写，首轮即收 failed
+    const r2 = rig({
+      maxLengthContinuations: 3,
+      streamFn: scriptedStreamFn([assistant({ stopReason: 'length', content: [] })]),
+    });
+    const res2 = await startRun(r2.context, r2.config, [user('空截断')]);
+    expect(res2.status).toBe('failed');
+    expect(res2.errorMessage).toBe('单次回复达到输出上限（stopReason=length）');
+
+    // ③ shouldContinueOnLength 返回 false（如溢出拦截）：首轮即落 errorMessage 收 failed
+    const r3 = rig({
+      maxLengthContinuations: 3,
+      shouldContinueOnLength: () => false,
+      streamFn: scriptedStreamFn([assistant({ stopReason: 'length', content: [{ type: 'text', text: '半截' }] })]),
+    });
+    const res3 = await startRun(r3.context, r3.config, [user('溢出拦')]);
+    expect(res3.status).toBe('failed');
+    expect(res3.errorMessage).toBe('单次回复达到输出上限（stopReason=length）');
+
+    // ④ shouldStopAfterTurn 返回 true：先于 message_end 单次求值、绝不二次求值，且此时 context.messages 尾已是新 result
+    let stopCalls = 0;
+    let sawResultInContext = false;
+    const r4 = rig({
+      maxLengthContinuations: 3,
+      shouldStopAfterTurn: async (ctx, last) => {
+        stopCalls += 1;
+        sawResultInContext = ctx.messages[ctx.messages.length - 1] === last;
+        return true;
+      },
+      streamFn: scriptedStreamFn([assistant({ stopReason: 'length', content: [{ type: 'text', text: '停' }] })]),
+    });
+    const res4 = await startRun(r4.context, r4.config, [user('预算尽')]);
+    expect(res4.status).toBe('failed');
+    expect(stopCalls).toBe(1);
+    expect(sawResultInContext).toBe(true);
+    const end4 = r4.events.find(
+      (e) => e.type === 'message_end' && (e.message as { role?: string }).role === 'assistant',
+    ) as { message: AssistantMessage } | undefined;
+    expect(end4?.message.errorMessage).toBe('单次回复达到输出上限（stopReason=length）');
   });
 });
 

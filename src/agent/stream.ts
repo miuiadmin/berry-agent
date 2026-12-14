@@ -9,36 +9,103 @@
  * 失败形），未见 start 时终值走 append——无条件尾替换会覆写上一条活消息。
  */
 
-import type { AgentMessage } from '../contracts/index.js';
-import type { AssistantMessage, LlmContext, LlmTool, Message } from '../contracts/index.js';
+import type { AgentMessage, AgentToolCall } from '../contracts/index.js';
+import type {
+  AssistantMessage,
+  LlmContext,
+  LlmTool,
+  Message,
+  ToolResultMessage,
+  UserMessage,
+} from '../contracts/index.js';
 import { inWindowTokensOf, LENGTH_TRUNCATED_MESSAGE } from '../contracts/index.js';
 import type { AgentContext, AgentLoopConfig, EmitFn } from './types.js';
 import type { AgentEvent } from './events.js';
 
 /**
  * length 截断宿主兜底文案（单源——loop 截断防御腿同串消费）：
- * 供应商 stopReason=length 且 errorMessage 缺席时写进消息本体，使 durable
- * 落库/投影拉取/message_end 事件三路同源可见（第十一役 finding 10——修前
- * 兜底只发生在 loop 局部变量，截断原因零持久呈现）。
- * 定义自批 C·③ 起迁契约面（contracts/llm.ts——llm 错误桶判定的宿主补丁正则
- * 须显式排除本串：length 终值进判桶后它会进文案正则面；agent 与 llm 无相互边，
- * 居契约面即零新边——ccr-marker 同律）；此处 re-export 维持 agent 面不变。
+ * 供应商 stopReason=length 且进入终态收口（不续写）而 errorMessage 缺席时写进消息本体，
+ * 使 durable 落库/投影拉取/message_end 事件三路同源可见（第十一役 finding 10）。
+ * 定义自批 C·③ 起迁契约面（contracts/llm.ts）；此处 re-export 维持 agent 面不变。
  */
 export { LENGTH_TRUNCATED_MESSAGE };
 
+/** 单轮流式消费结果（携带 length 截断是否进入自动续写的先决裁定——04 §2 L86 2026-12-14 批） */
+export interface StreamTurnOutcome {
+  readonly assistant: AssistantMessage;
+  /** true = 本条 length 终值将进入有界自动续写（未写入合成 errorMessage，loop 跳过收口并续跑） */
+  readonly willContinueLength: boolean;
+}
+
+/**
+ * 判别被截断的助手回复是否含实质产出（04 §2 L86 2026-12-14 批）：
+ * 含任意 toolCall 或非空 text / thinking 块为真；纯空输出（含满窗零输出形）为假——不盲目续写。
+ */
+export function hasSubstantiveOutput(message: AssistantMessage): boolean {
+  for (const block of message.content) {
+    if (block.type === 'toolCall') return true;
+    if (block.type === 'text' && block.text.trim() !== '') return true;
+    if (block.type === 'thinking' && block.thinking.trim() !== '') return true;
+  }
+  return false;
+}
+
+/** 终态 length 截断文案组装（已续写达上限时注明续写次数与行动提示；未续写直用单源常量） */
+export function formatLengthExhaustedMessage(continuationsUsed: number): string {
+  if (continuationsUsed > 0) {
+    return `${LENGTH_TRUNCATED_MESSAGE}（已自动续写 ${continuationsUsed} 次，可发送「继续」或调大模型输出上限 maxTokens）`;
+  }
+  return LENGTH_TRUNCATED_MESSAGE;
+}
+
+/**
+ * 构造自动续写引导消息（04 §2 L86 2026-12-14 批，05 §3.1 闭集 source='length-continuation'）：
+ * 区分「纯思考吃光输出预算尚未出正文」与「正文写到一半被截断」两种形态，供模型精准无缝续写。
+ */
+export function buildLengthContinuationUserMessage(assistant: AssistantMessage): UserMessage {
+  const hasVisibleText = assistant.content.some((block) => block.type === 'text' && block.text.trim() !== '');
+  const content = hasVisibleText
+    ? '[自动续写] 上一条回复因达到单次输出上限被截断，请紧接截断处继续完成剩余内容，不要重复已输出的部分。'
+    : '[自动续写] 上一条回复在思考阶段达到单次输出上限而未输出正文，请基于已有分析直接给出完整回答或下一步操作，避免冗长重复思考。';
+  return {
+    role: 'user',
+    content,
+    timestamp: Date.now(),
+    source: 'length-continuation',
+  };
+}
+
+/**
+ * 构造截断工具调用的配对 isError 结果（绝不执行残缺坏参数，保持 tool_use / tool_result 严格配对）：
+ * - willContinue=true：明确指引模型缩减单次输出体量（分段写入 / 分步编辑）后重调；
+ * - willContinue=false：终态配对收口，不进下一轮。
+ */
+export function buildTruncatedToolResults(calls: readonly AgentToolCall[], willContinue: boolean): ToolResultMessage[] {
+  const text = willContinue
+    ? '单次输出达到上限（stopReason=length），本次工具调用参数被截断而未执行。请缩减单次输出体量（如分段写入或分步编辑）后重新调用。'
+    : '单次输出达到上限（stopReason=length），本次工具调用参数被截断而未执行——整批配对收口，不进下一轮。';
+  const now = Date.now();
+  return calls.map((call): ToolResultMessage => ({
+    role: 'toolResult',
+    toolCallId: call.id,
+    toolName: call.name,
+    content: [{ type: 'text', text }],
+    isError: true,
+    timestamp: now,
+  }));
+}
+
 /**
  * 单轮流式请求：从 context 组装 LlmContext、消费流、终值落位并回推。
- *
- * @param config loop 配置（convertToLlm/transformContext/getApiKey/streamFn 消费面）
- * @param context 运行上下文（messages 活数组——assistant 占位与终值都入列）
- * @param emit 活体事件发射器
- * @returns 终值消息（stopReason=error/aborted 时错误即数据——loop 按终态短路）
+ * 对 stopReason === 'length' 在 emit message_end 之前一次性完成续写裁决（04 §2 L86 裁决时序硬约束）：
+ * 允许续写时不写入合成 errorMessage；不续写时在落库前一次性补写终态 errorMessage。
  */
 export async function streamAssistantResponse(
   config: AgentLoopConfig,
   context: AgentContext,
   emit: EmitFn,
-): Promise<AssistantMessage> {
+  lengthContinuations = 0,
+): Promise<StreamTurnOutcome> {
   // ① convertToLlm 全量转写（null = 剥离不进上下文；数组 = 一拆多）
   const messages: Message[] = [];
   for (const message of context.messages) {
@@ -83,25 +150,36 @@ export async function streamAssistantResponse(
     }
   }
   const result = await stream.result();
-  // length 截断宿主兜底（第十一役 finding 10）：供应商报 length 而未给
-  // errorMessage 时补写消息本体——终值落位/落库/message_end 事件同一引用，
-  // 此处补一次即三路同源（loop 层防御腿消费同常量单源）
-  const final: AssistantMessage =
-    result.stopReason === 'length' && result.errorMessage === undefined
-      ? { ...result, errorMessage: LENGTH_TRUNCATED_MESSAGE }
-      : result;
+  // 先将 result 归位至 context.messages 尾，保证下方 await shouldStopAfterTurn 读取到最新终值而非旧 partial
   if (sawStart) {
-    // 正常形：占位在场——终值就地替换占位
-    context.messages[context.messages.length - 1] = final;
+    context.messages[context.messages.length - 1] = result;
   } else {
-    // 无 start 前导形：无占位可替换——终值走 append（无条件尾替换会覆写上一条
-    // 活消息：种子 user 消息被 error assistant 顶替即此形），并补发配对
-    // message_start（否则 message_end 裸奔——活体事件序违例与覆写同源）
-    context.messages.push(final);
+    // 无 start 前导形：无占位可替换——终值走 append 并补发配对 message_start（防覆写上一条活消息）
+    context.messages.push(result);
     emit({ type: 'message_start', role: 'assistant' });
   }
+  // 04 §2 L86 裁决时序硬约束：对 stopReason === 'length' 在 emit message_end / durable 落账前
+  // 一次性完成续写裁决；允许续写时不写入合成 errorMessage（防 TUI 半截正文下画红叉），
+  // 不续写时同步覆写尾元素再发 message_end，保证终值落位 / durable 落库 / 活体事件三路严格同源
+  let willContinueLength = false;
+  let final: AssistantMessage = result;
+  if (result.stopReason === 'length') {
+    const maxContinuations = Math.max(0, Math.trunc(config.maxLengthContinuations ?? 0));
+    const eligible =
+      lengthContinuations < maxContinuations &&
+      hasSubstantiveOutput(result) &&
+      config.signal?.aborted !== true &&
+      config.shouldContinueOnLength?.(result) !== false;
+    if (eligible) {
+      willContinueLength = (await config.shouldStopAfterTurn?.(context, result)) !== true;
+    }
+    if (!willContinueLength && result.errorMessage === undefined) {
+      final = { ...result, errorMessage: formatLengthExhaustedMessage(lengthContinuations) };
+      context.messages[context.messages.length - 1] = final;
+    }
+  }
   emit({ type: 'message_end', message: final });
-  return final;
+  return { assistant: final, willContinueLength };
 }
 
 /**

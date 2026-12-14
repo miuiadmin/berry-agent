@@ -43,7 +43,7 @@ export interface SessionEvent<T = unknown> {
 
 /**
  * user/message 的 source 归因词汇闭集（05 §3.1 表全列）：
- * 七字面量 ∪ 三前缀模板串。TS 模板字面量类型即闭集执法——已知前缀的
+ * 八字面量（另两枚侧边对话字面量随 3d 落码入代码）∪ 三前缀模板串。TS 模板字面量类型即闭集执法——已知前缀的
  * 任意后缀（`plugin:未来插件`）类型合法，语义按前缀行展开。
  */
 export type EventSource =
@@ -55,6 +55,7 @@ export type EventSource =
   | 'budget-extended' // 预算扩展唤醒（04 §5 预算预警三档——日池恢复/提额后机器代落的 durable 唤醒输入，起跑/续跑全部停靠 run；与 schedule 同形：机器注入的输入位，投影同视用户话语。05 §3.1 第六字面量〔2026-09-06 技术调研消化批增补——代码侧漏落随成熟度缺口 #5 唤醒接线批补齐〕）
   | 'compaction' // 压缩摘要载体（§2.1）
   | 'approved-plan-injection' // 计划批准后的实现轮注入（05 §3.1 ③B 批先扩后落：按 plan/approved.sha256 自不可变 blob 读出注入实现轮，投影按普通用户消息展开、不入真用户白名单）
+  | 'length-continuation' // 单次回复达到输出上限（stopReason=length）后的有界自动续写引导（05 §3.1 2026-12-14 批先扩后落：treatedAsUser=false，模型上下文按 user 展开，用户面零呈现、不清空 run-scoped todo、不入真用户白名单）
   | `plugin:${string}` // 插件注入的受控输入（经受理制写面）——投影不视为用户话语
   | `session:${string}`; // 跨会话操控注入（03 §2.2 第十一面 send）——模型工具道发起时宿主受理面按调用方身份盖章、前缀自描述送话会话 id（审计免查表）；投影不视为用户话语〔plugin 同律——插件服务道发起归 plugin: 既有前缀，调用方身份单源〕；2026-09-08 e-4 落码批（05 §3.1 前缀模板三行——e-1 规范先行批增行兑现）
 
@@ -68,6 +69,7 @@ export type EventSourceKind =
   | 'budget-extended'
   | 'compaction'
   | 'approved-plan-injection'
+  | 'length-continuation'
   | 'plugin'
   | 'session';
 
@@ -80,8 +82,8 @@ export interface ParsedEventSource {
   /**
    * 投影是否以用户话语位展开（05 §3.1「投影同视 user」判据）：
    * user/channel/schedule/subagent-settled/approved-plan-injection = true（都是输入位，仅审计可辨入口）；
-   * compaction/plugin/session = false（摘要载体、受控注入与跨会话操控注入
-   * 不视为用户话语——渲染与记忆提取归因区分显示）。
+   * compaction/length-continuation/plugin/session = false（摘要载体、自动续写引导、受控注入与跨会话操控注入
+   * 不视为用户话语——渲染、压缩冷却与记忆提取归因区分处理）。
    */
   treatedAsUser: boolean;
 }
@@ -95,6 +97,7 @@ const LITERAL_SOURCE_KINDS: Readonly<Record<string, EventSourceKind>> = {
   'budget-extended': 'budget-extended',
   compaction: 'compaction',
   'approved-plan-injection': 'approved-plan-injection',
+  'length-continuation': 'length-continuation',
 };
 
 /**

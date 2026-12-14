@@ -5176,4 +5176,22 @@ describe('LiveTranscript 轨道 B 节拍写入面（isThinkingExpanded & applyPa
     const thinkingBlock = t.snapshot.find((b) => b.kind === 'thinking');
     expect(thinkingBlock?.kind === 'thinking' ? thinkingBlock.durationMs : null).toBe(400);
   });
+
+  it('length-continuation 机器续写引导在直播与投影两路均零用户气泡呈现（05 §3.1 2026-12-14 批）', () => {
+    const t = new LiveTranscript();
+    apply(t, {
+      type: 'message_end',
+      message: { role: 'user', content: '真用户提问', timestamp: 1, source: 'user' },
+    });
+    apply(t, {
+      type: 'message_end',
+      message: { role: 'user', content: '[自动续写] 请继续', timestamp: 2, source: 'length-continuation' },
+    });
+    expect(t.snapshot.filter((b) => b.kind === 'user')).toHaveLength(1);
+    t.loadProjection([
+      { role: 'user', content: '真用户提问', timestamp: 1, source: 'user' },
+      { role: 'user', content: '[自动续写] 请继续', timestamp: 2, source: 'length-continuation' },
+    ]);
+    expect(t.snapshot.filter((b) => b.kind === 'user')).toHaveLength(1);
+  });
 });

@@ -1539,6 +1539,7 @@ export function createConversationStack(options: ConversationStackOptions): Conv
     'subagent-settled',
     'subagent-approval-pending',
     'compaction',
+    'length-continuation',
   ]);
 
   // ④' 敏感值兜底扫描集（04 §7 执行段 2026-09-08 落码定形⑤ + 挖掘 37 轮
@@ -2343,6 +2344,7 @@ export function createConversationStack(options: ConversationStackOptions): Conv
           message,
           sessionModel ?? resolveSessionModelOrBaseline(session),
           contextWindowOfModel,
+          maxTokensOfModel,
         ),
       compactForOverflow: (log: SessionLog) => compaction.compactForOverflow(log),
       // 宿主凭证刷新联动腿 seam（04 §3.3 条 8——B3 批）：装配根组装面恒等
@@ -3121,8 +3123,10 @@ export function classifyErrorWithWindowOf(
   message: AssistantMessage,
   fallbackModel: string,
   contextWindowOfModel: (model: string) => number,
+  maxTokensOfModel?: (model: string) => number | undefined,
 ): ErrorBucket {
-  return classifyError(message, contextWindowOfModel(ledgerModelOf(message.provider, message.model, fallbackModel)));
+  const model = ledgerModelOf(message.provider, message.model, fallbackModel);
+  return classifyError(message, contextWindowOfModel(model), maxTokensOfModel?.(model));
 }
 
 /**

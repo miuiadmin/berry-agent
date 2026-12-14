@@ -341,8 +341,9 @@ describe('ConversationDriver durable 接线', () => {
     expect(dataOf(absent.driver, 'tool/call')).toEqual([{ toolCallId: 't3', name: 'probe', arguments: '{}' }]);
   });
 
-  it('length 路径：合成配对 toolResult 落 turn 内 + turn/end(max-tokens) 安全网 + failed 零 llm/retry', async () => {
+  it('length 路径（禁用续写形）：合成配对 toolResult 落 turn 内 + turn/end(max-tokens) 安全网 + failed 零 llm/retry', async () => {
     const { driver } = makeDriver({
+      maxLengthContinuations: 0,
       scripts: [assistant({ stopReason: 'length', content: [call('t1', 'probe')] })],
       tools: [makeTool('probe')],
     });
@@ -364,6 +365,40 @@ describe('ConversationDriver durable 接线', () => {
     expect(results[0]).toMatchObject({ toolCallId: 't1', error: true });
     expect(dataOf(driver, 'turn/end')).toEqual([{ reason: 'max-tokens' }]);
     expect(types(driver)).not.toContain('llm/retry');
+  });
+
+  it('length 自动续写（驱动默认 3 次）：纯文本截断自动续写落 source=length-continuation 并完成，且不清空 run-scoped todo；overflow 桶则拦截续写转压缩自愈', async () => {
+    // ① 普通单次输出上限截断 → 默认自动续写完成（且通过请求关口 assertTimelineReconstructable 对拍）
+    const { driver } = makeDriver({
+      scripts: [
+        assistant({ stopReason: 'length', content: [{ type: 'text', text: '第一段' }] }),
+        assistant({ stopReason: 'stop', content: [{ type: 'text', text: '第二段完结' }] }),
+      ],
+    });
+    const res = await driver.submit('写长文');
+    expect(res).toMatchObject({ status: 'completed', stopReason: 'stop' });
+    const userEvents = dataOf(driver, 'user/message') as Array<{ source?: string; content: unknown }>;
+    expect(userEvents.some((u) => u.source === 'length-continuation')).toBe(true);
+    expect(dataOf(driver, 'turn/end')).toEqual([{ reason: 'completed' }]);
+
+    // ② classifyError 判 overflow（如上下文逼近满载缩帽）→ shouldContinueOnLength 拦截自动续写，直走 §3.4 压缩自愈
+    let compactCalls = 0;
+    const { driver: ovDriver } = makeDriver({
+      classifyError: (msg) => (msg.stopReason === 'length' ? 'overflow' : 'non-retryable'),
+      compactForOverflow: async () => {
+        compactCalls += 1;
+        return 'compacted';
+      },
+      scripts: [
+        assistant({ stopReason: 'length', content: [{ type: 'text', text: '压窄截断' }] }),
+        assistant({ stopReason: 'stop', content: [{ type: 'text', text: '压缩后完成' }] }),
+      ],
+    });
+    const ovRes = await ovDriver.submit('满窗提问');
+    expect(ovRes).toMatchObject({ status: 'completed', stopReason: 'stop' });
+    expect(compactCalls).toBe(1);
+    const ovUserEvents = dataOf(ovDriver, 'user/message') as Array<{ source?: string }>;
+    expect(ovUserEvents.some((u) => u.source === 'length-continuation')).toBe(false); // 溢出桶未误入续写
   });
 
   it('活体事件双腿：外部汇收到 10 型流（durable 只落消息级终值与轮边界）', async () => {

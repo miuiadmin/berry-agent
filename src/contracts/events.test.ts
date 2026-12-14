@@ -262,6 +262,14 @@ describe('source 归因闭集判别（05 §3.1）', () => {
     expect(parseEventSource('user').treatedAsUser).toBe(true);
   });
 
+  it('length-continuation 闭集字面量归类且 treatedAsUser=false（05 §3.1 2026-12-14 批）', () => {
+    expect(parseEventSource('length-continuation')).toEqual({
+      kind: 'length-continuation',
+      raw: 'length-continuation',
+      treatedAsUser: false,
+    });
+  });
+
   it('未知字面量按 user 同视（旧日志向前兼容——读侧宽容）', () => {
     const parsed = parseEventSource('legacy-unknown-value');
     expect(parsed).toEqual({ kind: 'user', raw: 'legacy-unknown-value', treatedAsUser: true });
