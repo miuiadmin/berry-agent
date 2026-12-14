@@ -42,7 +42,8 @@
  * inject 收执同笔 paused-retain（03 §10.7 五役定形补笔——runRound injected
  * 分支注）。
  */
-import type { EventSource, ToolDefinition } from '../contracts/index.js';
+import type { EventSource, SessionEvent, ToolDefinition } from '../contracts/index.js';
+import { lastAssistantReplyOf } from '../session/index.js';
 import type { IssueSessionFace, IssueSessionStartResult, IssueRunOutcome } from '../../plugins/issue/index.js';
 
 import type { ConversationStack } from './conversation-stack.js';
@@ -115,19 +116,9 @@ function countAssistantMessages(events: readonly { type: string; data?: unknown 
   return count;
 }
 
-/** 尾扫末条 assistant 消息文本（summary 来源——subagent-factory 同型扫描） */
-function lastAssistantText(events: readonly { type: string; data?: unknown }[]): string {
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const event = events[i];
-    if (event === undefined || event.type !== 'assistant/message') continue;
-    const blocks = (event.data as { content?: readonly { type: string; text?: string }[] } | undefined)?.content;
-    if (!Array.isArray(blocks)) return '';
-    return blocks
-      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
-      .map((block) => block.text)
-      .join('');
-  }
-  return '';
+/** 末条可见 assistant 回复文本（04 §2 L86 ④ 单源 lastAssistantReplyOf：减 occludedSeqs + 拼接续写链） */
+function lastAssistantText(events: readonly SessionEvent[]): string {
+  return lastAssistantReplyOf(events)?.text ?? '';
 }
 
 /** 被拒审批计数（needs-human 检测——decision ∉ {approve, always} 即被拒面） */
@@ -199,7 +190,7 @@ export function createIssueSessionFactory(options: IssueSessionFactoryOptions): 
     let abortCause: 'budget' | 'cap' | 'hung' | undefined; // watchdog abort 归因（外部 abort 缺席）
 
     // 事件投影读面（第三判据读 time——SessionEvent 信封恒携毫秒时间戳）
-    const eventsOf = () => driver.session.events() as readonly { type: string; data?: unknown; time: number }[];
+    const eventsOf = () => driver.session.events();
     const messagesUsed = () => countAssistantMessages(eventsOf());
     // 距上次 durable 推进的钟锚（04 §3.8.3）：读面 = 末位事件 time（任意
     // durable 事件落账即推进——工具 result、llm/retry 退避窗都算）；锚取

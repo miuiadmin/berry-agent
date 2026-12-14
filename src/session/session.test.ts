@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { BaseError, isKnownErrorCode, registerEventType } from '../contracts/index.js';
 import type { SessionEvent } from '../contracts/index.js';
 import './codes.js';
-import { deriveMessages, splitCharCounts } from './derive.js';
+import { deriveMessages, lastAssistantReplyOf, splitCharCounts } from './derive.js';
 import { recoverClosers } from './recover.js';
 import { SessionLog, type SessionLogOptions } from './session.js';
 
@@ -737,5 +737,58 @@ describe('读原语', () => {
     expect(log.metaOf('user/message')?.category).toBe('surface');
     expect(log.metaOf('turn/start')?.category).toBe('structure');
     expect(log.metaOf('never/x')).toBeUndefined();
+  });
+
+  it('lastAssistantReplyOf 单源（04 §2 L86 ④）：续写链拼接、瞬态重试遮蔽不丢前半段、overflow 压缩遮蔽不误拼压前、hadText 与 sinceSeq 精准', () => {
+    const ev = (seq: number, type: string, data: unknown, surfaceOp?: SessionEvent['surfaceOp']): SessionEvent => ({
+      seq,
+      time: seq,
+      type,
+      data,
+      ...(surfaceOp !== undefined ? { surfaceOp } : {}),
+    });
+    // ① 续写段遇 429 瞬态错并经 llm/retry 遮蔽失败尾后重试成功 → 保留前半段并拼上后半段
+    const retryEvents: SessionEvent[] = [
+      ev(0, 'user/message', { content: '写 JSON', source: 'user' }),
+      ev(1, 'assistant/message', { content: [{ type: 'text', text: '{"a":1,' }], stopReason: 'length' }),
+      ev(2, 'user/message', { content: '[自动续写]', source: 'length-continuation' }),
+      ev(3, 'assistant/message', { content: [{ type: 'text', text: '失败残文' }], stopReason: 'error' }),
+      ev(4, 'llm/retry', { phase: 'scheduled' }, { op: 'replace', start: 3, end: 3 }),
+      ev(5, 'assistant/message', { content: [{ type: 'text', text: '"b":2}' }], stopReason: 'stop' }),
+    ];
+    expect(lastAssistantReplyOf(retryEvents)).toEqual({ text: '{"a":1,"b":2}', hadText: true });
+
+    // ② overflow 压缩遮蔽压前事件（0..4）后重跑 → 绝不误拼压前文本
+    const compactEvents: SessionEvent[] = [
+      ...retryEvents.slice(0, 5),
+      ev(5, 'user/message', { content: '摘要', source: 'compaction' }),
+      ev(6, 'compaction/surface', {}, { op: 'replace', start: 0, end: 4 }),
+      ev(7, 'assistant/message', { content: [{ type: 'text', text: '压后完整回答' }], stopReason: 'stop' }),
+    ];
+    expect(lastAssistantReplyOf(compactEvents)).toEqual({ text: '压后完整回答', hadText: true });
+
+    // ③ 空 text 块 vs 零 text 块（纯思考）区分 hadText；sinceSeq 不混入前轮
+    const emptyTextBlock: SessionEvent[] = [
+      ev(0, 'assistant/message', { content: [{ type: 'text', text: '旧轮' }], stopReason: 'stop' }),
+      ev(1, 'user/message', { content: '新轮', source: 'user' }),
+      ev(2, 'assistant/message', { content: [{ type: 'text', text: '' }], stopReason: 'stop' }),
+    ];
+    expect(lastAssistantReplyOf(emptyTextBlock, { sinceSeq: 1 })).toEqual({ text: '', hadText: true });
+    const thinkingOnly: SessionEvent[] = [
+      ev(0, 'assistant/message', { content: [{ type: 'text', text: '旧轮' }], stopReason: 'stop' }),
+      ev(1, 'user/message', { content: '新轮', source: 'user' }),
+      ev(2, 'assistant/message', { content: [{ type: 'thinking', thinking: '只思考' }], stopReason: 'stop' }),
+    ];
+    expect(lastAssistantReplyOf(thinkingOnly, { sinceSeq: 1 })).toEqual({ text: '', hadText: false });
+    expect(lastAssistantReplyOf(thinkingOnly, { sinceSeq: 3 })).toBeUndefined();
+
+    // ④ tool/result 断开续写链：不把带文本的前轮残缺工具调用文本拼入新轮回复
+    const toolBroken: SessionEvent[] = [
+      ev(0, 'user/message', { content: '写文件', source: 'user' }),
+      ev(1, 'assistant/message', { content: [{ type: 'text', text: '准备写入' }], stopReason: 'length' }),
+      ev(2, 'tool/result', { toolCallId: 'c1', error: true }),
+      ev(3, 'assistant/message', { content: [{ type: 'text', text: '分段完成' }], stopReason: 'stop' }),
+    ];
+    expect(lastAssistantReplyOf(toolBroken)).toEqual({ text: '分段完成', hadText: true });
   });
 });

@@ -602,13 +602,16 @@ describe('lastResponseMarkdownOf 末条 assistant 正文（挖掘 36 轮批 [2]�
         assistant([{ type: 'text', text: '直接给结论' }]),
       ]),
     ).toBe('直接给结论');
-    // ③ 工具调用截断经 toolResult 衔接：不与残缺前文拼接（独立新段）
+    // ③ 工具调用截断经 toolResult 衔接（含同消息前导 text 块）：不与残缺前文拼接（独立新段）
     expect(
       lastResponseMarkdownOf([
         { role: 'user', content: '写大文件', timestamp: 0 },
         {
           role: 'assistant',
-          content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: {} }],
+          content: [
+            { type: 'text', text: '准备写入大文件' },
+            { type: 'toolCall', id: 'c1', name: 'write', arguments: {} },
+          ],
           usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
           stopReason: 'length',
           timestamp: 1,

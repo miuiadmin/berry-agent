@@ -447,6 +447,28 @@ describe('run 终态三值', () => {
       (e) => e.type === 'message_end' && (e.message as { role?: string }).role === 'assistant',
     ) as { message: AssistantMessage } | undefined;
     expect(end4?.message.errorMessage).toBe('单次回复达到输出上限（stopReason=length）');
+
+    // ⑤ await shouldStopAfterTurn 窗内触发 signal.abort()：复查 signal 后阻止多续一轮
+    const ac = new AbortController();
+    let streamCalls5 = 0;
+    const r5 = rig({
+      maxLengthContinuations: 3,
+      signal: ac.signal,
+      shouldStopAfterTurn: async () => {
+        ac.abort();
+        return false;
+      },
+      streamFn: (ctx, opts, sig) => {
+        streamCalls5 += 1;
+        return scriptedStreamFn([
+          assistant({ stopReason: 'length', content: [{ type: 'text', text: '半截' }] }),
+          assistant({ stopReason: 'stop', content: [{ type: 'text', text: '不应被调用' }] }),
+        ])(ctx, opts, sig);
+      },
+    });
+    const res5 = await startRun(r5.context, r5.config, [user('窗内中止')]);
+    expect(res5.status).toBe('failed');
+    expect(streamCalls5).toBe(1);
   });
 });
 

@@ -27,6 +27,7 @@
 import { cwd as processCwd } from 'node:process';
 
 import { canonicalWorkspaceRoot } from '../context/index.js';
+import { lastAssistantReplyOf } from '../session/index.js';
 
 import type { ConversationStack } from './conversation-stack.js';
 import type { RunnerFactory, RunnerHandle, RunnerRequest } from '../../plugins/scheduler/index.js';
@@ -407,21 +408,11 @@ export function createSchedulerTickRunner(deps: SchedulerTickDeps): RunnerFactor
     });
   }
 
-  /** 末条 assistant 文本（text 块拼接——run-entry 同律，thinking 不入产物） */
+  /** 末条可见 assistant 文本（04 §2 L86 ④ 单源 lastAssistantReplyOf：减 occludedSeqs + 拼接续写链） */
   function lastAssistantText(sessionId: string): string | undefined {
     const events = deps.stack.driverOf(sessionId)?.session.events() ?? [];
-    for (let i = events.length - 1; i >= 0; i--) {
-      const ev = events[i];
-      if (ev === undefined || ev.type !== 'assistant/message') continue;
-      const content = (ev.data as { content?: { type: string; text?: string }[] }).content;
-      if (!Array.isArray(content)) return undefined;
-      const text = content
-        .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
-        .map((b) => b.text)
-        .join('');
-      return text === '' ? undefined : text;
-    }
-    return undefined;
+    const reply = lastAssistantReplyOf(events);
+    return reply !== undefined && reply.text !== '' ? reply.text : undefined;
   }
 }
 

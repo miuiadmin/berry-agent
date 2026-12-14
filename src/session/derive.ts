@@ -357,3 +357,79 @@ export function projectedJsonChars(state: FoldState): number {
 export function projectedCharCountsOf(state: FoldState): ProjectedCharCounts {
   return { han: state.hanChars, other: state.otherChars };
 }
+
+/** 末条可见 assistant 回复摘要（04 §2 L86 ④ 2026-12-14 批续写链拼接单源） */
+export interface AssistantReplySummary {
+  /** 拼接后的全部 text 块纯文本（thinking 不入产物；零 text 块时为空串 ''） */
+  readonly text: string;
+  /** 是否含至少 1 个 text 块（区分「空 text 块形」与「零 text 块纯思考/工具轮」——07 §5 定形注④） */
+  readonly hadText: boolean;
+}
+
+/**
+ * 末条可见 assistant 回复（04 §2 L86 ④ 2026-12-14 批续写链拼接律单源）：
+ * 基于 durable 事件流减去 `occludedSeqs(events)`（自动排除瞬态/刷新重试失败尾遮蔽与 overflow 压缩遮蔽），
+ * 在 `event.seq >= sinceSeq` 范围内按正序追踪最后一条 assistant 回复：
+ * - 未遮蔽 `user/message`：`source === 'length-continuation'` 置起续写链位；其余（真用户/摘要/他源）清链；
+ * - 未遮蔽 `tool/result`：清链（工具批衔接新轮，不与残缺前文拼接）；
+ * - 未遮蔽 `assistant/message`：在续写链中则拼接 text 块并取 `hadText` 并集，否则开启新链。
+ * 无任何满足条件的未遮蔽 `assistant/message` 时返回 `undefined`。
+ */
+export function lastAssistantReplyOf(
+  events: readonly SessionEvent[],
+  options?: { readonly sinceSeq?: number },
+): AssistantReplySummary | undefined {
+  const occluded = occludedSeqs(events);
+  const sinceSeq = options?.sinceSeq ?? 0;
+  let result: AssistantReplySummary | undefined;
+  let chainText = '';
+  let chainHadText = false;
+  let pendingContinuation = false;
+
+  for (const event of events) {
+    if (event.seq < sinceSeq || occluded.has(event.seq)) continue;
+    if (event.type === 'user/message') {
+      const source = (event.data as { source?: unknown } | null)?.source;
+      if (source === 'length-continuation' && result !== undefined) {
+        pendingContinuation = true;
+      } else {
+        pendingContinuation = false;
+        chainText = '';
+        chainHadText = false;
+      }
+      continue;
+    }
+    if (event.type === 'tool/result') {
+      pendingContinuation = false;
+      chainText = '';
+      chainHadText = false;
+      continue;
+    }
+    if (event.type !== 'assistant/message') continue;
+    const content = (event.data as { content?: unknown } | null)?.content;
+    let chunk = '';
+    let hasTextBlock = false;
+    if (typeof content === 'string') {
+      hasTextBlock = true;
+      chunk = content;
+    } else if (Array.isArray(content)) {
+      for (const block of content) {
+        if (block !== null && typeof block === 'object' && (block as { type?: unknown }).type === 'text') {
+          hasTextBlock = true;
+          const t = (block as { text?: unknown }).text;
+          if (typeof t === 'string') chunk += t;
+        }
+      }
+    }
+    if (pendingContinuation) {
+      pendingContinuation = false;
+      chainText += chunk;
+      chainHadText = chainHadText || hasTextBlock;
+    } else {
+      chainText = chunk;
+      chainHadText = hasTextBlock;
+    }
+    result = { text: chainText, hadText: chainHadText };
+  }
+  return result;
+}
