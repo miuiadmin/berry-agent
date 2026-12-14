@@ -2755,7 +2755,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // inlineArgs 执行、校验失败提交前门拒并还原草稿）；任务门维持 true（切焦类
         // 有意偏离不动——多会话「切焦不打断」语义优先）
         name: 'new',
-        description: '新建会话并切换（可选 /new <名> 命名——同 cwd；旧会话不动，/sessions 可切回）',
+        description: '新建会话',
         run: () => startNewSession(),
         inlineArgs: {
           validate: titleArgValidate,
@@ -2766,7 +2766,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // R179（07 L288 本地族扩词「/fork [名]（空会话拒）」）：分叉当前会话并切焦；
         // 任务门 false（终裁 18 取甲——codex Fork false 组）；/fork <名> 显式题
         name: 'fork',
-        description: '分叉当前会话为新会话并切换（可选 /fork <名> 命名；旧会话不动——/sessions 可切回）',
+        description: '分叉当前会话',
         availableDuringTask: false,
         run: () => startForkSession(),
         inlineArgs: {
@@ -2778,8 +2778,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // R186（07 L288 R30 批注 + 3d 翻档）：新目录起新会话或分叉并切换；任务门
         // false + idle 判据（在飞 / 排队 / 在飞提问拒绝）；裸参回主目录
         name: 'cd',
-        description:
-          '切换工作目录：在目标目录起新会话或分叉（/cd <dir>，不带参数回主目录；旧会话不动——/sessions 可切回）',
+        description: '切换工作目录',
         availableDuringTask: false,
         run: () => changeWorkingDirectory(),
         inlineArgs: {
@@ -2791,29 +2790,28 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       {
         // R186（07 L288 批注增 /pwd、别名 /cwd）：裸参报聚焦会话工作区根；带参用法行
         name: 'pwd',
-        description: '显示当前工作目录（聚焦会话的工作区根）',
+        description: '显示当前工作目录',
         aliases: ['cwd'],
         run: () => printWorkingDirectory(),
       },
-      { name: 'status', description: '状态汇总页（版本/模型/会话/环境变量）', run: () => openStatusPanel() },
+      { name: 'status', description: '查看当前状态', run: () => openStatusPanel() },
       {
         name: 'model',
-        description:
-          '模型选择面板（贴底展开；不超过 9 项时数字直达 / ↑↓ 选定记为默认 · s 仅本会话 · / 按需搜索——下一轮对话起生效）',
+        description: '切换模型',
         run: () => openModelPanel(),
       },
       {
         name: 'setup',
-        description: '模型配置向导（选渠道/自定义网关 → 录 key → 立即生效，可选连通验证）',
+        description: '配置模型渠道与密钥',
         run: () => openSetupWizard(),
       },
-      { name: 'debug', description: '调试信息页（日志尾快照/生效配置/插件清单）', run: () => openDebugPanel() },
-      { name: 'skills', description: '技能清单页（enter 填入输入框）', run: () => openSkillsPanel() },
+      { name: 'debug', description: '查看调试信息', run: () => openDebugPanel() },
+      { name: 'skills', description: '浏览技能', run: () => openSkillsPanel() },
       {
         // B8（07 L295 R172 批注）：主名改 `/theme`（Codex 对位），`/themes` 降为隐藏别名
         // （R39 `/sandbox` 同律——键入即生效、不进补全与 /help）；任务门 false 维持
         name: 'theme',
-        description: '选择主题（打字即筛；宽屏右侧 / 窄屏下方即时预览代码 diff 与角色样例——enter 选定立即生效并保存）',
+        description: '切换界面主题',
         aliases: ['themes'],
         run: () => openThemesPanel(),
         availableDuringTask: false,
@@ -2822,13 +2820,13 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // B10 第二笔（07 §4.1 L288 R27 / 设计稿 §7.4 L321）：任务门 false 对齐 Codex Tui
         // （与 `/theme`、`/vim` 同律——聚焦会话 run 在飞时拒绝并保留草稿）；不入 R36 只读白名单
         name: 'tui',
-        description: '选择下次启动的 TUI 模式（终端滚动 / 全屏视图——enter 确认后保存，重启生效；启动旗标仍优先）',
+        description: '切换终端显示模式',
         run: () => openTuiModePanel(),
         availableDuringTask: false,
       },
       {
         name: 'thinking',
-        description: '选择思考级别（七级可选——下一轮对话起生效，随模型能力）',
+        description: '设置思考强度',
         run: () => openThinkingPanel(),
       },
       {
@@ -2842,13 +2840,12 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // ——弹层 / 内联 / 循环键三路一闸）。描述不提 /sandbox（命令册类消费面
         // 与描述同文——提即泄露隐藏别名）。/approval 既有子动词不动（另一命令）。
         name: 'permissions',
-        description:
-          '权限设置面板（贴底展开；权限档 read-only / workspace-write / danger + 审批策略与预设；/permissions <档> [--approval-policy=<ask|on-request|auto-approve|never>] 内联切换，进无沙箱须确认）',
+        description: '设置权限与审批策略',
         aliases: ['sandbox'],
         run: () => openPermissionsPanel(),
         inlineArgs: permissionsInline,
       },
-      { name: 'diff', description: '会话改动总览页（edit 聚合按文件分组）', run: () => openDiffPanel() },
+      { name: 'diff', description: '查看会话改动', run: () => openDiffPanel() },
       // 测试通知入口（R73——07 篇 L282 件 7「测试入口」句：「5 秒后发」测试项，临时绕焦点门与
       // 档白名单、不动失败闩，回执三形经 backend.notifyTest 落屏）。命令面已核定（07 篇 L282
       // 落码注 + L288 R27 映射——主题 × 状态合流批）：R201 `/config` 通知组挂点落地前的过渡期
@@ -2857,35 +2854,35 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       // 正向封闭白名单即照拦）；R201 落地后保留为命令面入口、`/config` 挂点同调。
       {
         name: 'notify-test',
-        description: '发一条测试桌面通知（5 秒后——请切换到其他窗口等待）',
+        description: '发送测试通知',
         run: () => {
           backend.notifyTest();
         },
       },
       {
         name: 'marketplace',
-        description: '插件市场（enter 安装/卸载 · u 更新 · r 刷新）',
+        description: '打开插件市场',
         run: () => openMarketplacePanel(),
       },
       {
         name: 'update',
-        description: '检查更新（本地/远端版本——退出后执行 berry update）',
+        description: '检查更新',
         run: () => runUpgradeShell(),
         availableDuringTask: false,
       },
       {
         name: 'guide',
-        description: '快速上手参考页（版本/模型配置/核心命令/文档地图/升级与卸载）',
+        description: '快速上手指南',
         run: () => openGuidePanel(),
       },
       {
         name: 'feedback',
-        description: '反馈页（近 7 天运行错误查看 + 导出本地诊断包——不上传）',
+        description: '查看错误与导出诊断',
         run: () => openFeedbackPanel(),
       },
       {
         name: 'jobs',
-        description: '后台任务清单页（运行中 + 近期结束——主屏清单外的全量记录）',
+        description: '查看后台任务',
         run: () => {
           // openJobs false = 副屏被占（jobs 源恒注入——rig/产线同形，false 必为
           // 占用态）：降级回执一行（openStatus 族同律——此前 void 弃接布尔为
@@ -2901,7 +2898,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // 承担）。回执词随新态（开 = 普通/插入/操作三态 + /help 模态编辑组
         // 指路；关 = 零呈现零拦截）
         name: 'vim',
-        description: '模态编辑开关（普通/插入/操作三态——会话内生效，默认关）',
+        description: '开关模态编辑',
         run: () => {
           const next = !backend.isModalEditing();
           backend.setModalEditing(next);
@@ -2922,7 +2919,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
         // d 键保留。busy 守卫沿 05 §2.5 既有律 + 任务门先行（Delete ↔ codex
         // false 组）。命令面归属 = TUI 本地拦截族（带参形 fail-loud 律同族）
         name: 'delete',
-        description: '删除当前会话（确认后不可恢复——已切到下一会话时给回执）',
+        description: '删除当前会话',
         run: () => {
           // 开屏体异步（首拉清单）——fire-and-forget；拉取/后端异常折 error 不
           // 直穿（直穿成 unhandledRejection 杀 TUI——openMarketplacePanel 同律）
@@ -3925,7 +3922,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       async () => {
         openHelpPanel();
       },
-      '命令与键位帮助',
+      '查看命令与快捷键',
     );
 
     // webui 开面横幅（18a-3'）：TuiBackend 起屏后经 channels.notify 扇出——

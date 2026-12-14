@@ -5772,26 +5772,17 @@ describe('权限档确认与 /permissions（2026-12-02 TUI 对标 Codex 批 Wave
     expect(usageFrame).toContain(squash('本进程写入的条目即刻生效，手编文件的改动须重启生效'));
     expect(usageFrame).not.toContain('下次启动/新装配生效');
     expect(usageFrame).not.toContain('启动时加载副本');
-    // /help 命令册：/approval 词条描述 = 同一单源（多行描述逐行直出——终端拉高整册一屏可见；长行词优先折行）
+    // /help 命令册（07 L289 2026-12-14 精简律）：命令菜单仅呈简洁短语「管理审批策略」，完整参数用法保留在上方用法错回执中
     io.rows = 120;
     io.emitResize();
     await tick();
     mark = io.output.length;
     io.send('/help\r');
     await until(() => stripAnsi(io.output.slice(mark)).includes('── 键位 ──'));
-    // 词优先折行的续行之间夹着滚动条字形「┃」——比对前剥掉（squash 只剥空白）
     const helpText = squash(io.output.slice(mark)).replaceAll('┃', '');
-    expect(helpText).toContain(
-      squash(
-        'preset<名>预设写盘（conservative|balanced|open——sandbox模式与审批策略写入settings.json，作为以后启动的默认值',
-      ),
-    );
-    expect(helpText).toContain(
-      squash(
-        'entries策略表全列（立即读取tool-policy.json的当前内容——本进程写入的条目即刻生效，手编文件的改动须重启生效）',
-      ),
-    );
-    expect(helpText).toContain(squash('默认值；当前会话不变（会话内经/permissions切换）；建议集追加的条目即刻生效'));
+    expect(helpText).toContain('/approval管理审批策略');
+    expect(helpText).not.toContain('下次启动/新装配生效');
+    expect(helpText).not.toContain('启动时加载副本');
     expect(helpText).not.toContain(squash('默认值，当前会话不变'));
     expect(helpText).not.toContain('下次启动/新装配生效');
     expect(helpText).not.toContain('启动时加载副本');
@@ -6930,7 +6921,14 @@ describe('Wave 7 泳道 1——会话命令族（07 L288 R27 映射 + R179 /fork
     expect(pwd?.aliases).toContain('cwd');
     const newCmd = local.find((c) => c.name === 'new');
     expect(newCmd?.availableDuringTask).not.toBe(false); // 切焦类例外维持 true（既有有意偏离不动）
-    expect(newCmd?.description).toContain('/new <名>'); // 命令册类消费面（/help 描述）含名参
+    expect(newCmd?.description).toBe('新建会话'); // 07 L289 2026-12-14 精简短语
+    // 斜杠菜单命令说明精简卫生锁（07 L289 2026-12-14）：全量本地命令均须单行无换行、无长括注、长度 ≤ 14 字
+    for (const cmd of local) {
+      expect(cmd.description, `/${cmd.name} 缺说明`).toBeTruthy();
+      expect(cmd.description, `/${cmd.name} 说明含换行`).not.toContain('\n');
+      expect(cmd.description, `/${cmd.name} 说明含长括号或破折号`).not.toMatch(/[（(]|——|用法：/);
+      expect([...(cmd.description ?? '')].length, `/${cmd.name} 说明过长：${cmd.description}`).toBeLessThanOrEqual(14);
+    }
     await quitAndRead(rig, rigDir('w7-roster-data-'));
   });
 
@@ -7034,7 +7032,7 @@ describe('Wave 7 泳道 1——会话命令族（07 L288 R27 映射 + R179 /fork
     await until(() => rig.io.output.includes(FOOTER_READY));
     rig.io.send('/help\r');
     await until(() => plain(rig.io.output).includes('/new')); // 命令册开屏
-    expect(plain(rig.io.output)).toContain('/new <名>');
+    expect(plain(rig.io.output)).toContain('新建会话');
     rig.io.send('q');
     await until(() => rig.io.output.includes('\x1b[?1049l'));
     rig.io.send('/new 命名会话\r');
@@ -8938,7 +8936,7 @@ describe('屏幕模型 B10 第二笔：/tui 命令注册与交互全链', () => 
       const localCommands = commandSurfaceCapture.localCommands ?? [];
       const tuiCmd = localCommands.find((cmd) => cmd.name === 'tui');
       expect(tuiCmd).toBeDefined();
-      expect(tuiCmd?.description).toContain('下次启动的 TUI 模式');
+      expect(tuiCmd?.description).toBe('切换终端显示模式');
       expect(tuiCmd?.aliases).toBeUndefined();
       expect(tuiCmd?.availableDuringTask).toBe(false);
       expect(tuiCmd?.inlineArgs).toBeUndefined();
