@@ -964,7 +964,10 @@ function lastUserQueryText(
     for (let i = events.length - 1; i >= 0; i--) {
       const event = events[i]!;
       if (event.type !== 'user/message') continue;
-      const content = (event.data as { content?: unknown } | null)?.content;
+      const data = event.data as { content?: unknown; source?: unknown } | null;
+      // 跳过截断自动续写引导（04 §2 L86 ④ 2026-12-14 批）：续写引导文不作记忆检索 query
+      if (data?.source === 'length-continuation') continue;
+      const content = data?.content;
       if (typeof content === 'string') return content;
       if (Array.isArray(content)) {
         const parts: string[] = [];

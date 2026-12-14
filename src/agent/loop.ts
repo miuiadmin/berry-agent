@@ -112,7 +112,7 @@ async function runLoop(context: AgentContext, config: AgentLoopConfig, emit: Emi
     if (assistant.stopReason === 'error' || assistant.stopReason === 'aborted') break;
     // 截断防御与有界自动续写（04 §2 L86 2026-12-14 批）：
     // - 裁决允许续写：含 toolCall 时安全配对 isError 指引拆小块重调，纯思考/纯文本注入
-    //   source='length-continuation' 续写引导，跳过 followUp 经 prepareNextTurn 直接续跑；
+    //   source='length-continuation' 续写引导，跳过 followUp 直接落入下方 prepareNextTurn；
     // - 不续写（达上限/空输出/被溢出腿拦下/禁用）：配对残缺调用并收 failed。
     if (assistant.stopReason === 'length') {
       const calls = toolCallsOf(assistant);
@@ -123,29 +123,25 @@ async function runLoop(context: AgentContext, config: AgentLoopConfig, emit: Emi
           calls.length > 0 ? buildTruncatedToolResults(calls, true) : [buildLengthContinuationUserMessage(assistant)],
           emit,
         );
-        const adjustment = await config.prepareNextTurn?.(context);
-        if (adjustment) {
-          if (adjustment.model !== undefined) config.model = adjustment.model;
-          if (adjustment.thinkingLevel !== undefined) config.thinkingLevel = adjustment.thinkingLevel;
-        }
-        continue;
+      } else {
+        errorMessage = assistant.errorMessage ?? LENGTH_TRUNCATED_MESSAGE;
+        pushAll(context, buildTruncatedToolResults(calls, false), emit);
+        break;
       }
-      errorMessage = assistant.errorMessage ?? LENGTH_TRUNCATED_MESSAGE;
-      pushAll(context, buildTruncatedToolResults(calls, false), emit);
-      break;
-    }
-    if (assistant.stopReason === 'toolUse') {
-      const outcome = await executeToolBatch(config, context, toolCallsOf(assistant), emit);
-      pushAll(context, outcome.results, emit);
-      if (outcome.terminate) break; // 批内一致 terminate → 优雅停
-    }
-    // turn 终止裁决（停止词/预算尽/打断）——先于 followUp 消费：停则留在驱动侧队列不入列
-    if (await config.shouldStopAfterTurn?.(context, assistant)) break;
-    if (assistant.stopReason !== 'toolUse') {
-      // stop/deferred：followUp 是 idle 起跑通道——空即自然停 completed
-      const followUps = config.getFollowUpMessages?.() ?? [];
-      if (followUps.length === 0) break;
-      pushAll(context, followUps, emit, 'followUp');
+    } else {
+      if (assistant.stopReason === 'toolUse') {
+        const outcome = await executeToolBatch(config, context, toolCallsOf(assistant), emit);
+        pushAll(context, outcome.results, emit);
+        if (outcome.terminate) break; // 批内一致 terminate → 优雅停
+      }
+      // turn 终止裁决（停止词/预算尽/打断）——先于 followUp 消费：停则留在驱动侧队列不入列
+      if (await config.shouldStopAfterTurn?.(context, assistant)) break;
+      if (assistant.stopReason !== 'toolUse') {
+        // stop/deferred：followUp 是 idle 起跑通道——空即自然停 completed
+        const followUps = config.getFollowUpMessages?.() ?? [];
+        if (followUps.length === 0) break;
+        pushAll(context, followUps, emit, 'followUp');
+      }
     }
     // turn 间准备窗（prepareNextTurn = agent 件通用缝，非档位切换专用）：
     // adjustment 消费位在此（todo/goal 注入同窗）。档位切换面 2026-09-17 已落：

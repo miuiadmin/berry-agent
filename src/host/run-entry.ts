@@ -707,6 +707,10 @@ async function executeRun(ctx: ExecuteContext): Promise<number> {
   let turnsEnded = 0;
   let truncated = false; // --max-turns 到帽收场语义位（CLI 级——run 本体仍 aborted）
   let lastAssistantText: string | undefined;
+  // 续写链拼接位（04 §2 L86 ④ 2026-12-14 批）：同一回复经 source='length-continuation' 串联多段 assistant 时
+  // 正序拼接为完整最新回复——防 headless 文本档 / lastMessage 只写出尾段
+  let lastAssistantChain = '';
+  let lastAssistantChainPending = false;
   // 末条 assistant 消息是否含 ≥1 个 text 块（零 text 块收场 = 仅 thinking 块——
   // --output-schema 校验靶不存在的判据位：文本过滤产物为空串 ''（非 undefined），
   // 不能用 lastAssistantText !== undefined 简化判——07 §5 定形注④）
@@ -789,6 +793,14 @@ async function executeRun(ctx: ExecuteContext): Promise<number> {
         return;
       }
       if (event.type === 'turn_end') turnsEnded += 1;
+      if (event.type === 'message_end' && isStandardMessage(event.message) && event.message.role !== 'assistant') {
+        if (event.message.role === 'user' && event.message.source === 'length-continuation') {
+          lastAssistantChainPending = true;
+        } else {
+          lastAssistantChainPending = false;
+          lastAssistantChain = '';
+        }
+      }
       if (event.type === 'message_end' && isStandardMessage(event.message) && event.message.role === 'assistant') {
         const assistant = event.message;
         // 末条 assistant 文本（text 块拼接——thinking 不入人读产物）；hadText 位
@@ -797,8 +809,17 @@ async function executeRun(ctx: ExecuteContext): Promise<number> {
         const textBlocks = assistant.content.filter(
           (block): block is { type: 'text'; text: string } => block.type === 'text',
         );
-        lastAssistantHadText = textBlocks.length > 0;
-        lastAssistantText = textBlocks.map((block) => block.text).join('');
+        const assistantText = textBlocks.map((block) => block.text).join('');
+        if (lastAssistantChainPending) {
+          // 续写段：与前段无缝拼接为完整回复，块在场位取并集
+          lastAssistantChainPending = false;
+          lastAssistantHadText = lastAssistantHadText || textBlocks.length > 0;
+          lastAssistantChain += assistantText;
+        } else {
+          lastAssistantHadText = textBlocks.length > 0;
+          lastAssistantChain = assistantText;
+        }
+        lastAssistantText = lastAssistantChain;
         addUsageInto(usageSum, assistant.usage);
         // A2：逐模型分解累加（与上方汇总同拍同 accumulate——两口径恒等律的落码位）
         const modelKey = `${assistant.provider ?? '<unknown>'}/${assistant.model ?? '<unknown>'}`;

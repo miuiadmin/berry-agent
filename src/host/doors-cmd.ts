@@ -35,7 +35,7 @@ import type { PluginStoreFs } from './plugin-store.js';
 /** TUI 子动词册（R6 批 10j——补全源名集单源；capability 枚举 = contracts 面目录派生） */
 export const DOORS_SUBVERBS = ['list', 'open', 'close'] as const;
 
-/** 用法说明（TUI 命令描述位 + 解析错回执共用单源） */
+/** 参数错误回执用法说明（菜单短描述见 assembly.ts） */
 export const DOORS_USAGE = `/doors list | open <capability> | close <capability>
   list                 七枚高危面全清单 + 当前开态两处同时显示（行 opens 按插件分组 + doors 段进程级一行）
   open <capability>    开门（写回 enabled.yaml doors 段 + 落 doors/updated——门检即时生效）

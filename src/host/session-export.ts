@@ -38,7 +38,7 @@ import { sanitizeTitleText, sessionDisplayTitleOf } from '../persist/index.js';
 import type { ContentBlock } from '../session/index.js';
 import { KNOWN_FORMAT, SUPPORTED_VERSION, deriveMessages } from '../session/index.js';
 
-/** /export 用法（assembly 通道命令注册 description 位——PLUGINS_CMD_USAGE 同族；旗标知识与本件旗标扫描同源位） */
+/** /export 参数错误回执用法说明（旗标知识与本件旗标扫描同源位；菜单短描述见 assembly.ts） */
 export const SESSION_EXPORT_USAGE =
   '用法：/export [会话id] [--format markdown|jsonl] —— 会话导出（不带 --format 即 markdown 形；jsonl = 事件级金样 JSONL，sessions import 的对偶产物；无参 = 当前会话；落盘 数据目录/exports/<会话id>-<时间戳>.md|.jsonl）';
 
@@ -438,24 +438,41 @@ function textOf(content: string | readonly ContentBlock[]): string {
 }
 
 /**
- * 末条 assistant 回复正文（挖掘 36 轮批 [2] `/copy` 数据源——与 /export 文档
- * 面单源 textOf 同律：text 块 '\n\n' 段连接 + 图块占位 + sanitizeBodyText 消毒。
- * 终端外载体消毒律辖——剪贴板粘贴回终端与导出文件同险面，消毒面不另起炉灶）。
- * 取末条**带正文** assistant 标准消息（isStandardMessage 窄化——自定义角色
- * 注入族如 todo 快照不进；纯 thinking/toolCall 轮空文跳过归更早轮）；全空返
- * null 诚实缺席（调用方 warn 非静默——不伪造空文本写剪贴板）。
+ * 末条 assistant 回复正文（挖掘 36 轮批 [2] `/copy` 数据源；2026-12-14 04 §2 L86 ④ 续写链拼接律）：
+ * 与 /export 文档面单源 textOf 同律：text 块 '\n\n' 段连接 + 图块占位 + sanitizeBodyText 消毒。
+ * 取末条**带正文** assistant 回复（纯 thinking/toolCall 轮空文跳过归更早轮；全空返 null 诚实缺席）；
+ * 若同一回复因单次输出达到上限经 `source === 'length-continuation'` 串联多段 assistant，按正序无缝拼接
+ * 整条续写链文本（纯思考截断起链视为空串、绝不混入前轮回复；工具调用截断经 toolResult 衔接不与残缺前文拼接）。
  */
 export function lastResponseMarkdownOf(messages: readonly AgentMessage[]): string | null {
   let last: string | null = null;
+  let chainText = '';
+  let pendingContinuation = false;
   for (const message of messages) {
-    if (!isStandardMessage(message) || message.role !== 'assistant') continue;
-    // 类型域边界 as（投影边界同洞——conversation-stack allBackends 先例）：
-    // 投影产物实为 session 域块形（deriveMessages ProjectedMessage），静态
-    // 标 AgentMessage 使 assistant 分支联合含 ToolCallBlock；textOf 按块
-    // type 分诊（text/图块入账、thinking/toolCall 不入正文），toolCall 块
-    // 运行时被跳过——「纯 thinking/toolCall 轮空文」语义的承载位
+    if (!isStandardMessage(message)) continue;
+    if (message.role === 'user') {
+      if (message.source === 'length-continuation') {
+        pendingContinuation = true;
+      } else {
+        pendingContinuation = false;
+        chainText = '';
+      }
+      continue;
+    }
+    if (message.role !== 'assistant') {
+      // toolResult 标志工具批衔接：下一条 assistant 属独立新轮，不与前文拼接
+      pendingContinuation = false;
+      chainText = '';
+      continue;
+    }
     const text = textOf(message.content as string | readonly ContentBlock[]);
-    if (text !== '') last = text; // 空文轮（无 text/图块）不算带正文——不覆盖前轮
+    if (pendingContinuation) {
+      pendingContinuation = false;
+      chainText += text;
+    } else {
+      chainText = text;
+    }
+    if (chainText !== '') last = chainText; // 空文轮（无 text/图块）不算带正文——不覆盖前轮
   }
   return last;
 }

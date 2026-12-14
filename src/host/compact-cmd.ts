@@ -25,7 +25,7 @@ import { BaseError, formatElapsedRecap } from '../contracts/index.js';
 import type { ManualCompactOptions, ManualOutcome, ManualQueuedSettledEvent } from '../compaction/index.js';
 import type { SessionLog } from '../session/index.js';
 
-/** /compact 用法（assembly 通道命令注册 description 位——SESSION_EXPORT_USAGE 同族） */
+/** /compact 参数错误回执用法说明（菜单短描述见 assembly.ts） */
 export const COMPACT_USAGE =
   '用法：/compact [指引] —— 手动压缩早期对话为摘要（指引 = 对本次摘要的额外要求，可省略；回复进行中不可用）';
 

@@ -574,4 +574,55 @@ describe('lastResponseMarkdownOf 末条 assistant 正文（挖掘 36 轮批 [2]�
       ]),
     ).toBeNull(); // 空文轮不伪造空文本——null 由调用方 warn 非静默
   });
+
+  it('续写链拼接律（04 §2 L86 ④ 2026-12-14 批）：length-continuation 串联的多段 assistant 正序拼接为完整最新回复', () => {
+    const cont = () => ({
+      role: 'user' as const,
+      content: '[自动续写] 请继续',
+      timestamp: 2,
+      source: 'length-continuation' as const,
+    });
+    // ① 纯文本续写：前半 + 后半无缝拼接
+    expect(
+      lastResponseMarkdownOf([
+        { role: 'user', content: '写长文', timestamp: 0 },
+        assistant([{ type: 'text', text: '前半段' }]),
+        cont(),
+        assistant([{ type: 'text', text: '后半段' }]),
+      ]),
+    ).toBe('前半段后半段');
+    // ② 纯思考截断起链（思考段无正文）→ 链从下一段正文起，不混入前轮回复
+    expect(
+      lastResponseMarkdownOf([
+        { role: 'user', content: '上一轮', timestamp: 0 },
+        assistant([{ type: 'text', text: '上一轮回答' }]),
+        { role: 'user', content: '深度分析', timestamp: 1 },
+        assistant([{ type: 'thinking', thinking: '冗长推理' }]),
+        cont(),
+        assistant([{ type: 'text', text: '直接给结论' }]),
+      ]),
+    ).toBe('直接给结论');
+    // ③ 工具调用截断经 toolResult 衔接：不与残缺前文拼接（独立新段）
+    expect(
+      lastResponseMarkdownOf([
+        { role: 'user', content: '写大文件', timestamp: 0 },
+        {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: {} }],
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+          stopReason: 'length',
+          timestamp: 1,
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'c1',
+          toolName: 'write',
+          content: [{ type: 'text', text: '截断' }],
+          isError: true,
+          timestamp: 2,
+        },
+        assistant([{ type: 'text', text: '分段完成' }]),
+      ]),
+    ).toBe('分段完成');
+  });
 });

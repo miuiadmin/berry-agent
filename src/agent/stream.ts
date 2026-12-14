@@ -171,7 +171,9 @@ export async function streamAssistantResponse(
       config.signal?.aborted !== true &&
       config.shouldContinueOnLength?.(result) !== false;
     if (eligible) {
-      willContinueLength = (await config.shouldStopAfterTurn?.(context, result)) !== true;
+      const stopped = (await config.shouldStopAfterTurn?.(context, result)) === true;
+      // await 窗期间若落 abort，复查 signal 防多续一轮
+      willContinueLength = !stopped && config.signal?.aborted !== true;
     }
     if (!willContinueLength && result.errorMessage === undefined) {
       final = { ...result, errorMessage: formatLengthExhaustedMessage(lengthContinuations) };

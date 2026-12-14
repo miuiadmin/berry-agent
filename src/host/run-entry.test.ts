@@ -1966,4 +1966,25 @@ describe('runRunEntry × auto-approve 启动提示（锁 (k)——2026-12-07 全
     await expect(b.entry).resolves.toBe(0);
     expect(b.err.text).not.toContain('审批策略 auto-approve');
   });
+
+  it('续写链拼接律（04 §2 L86 ④ 2026-12-14 批）：stopReason=length 自动续写成功后 text / json.lastMessage / --output-last-message 均输出完整拼接全文且退 0', async () => {
+    const responses: PiAssistantMessage[] = [
+      { ...messageOf('stop', '前半段内容'), stopReason: 'length' },
+      messageOf('stop', '后半段内容'),
+    ];
+    const lastFile = join(tmpDir('run-cont-last-'), 'last.txt');
+    const jsonRun = await rigRun({
+      responses,
+      flags: { outputFormat: 'json', outputLastMessage: lastFile },
+    });
+    await expect(jsonRun.entry).resolves.toBe(0);
+    const parsed = JSON.parse(jsonRun.out.text) as { status: string; lastMessage?: string };
+    expect(parsed.status).toBe('completed');
+    expect(parsed.lastMessage).toBe('前半段内容后半段内容');
+    expect(readFileSync(lastFile, 'utf8')).toBe('前半段内容后半段内容');
+
+    const textRun = await rigRun({ responses, flags: { outputFormat: 'text' } });
+    await expect(textRun.entry).resolves.toBe(0);
+    expect(textRun.out.text.trim()).toBe('前半段内容后半段内容');
+  });
 });
