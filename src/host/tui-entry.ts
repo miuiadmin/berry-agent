@@ -1198,7 +1198,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
       const git = readGitHead(root);
       const gitHead = gitHeadCompactLabel(git);
       // R87 行集增六行供数（07 篇 L293 批注——开屏一次现取快照档）：
-      // ① 思考档位裸词（THINKING_LEVEL_SHORT 单源去「思考」前缀——模型行括号段「思考 高」）；
+      // ① 思考档位短词（THINKING_LEVEL_SHORT 英文单源——模型行括号段「思考 High」/「思考 Max」）；
       // ② 凭证来源位（供血胜者：绑定行胜出 → 「绑定行」，否则 env 供血 → 「环境变量」）；
       // ③ 权限行（SANDBOX_MODE_SHORT + 审批策略原值——恒取通式「原词（策略原值）」；
       //    「完全访问」特判已随 2026-12-05 YOLO 线 Stage 0 勘正删除——never = 直接拒）；
@@ -1237,8 +1237,7 @@ export async function runTuiEntry(options: TuiEntryOptions): Promise<number> {
           version: options.version ?? '0.0.0',
           model: stack.model,
           modelCount,
-          thinkingLevel:
-            thinking !== undefined ? (THINKING_LEVEL_SHORT[thinking] ?? thinking).replace(/^思考/, '') : undefined,
+          thinkingLevel: thinking !== undefined ? (THINKING_LEVEL_SHORT[thinking] ?? thinking) : undefined,
           // 模型凭证态 + 完整值（ob-2 态 + C-4 全明文翻裁值）：开屏现算注入
           // ——人面所见即供血（env 供血值/绑定行胜出原值）；env 三键白名单
           // 行集维持（04 §7——值只进凭证行不扩 env 键面）
